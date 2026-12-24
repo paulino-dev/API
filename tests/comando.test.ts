@@ -53,6 +53,15 @@ describe('executarProcesso', () => {
     expect(process.env.API_TESTE).toBeUndefined();
   });
 
+  it('encerra o processo que passa do limite, com a saída parcial e a explicação', async () => {
+    const codigo = 'process.on("SIGTERM", () => {}); process.stdout.write(String(process.pid)); setInterval(() => {}, 1000)';
+    const resultado = await executarProcesso(process.execPath, ['-e', codigo], undefined, 1000);
+    expect(resultado.codigo).not.toBe(0);
+    expect(resultado.erro).toContain('não terminou em 1 s');
+    expect(resultado.saida).toMatch(/^\d+$/);
+    expect(() => process.kill(Number(resultado.saida), 0)).toThrow('ESRCH');
+  });
+
   it('aceita saídas maiores que o limite padrão do execFile', async () => {
     const resultado = await node('process.stdout.write("a".repeat(4 * 1024 * 1024))');
     expect(resultado.codigo).toBe(0);

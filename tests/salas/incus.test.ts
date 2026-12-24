@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Resultado } from '../../src/comando.js';
+import type { Executor, Resultado } from '../../src/comando.js';
 import { ClienteIncus, ErroDoIncus } from '../../src/salas/incus.js';
 import { executorFalso, listagem, sucesso } from '../apoio/executor-falso.js';
 
@@ -129,6 +129,56 @@ describe('ClienteIncus', () => {
       { nome: 'api-base-x', status: 'Stopped', config: {} },
     ]);
     expect(chamadas[0]?.argumentos).toEqual(['list', '--format', 'json']);
+  });
+
+  it('listagens simultâneas usam um processo só; a seguinte, outro', async () => {
+    const { cliente, chamadas } = executorFalso(listagem([{ name: 'n', state: null }]));
+    const [primeira, segunda] = await Promise.all([cliente.listar(), cliente.listar(), cliente.ipv4('n')]);
+    expect(segunda).toEqual(primeira);
+    expect(chamadas).toHaveLength(1);
+    await cliente.listar();
+    expect(chamadas).toHaveLength(2);
+  });
+
+  it('listagem que falha não fica compartilhada', async () => {
+    const { cliente } = executorFalso(falha, listagem([]));
+    const simultaneas = await Promise.allSettled([cliente.listar(), cliente.listar()]);
+    expect(simultaneas.map(({ status }) => status)).toEqual(['rejected', 'rejected']);
+    await expect(cliente.listar()).resolves.toEqual([]);
+  });
+
+  it('depois de uma mudança, não reaproveita a listagem iniciada antes dela', async () => {
+    const antiga = Promise.withResolvers<Resultado>();
+    let listagens = 0;
+    const executor: Executor = async (_programa, [operacao]) => {
+      if (operacao !== 'list') return sucesso;
+      return ++listagens === 1 ? antiga.promise : listagem([]);
+    };
+    const cliente = new ClienteIncus(executor);
+    const anterior = cliente.listar();
+    await cliente.remover('n');
+    await expect(cliente.listar()).resolves.toEqual([]);
+    antiga.resolve(listagem([{ name: 'n', status: 'Running', config: {}, state: null }]));
+    await expect(anterior).resolves.toHaveLength(1);
+    await cliente.listar();
+    expect(listagens).toBe(3);
+  });
+
+  it('só as leituras têm limite de tempo', async () => {
+    const leitura = executorFalso(listagem([]));
+    await leitura.cliente.listar();
+    expect(leitura.limites).toEqual([60_000]);
+    const mudancas = executorFalso();
+    for (const [, operar] of operacoes) await operar(mudancas.cliente);
+    await mudancas.cliente.executar('n', 'true');
+    expect(new Set(mudancas.limites)).toEqual(new Set([undefined]));
+  });
+
+  it('listar traz o endereço da rede das salas', async () => {
+    const { cliente } = executorFalso(
+      listagem([{ name: 'n', status: 'Running', config: {}, state: { network: { enp5s0: interfaceDeRede('10.77.0.23') } } }]),
+    );
+    await expect(cliente.listar()).resolves.toEqual([{ nome: 'n', status: 'Running', config: {}, ipv4: '10.77.0.23' }]);
   });
 
   it('ipv4 escolhe o endereço da rede das salas', async () => {

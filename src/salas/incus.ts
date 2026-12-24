@@ -6,9 +6,16 @@ export const PERFIL_DA_SALA = 'api-sala';
 
 const INTERVALO_DO_AGENTE_MS = 1000;
 const LINHAS_DA_SAIDA_NO_ERRO = 20;
+// Folgado, porque com o disco saturado uma listagem normal já passou de 10 s.
+const LIMITE_DA_LEITURA_MS = 60_000;
 
 // `config` é nulo enquanto o Incus cria ou remove a instância.
-export interface InstanciaIncus { nome: string; status: string; config: Record<string, string> | null }
+export interface InstanciaIncus {
+  nome: string;
+  status: string;
+  config: Record<string, string> | null;
+  ipv4?: string; // na rede das salas
+}
 export interface OpcoesDeExecucao { comoSala?: boolean; pasta?: string; ambiente?: Record<string, string> }
 
 export class ErroDoIncus extends Error {
@@ -29,6 +36,8 @@ interface InstanciaDaCli {
 }
 
 export class ClienteIncus {
+  private listagem: Promise<InstanciaIncus[]> | undefined;
+
   constructor(private readonly executor: Executor) {}
 
   async lancarVm(imagem: string, nome: string): Promise<void> {
@@ -67,17 +76,18 @@ export class ClienteIncus {
     await this.exigir(['config', 'set', nome, `${chave}=${valor}`]);
   }
 
-  async listar(): Promise<InstanciaIncus[]> {
-    const instancias = await this.consultarInstancias();
-    return instancias.map(({ name, status, config }) => ({ nome: name, status, config }));
+  // Quem chega durante uma listagem a compartilha: com o Incus travado, os processos se acumulariam.
+  listar(): Promise<InstanciaIncus[]> {
+    if (this.listagem) return this.listagem;
+    const nova = this.consultarInstancias().finally(() => {
+      if (this.listagem === nova) this.listagem = undefined;
+    });
+    this.listagem = nova;
+    return nova;
   }
 
   async ipv4(nome: string): Promise<string | undefined> {
-    const instancia = (await this.consultarInstancias()).find((i) => i.name === nome);
-    // A VM também tem loopback e as redes do Docker de dentro dela.
-    return Object.values(instancia?.state?.network ?? {})
-      .flatMap((rede) => rede.addresses)
-      .find((e) => e.family === 'inet' && e.address.startsWith(REDE_DAS_SALAS.prefixo))?.address;
+    return (await this.listar()).find((instancia) => instancia.nome === nome)?.ipv4;
   }
 
   async aguardarAgente(nome: string, limiteMs: number): Promise<void> {
@@ -126,23 +136,35 @@ export class ClienteIncus {
     await this.exigir(['file', 'push', origem, `${nome}${destinoNaVm}`]);
   }
 
-  private async consultarInstancias(): Promise<InstanciaDaCli[]> {
-    const { saida } = await this.exigir(['list', '--format', 'json']);
-    return JSON.parse(saida) as InstanciaDaCli[];
-  }
-
-  private incus(argumentos: string[]): Promise<Resultado> {
-    return this.executor('incus', argumentos);
-  }
-
-  private async exigir(argumentos: string[]): Promise<Resultado> {
-    const resultado = await this.incus(argumentos);
+  private async consultarInstancias(): Promise<InstanciaIncus[]> {
+    const argumentos = ['list', '--format', 'json'];
+    const resultado = await this.incus(argumentos, LIMITE_DA_LEITURA_MS);
     if (resultado.codigo !== 0) throw this.falha('Falha no Incus', argumentos, resultado);
-    return resultado;
+    const instancias = JSON.parse(resultado.saida) as InstanciaDaCli[];
+    return instancias.map(({ name, status, config, state }) => ({ nome: name, status, config, ipv4: lerIpv4(state) }));
+  }
+
+  private incus(argumentos: string[], limiteMs?: number): Promise<Resultado> {
+    return this.executor('incus', argumentos, undefined, limiteMs);
+  }
+
+  // Para o que muda o Incus.
+  private async exigir(argumentos: string[]): Promise<void> {
+    const resultado = await this.incus(argumentos);
+    // Uma listagem iniciada antes da mudança pode não trazê-la; quem listar agora precisa de outra.
+    this.listagem = undefined;
+    if (resultado.codigo !== 0) throw this.falha('Falha no Incus', argumentos, resultado);
   }
 
   private falha(motivo: string, argumentos: string[], resultado: Resultado): ErroDoIncus {
     const detalhe = resultado.erro.trim() || resultado.saida.trim() || `código ${resultado.codigo}`;
     return new ErroDoIncus(`${motivo} (incus ${argumentos.join(' ')}): ${detalhe}`, resultado);
   }
+}
+
+function lerIpv4(estado: InstanciaDaCli['state']): string | undefined {
+  // A VM também tem loopback e as redes do Docker de dentro dela.
+  return Object.values(estado?.network ?? {})
+    .flatMap((rede) => rede.addresses)
+    .find((e) => e.family === 'inet' && e.address.startsWith(REDE_DAS_SALAS.prefixo))?.address;
 }
