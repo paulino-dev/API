@@ -1,0 +1,266 @@
+import { request, type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http';
+import { connect, type Socket } from 'node:net';
+import { PassThrough, pipeline, type Duplex } from 'node:stream';
+import { buffer } from 'node:stream/consumers';
+import type { Endereco } from '../salas/gerente.js';
+import { injetarScript, TAG_DO_PREVIEW } from './injecao.js';
+
+export interface Proxy {
+  tratarRequisicao(req: IncomingMessage, res: ServerResponse): Promise<void>;
+  tratarUpgrade(req: IncomingMessage, socket: Duplex, cabeca: Buffer): Promise<void>;
+}
+
+/** Nomes e valores alternados, como em `rawHeaders`: mantém separados os cabeçalhos repetidos. */
+type Cabecalhos = string[];
+
+/** Uma VM parada pode não recusar a conexão, só não responder. */
+const PRAZO_DE_CONEXAO_MS = 5_000;
+
+// `data-plataforma-espera` diz ao preview.js que a aplicação estava fora do ar quando a página foi servida.
+export const PAGINA_DE_ESPERA = `<!DOCTYPE html>
+<html lang="pt-BR" data-plataforma-espera>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aplicando alteração…</title>
+<style>
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 1.125rem system-ui, sans-serif; color: #444; background: #fafafa; }
+</style>
+${TAG_DO_PREVIEW}
+</head>
+<body><p role="status">Aplicando alteração…</p></body>
+</html>
+`;
+
+/**
+ * Repassa requisições e WebSockets à aplicação da sala. `resolverDestino` devolve `undefined` quando
+ * não há sala ativa; se rejeitar, o cliente é atendido como se a aplicação estivesse fora do ar.
+ */
+export function criarProxy(
+  resolverDestino: (req: IncomingMessage) => Promise<Endereco | undefined>,
+): Proxy {
+  return {
+    async tratarRequisicao(req, res) {
+      try {
+        const destino = await resolverDestino(req);
+        if (!destino) return responderSemSala(req, res);
+        const conexao = await conectar(destino);
+        if (res.destroyed) conexao.destroy();
+        else repassarRequisicao(req, res, conexao);
+      } catch {
+        responderForaDoAr(req, res);
+      }
+    },
+
+    async tratarUpgrade(req, socket, cabeca) {
+      socket.on('error', ignorar);
+      try {
+        const destino = await resolverDestino(req);
+        if (!destino) return recusarUpgrade(socket, '404 Not Found');
+        const conexao = await conectar(destino);
+        if (socket.destroyed) conexao.destroy();
+        else repassarUpgrade(req, socket, cabeca, conexao);
+      } catch {
+        recusarUpgrade(socket, '502 Bad Gateway');
+      }
+    },
+  };
+}
+
+/** O fim de cada conexão é tratado pelo evento 'close'; sem ouvinte, 'error' derrubaria o processo. */
+function ignorar(): void {}
+
+/** O prazo vale só para conectar: depois disso a aplicação demora o quanto precisar. */
+function conectar({ host, porta }: Endereco): Promise<Socket> {
+  return new Promise((resolve, reject) => {
+    const conexao = connect({ host, port: porta, noDelay: true });
+    const prazo = setTimeout(() => conexao.destroy(), PRAZO_DE_CONEXAO_MS);
+    conexao.on('error', ignorar);
+    conexao.once('connect', () => {
+      clearTimeout(prazo);
+      resolve(conexao);
+    });
+    conexao.once('close', () => {
+      clearTimeout(prazo);
+      reject(new Error('A aplicação da sala não aceitou a conexão.'));
+    });
+  });
+}
+
+function pedirAplicacao(req: IncomingMessage, headers: Cabecalhos, conexao: Socket): ClientRequest {
+  return request({ createConnection: () => conexao, method: req.method, path: req.url, headers });
+}
+
+function repassarRequisicao(req: IncomingMessage, res: ServerResponse, conexao: Socket): void {
+  const pedido = pedirAplicacao(req, [...cabecalhosDoPedido(req), ...tamanhoDoCorpo(req)], conexao);
+  let respondeu = false;
+  pedido.on('error', ignorar);
+  pedido.on('response', (resposta) => {
+    respondeu = true;
+    void repassarResposta(req, res, resposta);
+  });
+  pedido.on('close', () => {
+    if (!respondeu) responderForaDoAr(req, res);
+  });
+  // Resposta concluída ou cliente desconectado: nos dois casos o pedido à aplicação acabou.
+  res.on('close', () => {
+    pedido.destroy();
+    // Consome o que restar do corpo, para a conexão do cliente servir ao próximo pedido.
+    req.unpipe(pedido);
+    req.resume();
+  });
+  req.pipe(pedido);
+}
+
+async function repassarResposta(req: IncomingMessage, res: ServerResponse, resposta: IncomingMessage): Promise<void> {
+  const status = resposta.statusCode!;
+  const cabecalhos = semCabecalhosDeConexao(resposta);
+  if (!aceitaInjecao(req, resposta)) {
+    res.writeHead(status, resposta.statusMessage, cabecalhos);
+    res.flushHeaders();
+    pipeline(resposta, res, ignorar); // queda de um lado encerra o outro
+    return;
+  }
+  try {
+    // latin1 leva cada byte a um caractere e de volta, qualquer que seja o charset da página.
+    const original = (await buffer(resposta)).toString('latin1');
+    const corpo = Buffer.from(injetarScript(original), 'latin1');
+    // Os validadores são do corpo sem a tag: com eles, o navegador poderia receber 304 para outro conteúdo.
+    const mantidos = sem(cabecalhos, ['content-length', 'etag', 'last-modified']);
+    res.writeHead(status, resposta.statusMessage, [...mantidos, 'Content-Length', String(corpo.length)]);
+    res.end(corpo);
+  } catch {
+    res.destroy();
+  }
+}
+
+function aceitaInjecao(req: IncomingMessage, resposta: IncomingMessage): boolean {
+  const { 'content-type': tipo = '', 'content-encoding': codificacao = 'identity' } = resposta.headers;
+  return (
+    req.method !== 'HEAD' &&
+    ![204, 206, 304].includes(resposta.statusCode!) && // sem corpo ou, no 206, só um trecho dele
+    /^\s*text\/html\s*(;|$)/i.test(tipo) &&
+    codificacao.trim().toLowerCase() === 'identity'
+  );
+}
+
+function repassarUpgrade(req: IncomingMessage, socket: Duplex, cabeca: Buffer, conexao: Socket): void {
+  const protocolo = ['Connection', 'Upgrade', 'Upgrade', req.headers.upgrade ?? 'websocket'];
+  const pedido = pedirAplicacao(req, [...sem(cabecalhosDoPedido(req), ['content-length']), ...protocolo], conexao);
+  let respondeu = false;
+  // Lê o cliente desde já: um socket parado não avisa que o outro lado se foi. O que chegar antes
+  // da resposta (a começar por `cabeca`) espera em `entrada`.
+  const entrada = new PassThrough();
+  entrada.write(cabeca);
+  pipeline(socket, entrada, () => {
+    if (!respondeu) socket.destroy();
+  });
+  pedido.on('error', ignorar);
+  pedido.on('upgrade', (resposta, _conexao, inicio) => {
+    respondeu = true;
+    const aceite = ['Connection', 'Upgrade', 'Upgrade', resposta.headers.upgrade ?? 'websocket'];
+    socket.write(inicioDaResposta(resposta, [...semCabecalhosDeConexao(resposta), ...aceite]), 'latin1');
+    socket.write(inicio);
+    const encerrar = () => {
+      socket.destroy();
+      conexao.destroy();
+    };
+    pipeline(entrada, conexao, encerrar);
+    pipeline(conexao, socket, encerrar);
+  });
+  // Recusa: a conexão termina com a resposta. Se continuasse aberta, os próximos pedidos do cliente
+  // iriam direto à aplicação, sem passar pelas regras do proxy.
+  pedido.on('response', (resposta) => {
+    respondeu = true;
+    const cabecalhos = [...semCabecalhosDeConexao(resposta), 'Connection', 'close'];
+    socket.write(inicioDaResposta(resposta, cabecalhos), 'latin1');
+    pipeline(resposta, socket, () => socket.destroy());
+  });
+  pedido.on('close', () => {
+    if (!respondeu) recusarUpgrade(socket, '502 Bad Gateway');
+  });
+  socket.on('close', () => conexao.destroy());
+  pedido.end();
+}
+
+function inicioDaResposta(resposta: IncomingMessage, cabecalhos: Cabecalhos): string {
+  const linhas = [`HTTP/1.1 ${resposta.statusCode} ${resposta.statusMessage}`];
+  for (let i = 0; i < cabecalhos.length; i += 2) linhas.push(`${cabecalhos[i]}: ${cabecalhos[i + 1]}`);
+  return `${linhas.join('\r\n')}\r\n\r\n`;
+}
+
+function recusarUpgrade(socket: Duplex, status: string): void {
+  if (socket.destroyed) return;
+  socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
+}
+
+function responderForaDoAr(req: IncomingMessage, res: ServerResponse): void {
+  if (res.destroyed) return;
+  if (res.headersSent) {
+    res.destroy();
+  } else if (aceitaHtml(req)) {
+    res.writeHead(503, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Length': Buffer.byteLength(PAGINA_DE_ESPERA),
+      'Cache-Control': 'no-store',
+    });
+    res.end(PAGINA_DE_ESPERA);
+  } else {
+    res.writeHead(502, { 'Content-Length': 0 });
+    res.end();
+  }
+}
+
+function responderSemSala(req: IncomingMessage, res: ServerResponse): void {
+  if (aceitaHtml(req)) res.writeHead(302, { Location: '/_plataforma/', 'Content-Length': 0 });
+  else res.writeHead(404, { 'Content-Length': 0 });
+  res.end();
+}
+
+function aceitaHtml(req: IncomingMessage): boolean {
+  return /text\/html/i.test(req.headers.accept ?? '');
+}
+
+function cabecalhosDoPedido(req: IncomingMessage): Cabecalhos {
+  const { host = 'localhost', 'x-forwarded-for': origem, 'x-forwarded-proto': protocolo, 'x-forwarded-host': hostPublico } = req.headers;
+  // `expect` fica de fora porque o servidor da plataforma já respondeu o 100-continue.
+  const mantidos = sem(semCabecalhosDeConexao(req), [
+    'host', 'authorization', 'accept-encoding', 'expect', 'x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host',
+  ]);
+  return [
+    'Host', host,
+    ...mantidos,
+    'Accept-Encoding', 'identity',
+    'X-Forwarded-For', [origem, req.socket.remoteAddress].filter(Boolean).join(', '),
+    'X-Forwarded-Proto', String(protocolo ?? 'http'),
+    'X-Forwarded-Host', String(hostPublico ?? host),
+  ];
+}
+
+/** `transfer-encoding` vale só para um trecho; o corpo em blocos precisa ser declarado de novo. */
+function tamanhoDoCorpo(req: IncomingMessage): Cabecalhos {
+  if (req.headers['transfer-encoding'] !== undefined) return ['Transfer-Encoding', 'chunked'];
+  // Sem isto, o Node mandaria em blocos o corpo vazio de um POST.
+  const semCorpo = req.headers['content-length'] === undefined;
+  return semCorpo && ['POST', 'PUT', 'PATCH'].includes(req.method!) ? ['Content-Length', '0'] : [];
+}
+
+/** Tira os cabeçalhos que valem só para um trecho da conexão, inclusive os citados em `connection`. */
+function semCabecalhosDeConexao(mensagem: IncomingMessage): Cabecalhos {
+  const citados = (mensagem.headers.connection ?? '')
+    .split(',')
+    .map((nome) => nome.trim().toLowerCase())
+    .filter((nome) => nome !== 'content-length'); // delimita o corpo, não a conexão
+  const nomes = ['connection', 'keep-alive', 'te', 'trailer', 'transfer-encoding', 'upgrade', ...citados];
+  return sem(mensagem.rawHeaders, nomes, 'proxy-');
+}
+
+function sem(cabecalhos: Cabecalhos, nomes: string[], prefixo?: string): Cabecalhos {
+  const mantidos: Cabecalhos = [];
+  for (let i = 0; i < cabecalhos.length; i += 2) {
+    const nome = cabecalhos[i]!.toLowerCase();
+    if (nomes.includes(nome) || (prefixo && nome.startsWith(prefixo))) continue;
+    mantidos.push(cabecalhos[i]!, cabecalhos[i + 1]!);
+  }
+  return mantidos;
+}

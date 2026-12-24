@@ -1,0 +1,499 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import http, { type IncomingHttpHeaders, type IncomingMessage, type RequestListener } from 'node:http';
+import net, { type AddressInfo } from 'node:net';
+import { buffer } from 'node:stream/consumers';
+import { afterEach, describe, expect, it } from 'vitest';
+import { WebSocket, WebSocketServer } from 'ws';
+import { TAG_DO_PREVIEW } from '../../src/proxy/injecao.js';
+import { criarProxy, PAGINA_DE_ESPERA } from '../../src/proxy/proxy.js';
+import type { Endereco } from '../../src/salas/gerente.js';
+
+const encerramentos: (() => void)[] = [];
+afterEach(() => {
+  for (const encerrar of encerramentos.splice(0).reverse()) encerrar();
+});
+
+async function escutar(servidor: net.Server): Promise<Endereco> {
+  servidor.listen(0, '127.0.0.1');
+  await once(servidor, 'listening');
+  const abertos = new Set<net.Socket>();
+  servidor.on('connection', (socket: net.Socket) => {
+    abertos.add(socket);
+    socket.on('close', () => abertos.delete(socket));
+  });
+  encerramentos.push(() => {
+    servidor.close();
+    for (const socket of abertos) socket.destroy();
+  });
+  return { host: '127.0.0.1', porta: (servidor.address() as AddressInfo).port };
+}
+
+const subirAplicacao = (tratar: RequestListener) => escutar(http.createServer(tratar));
+
+async function subirProxy(
+  destino: Endereco | undefined | ((req: IncomingMessage) => Promise<Endereco | undefined>),
+): Promise<Endereco> {
+  const proxy = criarProxy(typeof destino === 'function' ? destino : async () => destino);
+  const servidor = http.createServer((req, res) => void proxy.tratarRequisicao(req, res));
+  servidor.on('upgrade', (req, socket, cabeca) => void proxy.tratarUpgrade(req, socket, cabeca));
+  return escutar(servidor);
+}
+
+/** Porta que acabou de ser liberada: a conexão é recusada. */
+async function enderecoForaDoAr(): Promise<Endereco> {
+  const servidor = net.createServer().listen(0, '127.0.0.1');
+  await once(servidor, 'listening');
+  const { port } = servidor.address() as AddressInfo;
+  servidor.close();
+  await once(servidor, 'close');
+  return { host: '127.0.0.1', porta: port };
+}
+
+interface Opcoes extends http.RequestOptions { corpo?: string | Buffer }
+
+function abrir({ host, porta }: Endereco, { corpo, ...opcoes }: Opcoes = {}): http.ClientRequest {
+  const pedido = http.request({ host, port: porta, agent: false, ...opcoes });
+  pedido.end(corpo);
+  return pedido;
+}
+
+async function pedir(endereco: Endereco, opcoes?: Opcoes) {
+  const [resposta] = (await once(abrir(endereco, opcoes), 'response')) as [IncomingMessage];
+  const corpo = await buffer(resposta);
+  return { status: resposta.statusCode, cabecalhos: resposta.headers, corpo, texto: corpo.toString() };
+}
+
+/** Escreve bytes crus e devolve tudo o que voltar até a conexão fechar. */
+async function trocarBytes({ host, porta }: Endereco, bytes: string): Promise<string> {
+  const socket = net.connect(porta, host);
+  socket.write(bytes);
+  return (await buffer(socket)).toString('latin1');
+}
+
+const PEDIDO_DE_UPGRADE =
+  'GET /ws HTTP/1.1\r\nHost: sala\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n' +
+  'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n';
+
+const aceitaHtml = { accept: 'text/html,application/xhtml+xml' };
+
+describe('requisição repassada', () => {
+  async function cabecalhosRecebidos(headers: http.OutgoingHttpHeaders, metodo = 'GET') {
+    let recebidos: IncomingHttpHeaders = {};
+    const aplicacao = await subirAplicacao((req, res) => {
+      recebidos = req.headers;
+      res.end();
+    });
+    await pedir(await subirProxy(aplicacao), { method: metodo, headers });
+    return recebidos;
+  }
+
+  it('repassa método, caminho, consulta e corpo', async () => {
+    const aplicacao = await subirAplicacao(async (req, res) => {
+      res.end(`${req.method} ${req.url} ${await buffer(req)}`);
+    });
+    const proxy = await subirProxy(aplicacao);
+    const comTamanho = await pedir(proxy, { method: 'PUT', path: '/a%20b?c=1&d=%2F', corpo: 'olá' });
+    expect(comTamanho.texto).toBe('PUT /a%20b?c=1&d=%2F olá');
+    const emBlocos = await pedir(proxy, {
+      method: 'DELETE', path: '/x', corpo: 'em blocos', headers: { 'transfer-encoding': 'chunked' },
+    });
+    expect(emBlocos.texto).toBe('DELETE /x em blocos');
+  });
+
+  it('envia x-forwarded-proto e x-forwarded-host recebidos; sem eles, usa http e o Host da requisição', async () => {
+    expect(await cabecalhosRecebidos({
+      host: 'interno', 'x-forwarded-proto': 'https', 'x-forwarded-host': 'publico.exemplo',
+    })).toMatchObject({ host: 'interno', 'x-forwarded-proto': 'https', 'x-forwarded-host': 'publico.exemplo' });
+    expect(await cabecalhosRecebidos({ host: 'interno:81' }))
+      .toMatchObject({ host: 'interno:81', 'x-forwarded-proto': 'http', 'x-forwarded-host': 'interno:81' });
+  });
+
+  it('acrescenta o endereço do cliente ao x-forwarded-for', async () => {
+    expect((await cabecalhosRecebidos({ 'x-forwarded-for': '203.0.113.7' }))['x-forwarded-for'])
+      .toBe('203.0.113.7, 127.0.0.1');
+    expect((await cabecalhosRecebidos({}))['x-forwarded-for']).toBe('127.0.0.1');
+  });
+
+  it('não repassa o cabeçalho authorization', async () => {
+    expect(await cabecalhosRecebidos({ authorization: 'Basic abc' })).not.toHaveProperty('authorization');
+  });
+
+  it('pede accept-encoding: identity à aplicação', async () => {
+    expect((await cabecalhosRecebidos({ 'accept-encoding': 'gzip, br' }))['accept-encoding']).toBe('identity');
+  });
+
+  it('não repassa cabeçalhos de conexão nem os citados em connection', async () => {
+    const recebidos = await cabecalhosRecebidos({
+      connection: 'keep-alive, x-so-deste-trecho', 'x-so-deste-trecho': '1', 'keep-alive': 'timeout=5',
+      te: 'trailers', 'proxy-authorization': 'Basic abc', 'x-comum': '2',
+    });
+    expect(recebidos['x-comum']).toBe('2');
+    expect(recebidos.connection).toBe('close');
+    for (const nome of ['x-so-deste-trecho', 'keep-alive', 'te', 'proxy-authorization']) {
+      expect(recebidos).not.toHaveProperty(nome);
+    }
+  });
+
+  it('citar content-length em connection não separa o corpo do pedido', async () => {
+    const aplicacao = await subirAplicacao(async (req, res) => { res.end(await buffer(req)); });
+    const { texto } = await pedir(await subirProxy(aplicacao), {
+      method: 'POST', corpo: 'corpo', headers: { connection: 'close, content-length', 'content-length': 5 },
+    });
+    expect(texto).toBe('corpo');
+  });
+
+  it('POST sem corpo chega com content-length: 0', async () => {
+    const aplicacao = await subirAplicacao((req, res) => res.end(JSON.stringify(req.headers)));
+    const resposta = await trocarBytes(
+      await subirProxy(aplicacao),
+      'POST / HTTP/1.1\r\nHost: sala\r\nConnection: close\r\n\r\n',
+    );
+    expect(resposta).toContain('"content-length":"0"');
+    expect(resposta).not.toContain('"transfer-encoding"');
+  });
+
+  it('entrega a requisição a quem resolve o destino', async () => {
+    const aplicacao = await subirAplicacao((_req, res) => res.end('sala'));
+    const proxy = await subirProxy(async (req) => (req.headers.cookie === 'sala=1' ? aplicacao : undefined));
+    expect((await pedir(proxy, { headers: { cookie: 'sala=1' } })).texto).toBe('sala');
+    expect((await pedir(proxy)).status).toBe(404);
+  });
+});
+
+describe('resposta repassada', () => {
+  it('injeta a tag em resposta text/html e ajusta o content-length', async () => {
+    const html = '<head></head><body>ação</body>';
+    const aplicacao = await subirAplicacao((_req, res) => {
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(html),
+        etag: '"v1"', 'last-modified': 'Wed, 01 Jan 2025 00:00:00 GMT', 'x-app': '1',
+      });
+      res.end(html);
+    });
+    const { status, cabecalhos, corpo, texto } = await pedir(await subirProxy(aplicacao));
+    expect(status).toBe(200);
+    expect(texto).toBe(`<head>${TAG_DO_PREVIEW}</head><body>ação</body>`);
+    expect(cabecalhos['content-length']).toBe(String(corpo.length));
+    expect(cabecalhos['x-app']).toBe('1');
+    expect(cabecalhos).not.toHaveProperty('etag');
+    expect(cabecalhos).not.toHaveProperty('last-modified');
+  });
+
+  it('injeta em HTML enviado em blocos, trocando transfer-encoding por content-length', async () => {
+    const aplicacao = await subirAplicacao((_req, res) => {
+      res.setHeader('content-type', 'text/html');
+      res.write('<head></he');
+      res.end('ad>');
+    });
+    const { cabecalhos, corpo, texto } = await pedir(await subirProxy(aplicacao));
+    expect(texto).toBe(`<head>${TAG_DO_PREVIEW}</head>`);
+    expect(cabecalhos['content-length']).toBe(String(corpo.length));
+    expect(cabecalhos).not.toHaveProperty('transfer-encoding');
+  });
+
+  it('a injeção preserva os bytes de qualquer charset', async () => {
+    const resto = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+    const aplicacao = await subirAplicacao((_req, res) => {
+      res.setHeader('content-type', 'text/html; charset=windows-1252');
+      res.end(Buffer.concat([Buffer.from('<head></head>'), resto]));
+    });
+    const { corpo } = await pedir(await subirProxy(aplicacao));
+    expect(corpo.equals(Buffer.concat([Buffer.from(`<head>${TAG_DO_PREVIEW}</head>`), resto]))).toBe(true);
+  });
+
+  it.each([
+    ['que não é HTML', 200, { 'content-type': 'application/json' }],
+    ['HTML comprimida', 200, { 'content-type': 'text/html', 'content-encoding': 'gzip' }],
+    ['HTML parcial', 206, { 'content-type': 'text/html', 'content-range': 'bytes 0-12/99' }],
+  ])('não altera resposta %s', async (_nome, codigo, cabecalhosDaAplicacao) => {
+    const aplicacao = await subirAplicacao((_req, res) => {
+      res.writeHead(codigo, { ...cabecalhosDaAplicacao, etag: '"v1"', 'content-length': 13 });
+      res.end('<head></head>');
+    });
+    const { status, cabecalhos, texto } = await pedir(await subirProxy(aplicacao));
+    expect(status).toBe(codigo);
+    expect(texto).toBe('<head></head>');
+    expect(cabecalhos).toMatchObject({ ...cabecalhosDaAplicacao, etag: '"v1"', 'content-length': '13' });
+  });
+
+  it.each([['HEAD', 200], ['GET', 204], ['GET', 304]])(
+    '%s com status %i não tem corpo: cabeçalhos seguem como vieram',
+    async (metodo, codigo) => {
+      const aplicacao = await subirAplicacao((_req, res) => {
+        res.writeHead(codigo, { 'content-type': 'text/html', etag: '"v1"', ...(codigo === 204 ? {} : { 'content-length': 13 }) });
+        res.end();
+      });
+      const { status, cabecalhos, corpo } = await pedir(await subirProxy(aplicacao), { method: metodo });
+      expect(status).toBe(codigo);
+      expect(corpo).toHaveLength(0);
+      expect(cabecalhos.etag).toBe('"v1"');
+      expect(cabecalhos['content-length']).toBe(codigo === 204 ? undefined : '13');
+    },
+  );
+
+  it('repassa 5 MB de application/octet-stream sem acumular', async () => {
+    const total = 5 * 1024 * 1024;
+    let concluir = () => {};
+    let terminou = false;
+    const aplicacao = await subirAplicacao((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': total });
+      res.write(Buffer.alloc(1024, 1));
+      concluir = () => {
+        terminou = true;
+        res.end(Buffer.alloc(total - 1024, 2));
+      };
+    });
+    const [resposta] = (await once(abrir(await subirProxy(aplicacao)), 'response')) as [IncomingMessage];
+    const [primeiro] = (await once(resposta, 'data')) as [Buffer];
+    expect(terminou).toBe(false);
+    let recebidos = primeiro.length;
+    resposta.on('data', (bloco: Buffer) => { recebidos += bloco.length; });
+    concluir();
+    await once(resposta, 'end');
+    expect(recebidos).toBe(total);
+  });
+
+  it('entrega os cabeçalhos antes de a aplicação enviar o corpo', async () => {
+    const aplicacao = await subirAplicacao((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.flushHeaders();
+    });
+    const pedido = abrir(await subirProxy(aplicacao));
+    pedido.on('error', () => {});
+    const [resposta] = (await once(pedido, 'response')) as [IncomingMessage];
+    expect(resposta.headers['content-type']).toBe('text/event-stream');
+    pedido.destroy();
+  });
+
+  it('repassa set-cookie e o status de um redirecionamento sem seguir', async () => {
+    const aplicacao = await subirAplicacao((_req, res) => {
+      res.writeHead(302, { location: '/entrar', 'set-cookie': ['a=1; Path=/', 'b=2; HttpOnly'] });
+      res.end();
+    });
+    const { status, cabecalhos } = await pedir(await subirProxy(aplicacao));
+    expect(status).toBe(302);
+    expect(cabecalhos.location).toBe('/entrar');
+    expect(cabecalhos['set-cookie']).toEqual(['a=1; Path=/', 'b=2; HttpOnly']);
+  });
+
+  it('não repassa cabeçalhos de conexão da aplicação', async () => {
+    const aplicacao = await subirAplicacao((_req, res) => {
+      res.writeHead(200, { connection: 'close, x-interno', 'x-interno': '1', 'proxy-authenticate': 'Basic', 'x-app': '1' });
+      res.end();
+    });
+    const { cabecalhos } = await pedir(await subirProxy(aplicacao));
+    expect(cabecalhos['x-app']).toBe('1');
+    expect(cabecalhos).not.toHaveProperty('x-interno');
+    expect(cabecalhos).not.toHaveProperty('proxy-authenticate');
+  });
+});
+
+describe('falhas no meio da requisição', () => {
+  it.each(['application/octet-stream', 'text/html'])(
+    'cliente que desconecta aborta o pedido à aplicação (%s)',
+    async (tipo) => {
+      const { promise: abortado, resolve: abortar } = Promise.withResolvers<void>();
+      const { promise: chegou, resolve: chegar } = Promise.withResolvers<void>();
+      const aplicacao = await subirAplicacao((_req, res) => {
+        res.on('close', abortar);
+        res.writeHead(200, { 'content-type': tipo });
+        res.write('começo');
+        chegar();
+      });
+      const pedido = abrir(await subirProxy(aplicacao));
+      pedido.on('error', () => {});
+      await chegou;
+      pedido.destroy();
+      await abortado;
+    },
+  );
+
+  it.each(['application/octet-stream', 'text/html'])(
+    'aplicação que cai no meio da resposta encerra a conexão com o cliente (%s)',
+    async (tipo) => {
+      const aplicacao = await subirAplicacao((_req, res) => {
+        res.writeHead(200, { 'content-type': tipo, 'content-length': 1000 });
+        res.write('começo', () => res.destroy());
+      });
+      await expect(pedir(await subirProxy(aplicacao))).rejects.toMatchObject({ code: 'ECONNRESET' });
+    },
+  );
+
+  it('aplicação que cai durante o envio: 502, e a conexão do cliente segue utilizável', async () => {
+    let derrubar = true;
+    const aplicacao = await subirAplicacao((req, res) => {
+      if (derrubar) req.socket.destroy();
+      else res.end('de volta');
+    });
+    const proxy = await subirProxy(aplicacao);
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+    encerramentos.push(() => agent.destroy());
+    const envio = await pedir(proxy, { agent, method: 'POST', corpo: Buffer.alloc(3 * 1024 * 1024) });
+    expect(envio.status).toBe(502);
+    derrubar = false;
+    expect((await pedir(proxy, { agent })).texto).toBe('de volta');
+  });
+});
+
+describe('sem aplicação para atender', () => {
+  it('aplicação fora do ar, pedido que aceita text/html: 503 com PAGINA_DE_ESPERA', async () => {
+    const { status, cabecalhos, texto } = await pedir(await subirProxy(await enderecoForaDoAr()), { headers: aceitaHtml });
+    expect(status).toBe(503);
+    expect(texto).toBe(PAGINA_DE_ESPERA);
+    expect(cabecalhos['cache-control']).toBe('no-store');
+    expect(cabecalhos['content-type']).toBe('text/html; charset=utf-8');
+    expect(PAGINA_DE_ESPERA).toContain('Aplicando alteração…');
+    expect(PAGINA_DE_ESPERA).toContain(TAG_DO_PREVIEW);
+    expect(PAGINA_DE_ESPERA).toMatch(/<html lang="pt-BR" data-plataforma-espera>/);
+  });
+
+  it('aplicação fora do ar, outro tipo de pedido: 502 sem corpo', async () => {
+    const { status, corpo } = await pedir(await subirProxy(await enderecoForaDoAr()));
+    expect(status).toBe(502);
+    expect(corpo).toHaveLength(0);
+  });
+
+  it('falha ao resolver o destino conta como aplicação fora do ar', async () => {
+    const proxy = await subirProxy(async () => { throw new Error('incus indisponível'); });
+    expect((await pedir(proxy, { headers: aceitaHtml })).status).toBe(503);
+    expect((await pedir(proxy)).status).toBe(502);
+    expect(await trocarBytes(proxy, PEDIDO_DE_UPGRADE)).toMatch(/^HTTP\/1\.1 502 /);
+  });
+
+  it('sem sala ativa, pedido que aceita text/html: 302 para /_plataforma/', async () => {
+    const { status, cabecalhos } = await pedir(await subirProxy(undefined), { headers: aceitaHtml });
+    expect(status).toBe(302);
+    expect(cabecalhos.location).toBe('/_plataforma/');
+  });
+
+  it('sem sala ativa, outro tipo de pedido: 404', async () => {
+    const proxy = await subirProxy(undefined);
+    expect((await pedir(proxy)).status).toBe(404);
+    expect(await trocarBytes(proxy, PEDIDO_DE_UPGRADE)).toMatch(/^HTTP\/1\.1 404 /);
+  });
+
+  it('VM que não responde à conexão: desiste em cerca de 5 s', async () => {
+    // Processo que escuta sem nunca aceitar: com a fila cheia, o Linux descarta novas conexões em silêncio.
+    const mudo = spawn(process.execPath, ['-e', `
+      const s = require('node:net').createServer().listen({ port: 0, host: '127.0.0.1', backlog: 1 }, () => {
+        require('node:fs').writeSync(1, String(s.address().port));
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+      });`]);
+    encerramentos.push(() => mudo.kill('SIGKILL'));
+    const [saida] = (await once(mudo.stdout, 'data')) as [Buffer];
+    const destino = { host: '127.0.0.1', porta: Number(saida.toString()) };
+    for (let i = 0; i < 4; i++) {
+      const ocupante = net.connect(destino.porta, destino.host).on('error', () => {});
+      encerramentos.push(() => ocupante.destroy());
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const inicio = performance.now();
+    expect((await pedir(await subirProxy(destino))).status).toBe(502);
+    const decorrido = performance.now() - inicio;
+    expect(decorrido).toBeGreaterThan(4_500);
+    expect(decorrido).toBeLessThan(7_000);
+  }, 15_000);
+});
+
+describe('WebSocket', () => {
+  async function subirEco() {
+    const servidor = http.createServer();
+    const eco = new WebSocketServer({ server: servidor });
+    const { promise: conexao, resolve } = Promise.withResolvers<[WebSocket, IncomingMessage]>();
+    eco.on('connection', (ws, req) => {
+      ws.on('message', (dados, binario) => ws.send(dados, { binary: binario }));
+      resolve([ws, req]);
+    });
+    return { aplicacao: await escutar(servidor), conexao };
+  }
+
+  const urlDe = ({ host, porta }: Endereco) => `ws://${host}:${porta}/_blazor?id=1`;
+
+  it.each(['cliente', 'aplicação'])(
+    'WebSocket: mensagens vão e voltam, e fechar de um lado fecha o outro (%s)',
+    async (quemFecha) => {
+      const { aplicacao, conexao } = await subirEco();
+      const cliente = new WebSocket(urlDe(await subirProxy(aplicacao)), {
+        headers: { authorization: 'Basic abc', 'x-forwarded-proto': 'https' },
+      });
+      await once(cliente, 'open');
+      const [ladoDaAplicacao, req] = await conexao;
+      expect(req.url).toBe('/_blazor?id=1');
+      expect(req.headers).not.toHaveProperty('authorization');
+      expect(req.headers).toMatchObject({ 'x-forwarded-proto': 'https', 'x-forwarded-for': '127.0.0.1' });
+
+      for (const mensagem of ['olá', 'x'.repeat(300_000)]) {
+        cliente.send(mensagem);
+        const [resposta] = (await once(cliente, 'message')) as [Buffer];
+        expect(resposta.toString()).toBe(mensagem);
+      }
+
+      const [fecha, outro] = quemFecha === 'cliente' ? [cliente, ladoDaAplicacao] : [ladoDaAplicacao, cliente];
+      const fechado = once(outro, 'close');
+      fecha.close(4001, 'fim');
+      const [codigo] = await fechado;
+      expect(codigo).toBe(4001);
+    },
+  );
+
+  it.each(['cliente', 'aplicação'])('queda abrupta de um lado encerra o outro (%s)', async (quemCai) => {
+    const { aplicacao, conexao } = await subirEco();
+    const cliente = new WebSocket(urlDe(await subirProxy(aplicacao)));
+    await once(cliente, 'open');
+    const [ladoDaAplicacao] = await conexao;
+    const [cai, outro] = quemCai === 'cliente' ? [cliente, ladoDaAplicacao] : [ladoDaAplicacao, cliente];
+    const fechado = once(outro, 'close');
+    cai.terminate();
+    await fechado;
+  });
+
+  it('encaminha o que o cliente enviou junto com o pedido de upgrade', async () => {
+    const servidor = http.createServer();
+    servidor.on('upgrade', (_req, socket, cabeca: Buffer) => {
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\ninicio;');
+      let recebido = cabeca.toString();
+      const conferir = () => { if (recebido === 'adiantado') socket.end(`recebi ${recebido}`); };
+      socket.on('data', (dados: Buffer) => { recebido += dados; conferir(); });
+      conferir();
+    });
+    const resposta = await trocarBytes(await subirProxy(await escutar(servidor)), `${PEDIDO_DE_UPGRADE}adiantado`);
+    expect(resposta).toMatch(/^HTTP\/1\.1 101 /);
+    expect(resposta).toMatch(/\r\n\r\ninicio;recebi adiantado$/);
+  });
+
+  it('aplicação que recusa o upgrade: a resposta dela chega ao cliente e a conexão se encerra', async () => {
+    const aplicacao = await subirAplicacao((_req, res) => {
+      res.writeHead(401, { 'x-motivo': 'sessao', 'set-cookie': ['a=1', 'b=2'] });
+      res.write('não ');
+      res.end('autorizado');
+    });
+    const resposta = Buffer.from(await trocarBytes(await subirProxy(aplicacao), PEDIDO_DE_UPGRADE), 'latin1').toString();
+    expect(resposta).toMatch(/^HTTP\/1\.1 401 Unauthorized\r\n/);
+    expect(resposta).toContain('x-motivo: sessao\r\nset-cookie: a=1\r\nset-cookie: b=2\r\n');
+    expect(resposta).toMatch(/\r\nConnection: close\r\n\r\nnão autorizado$/);
+    expect(resposta).not.toMatch(/transfer-encoding/i);
+  });
+
+  it('cliente que desiste durante o handshake aborta o pedido à aplicação', async () => {
+    const { promise: chegou, resolve: chegar } = Promise.withResolvers<net.Socket>();
+    const servidor = http.createServer();
+    servidor.on('upgrade', (_req, socket) => chegar(socket as net.Socket));
+    const { host, porta } = await subirProxy(await escutar(servidor));
+    const cliente = net.connect(porta, host);
+    cliente.write(PEDIDO_DE_UPGRADE);
+    const ladoDaAplicacao = await chegou;
+    ladoDaAplicacao.on('error', () => {}).resume();
+    const fechado = once(ladoDaAplicacao, 'end');
+    cliente.destroy();
+    await fechado;
+  });
+
+  it('WebSocket com a aplicação fora do ar: o socket é encerrado sem derrubar o processo', async () => {
+    const proxy = await subirProxy(await enderecoForaDoAr());
+    const cliente = new WebSocket(urlDe(proxy));
+    const [erro] = (await once(cliente, 'error')) as [Error];
+    expect(erro.message).toContain('502');
+    expect((await pedir(proxy)).status).toBe(502);
+  });
+});
