@@ -88,7 +88,12 @@ function conectar({ host, porta }: Endereco): Promise<Socket> {
 }
 
 function pedirAplicacao(req: IncomingMessage, headers: Cabecalhos, conexao: Socket): ClientRequest {
-  return request({ createConnection: () => conexao, method: req.method, path: req.url, headers });
+  try {
+    return request({ createConnection: () => conexao, method: req.method, path: req.url, headers });
+  } catch (erro) {
+    conexao.destroy();
+    throw erro;
+  }
 }
 
 function repassarRequisicao(req: IncomingMessage, res: ServerResponse, conexao: Socket): void {
@@ -112,16 +117,20 @@ function repassarRequisicao(req: IncomingMessage, res: ServerResponse, conexao: 
   req.pipe(pedido);
 }
 
+/**
+ * Nunca rejeita. O código da sala não é confiável, e o cliente HTTP do Node aceita respostas que
+ * `writeHead` recusa: a que não puder ser repassada conta como aplicação fora do ar.
+ */
 async function repassarResposta(req: IncomingMessage, res: ServerResponse, resposta: IncomingMessage): Promise<void> {
-  const status = resposta.statusCode!;
-  const cabecalhos = semCabecalhosDeConexao(resposta);
-  if (!aceitaInjecao(req, resposta)) {
-    res.writeHead(status, resposta.statusMessage, cabecalhos);
-    res.flushHeaders();
-    pipeline(resposta, res, ignorar); // queda de um lado encerra o outro
-    return;
-  }
   try {
+    const status = resposta.statusCode!;
+    const cabecalhos = semCabecalhosDeConexao(resposta);
+    if (!aceitaInjecao(req, resposta)) {
+      res.writeHead(status, resposta.statusMessage, cabecalhos);
+      res.flushHeaders();
+      pipeline(resposta, res, ignorar); // queda de um lado encerra o outro
+      return;
+    }
     // latin1 leva cada byte a um caractere e de volta, qualquer que seja o charset da página.
     const original = (await buffer(resposta)).toString('latin1');
     const corpo = Buffer.from(injetarScript(original), 'latin1');
@@ -130,7 +139,8 @@ async function repassarResposta(req: IncomingMessage, res: ServerResponse, respo
     res.writeHead(status, resposta.statusMessage, [...mantidos, 'Content-Length', String(corpo.length)]);
     res.end(corpo);
   } catch {
-    res.destroy();
+    resposta.destroy();
+    responderForaDoAr(req, res);
   }
 }
 
@@ -199,14 +209,15 @@ function responderForaDoAr(req: IncomingMessage, res: ServerResponse): void {
   if (res.headersSent) {
     res.destroy();
   } else if (aceitaHtml(req)) {
-    res.writeHead(503, {
+    // O motivo vai explícito: um `writeHead` recusado antes deixa o texto inválido em `res`.
+    res.writeHead(503, 'Service Unavailable', {
       'Content-Type': 'text/html; charset=utf-8',
       'Content-Length': Buffer.byteLength(PAGINA_DE_ESPERA),
       'Cache-Control': 'no-store',
     });
     res.end(PAGINA_DE_ESPERA);
   } else {
-    res.writeHead(502, { 'Content-Length': 0 });
+    res.writeHead(502, 'Bad Gateway', { 'Content-Length': 0 });
     res.end();
   }
 }

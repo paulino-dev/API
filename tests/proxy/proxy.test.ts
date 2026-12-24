@@ -309,16 +309,45 @@ describe('falhas no meio da requisição', () => {
     },
   );
 
-  it.each(['application/octet-stream', 'text/html'])(
-    'aplicação que cai no meio da resposta encerra a conexão com o cliente (%s)',
-    async (tipo) => {
-      const aplicacao = await subirAplicacao((_req, res) => {
-        res.writeHead(200, { 'content-type': tipo, 'content-length': 1000 });
-        res.write('começo', () => res.destroy());
-      });
-      await expect(pedir(await subirProxy(aplicacao))).rejects.toMatchObject({ code: 'ECONNRESET' });
-    },
-  );
+  async function subirAplicacaoQueCaiNoMeio(tipo: string) {
+    return subirAplicacao((_req, res) => {
+      res.writeHead(200, { 'content-type': tipo, 'content-length': 1000 });
+      res.write('começo', () => res.destroy());
+    });
+  }
+
+  it('aplicação que cai no meio da resposta encerra a conexão com o cliente', async () => {
+    const proxy = await subirProxy(await subirAplicacaoQueCaiNoMeio('application/octet-stream'));
+    await expect(pedir(proxy)).rejects.toMatchObject({ code: 'ECONNRESET' });
+  });
+
+  it('aplicação que cai no meio de um HTML: 503 com PAGINA_DE_ESPERA, pois nada foi enviado ainda', async () => {
+    const proxy = await subirProxy(await subirAplicacaoQueCaiNoMeio('text/html'));
+    const { status, texto } = await pedir(proxy, { headers: aceitaHtml });
+    expect(status).toBe(503);
+    expect(texto).toBe(PAGINA_DE_ESPERA);
+  });
+
+  it.each([
+    ['caractere inválido no motivo', 'HTTP/1.1 200 O\x01K', 'text/plain'],
+    ['caractere inválido no motivo, sem corpo', 'HTTP/1.1 204 O\x01K', 'text/plain'],
+    ['caractere inválido no motivo, em HTML', 'HTTP/1.1 200 O\x01K', 'text/html'],
+    ['status fora da faixa', 'HTTP/1.1 099 X', 'text/plain'],
+    ['101 que ninguém pediu', 'HTTP/1.1 101 X\r\nConnection: Upgrade\r\nUpgrade: x', 'text/plain'],
+  ])('resposta malformada não derruba a plataforma: %s', async (_nome, linha, tipo) => {
+    const aplicacao = await escutar(net.createServer((socket) => {
+      socket.on('error', () => {});
+      socket.once('data', () => socket.write(`${linha}\r\nContent-Type: ${tipo}\r\nContent-Length: 0\r\n\r\n`));
+    }));
+    const proxy = await subirProxy(aplicacao);
+    const { status, texto } = await pedir(proxy, { headers: aceitaHtml });
+    expect(status).toBe(503);
+    expect(texto).toBe(PAGINA_DE_ESPERA);
+    expect((await pedir(proxy)).status).toBe(502);
+    // No upgrade, a plataforma continua de pé e encerra a conexão.
+    if (!linha.includes(' 101 ')) await trocarBytes(proxy, PEDIDO_DE_UPGRADE);
+    expect((await pedir(proxy)).status).toBe(502);
+  });
 
   it('aplicação que cai durante o envio: 502, e a conexão do cliente segue utilizável', async () => {
     let derrubar = true;
