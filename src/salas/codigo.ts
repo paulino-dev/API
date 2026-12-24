@@ -62,9 +62,13 @@ function criarComandos(executor: Executor, token: string) {
   // Sem isto, um token recusado faria o git usar as credenciais pessoais de quem roda a plataforma
   // ou esperar por uma senha.
   const semCredenciais: [string, string][] = [['credential.helper', '']];
-  const comToken: [string, string][] = token
-    ? [...semCredenciais, ['http.extraHeader', `Authorization: Basic ${tokenCodificado}`]]
-    : semCredenciais;
+  const deRede: [string, string][] = [
+    ...semCredenciais,
+    // Desiste de uma transferência parada: menos de 1000 bytes/s durante 60 s.
+    ['http.lowSpeedLimit', '1000'],
+    ['http.lowSpeedTime', '60'],
+  ];
+  if (token) deRede.push(['http.extraHeader', `Authorization: Basic ${tokenCodificado}`]);
 
   function ocultarToken(texto: string): string {
     if (!token) return texto;
@@ -83,22 +87,22 @@ function criarComandos(executor: Executor, token: string) {
 
   // A configuração vai pelo ambiente porque os argumentos do git ficam visíveis no `ps`.
   async function executarGit(configuracoes: [string, string][], argumentos: string[]): Promise<string> {
-    const ambiente = [
-      'GIT_TERMINAL_PROMPT=0',
-      'GIT_ASKPASS=',
-      `GIT_CONFIG_COUNT=${configuracoes.length}`,
-      ...configuracoes.flatMap(([chave, valor], i) => [
-        `GIT_CONFIG_KEY_${i}=${chave}`,
-        `GIT_CONFIG_VALUE_${i}=${valor}`,
-      ]),
-    ];
-    const resultado = await executor('env', [...ambiente, 'git', ...argumentos]);
+    const ambiente: Record<string, string> = {
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_ASKPASS: '',
+      GIT_CONFIG_COUNT: String(configuracoes.length),
+    };
+    for (const [i, [chave, valor]] of configuracoes.entries()) {
+      ambiente[`GIT_CONFIG_KEY_${i}`] = chave;
+      ambiente[`GIT_CONFIG_VALUE_${i}`] = valor;
+    }
+    const resultado = await executor('git', argumentos, ambiente);
     return exigir(resultado, ['git', ...argumentos].join(' '));
   }
 
   return {
     executar,
     git: (...argumentos: string[]) => executarGit(semCredenciais, argumentos),
-    gitNaRede: (...argumentos: string[]) => executarGit(comToken, argumentos),
+    gitNaRede: (...argumentos: string[]) => executarGit(deRede, argumentos),
   };
 }

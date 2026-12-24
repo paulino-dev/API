@@ -44,12 +44,20 @@ function arquivosDe(pasta: string): string[] {
 // Executa de verdade, gravando as chamadas; `responder` pode substituir alguma.
 function espiao(responder: (linha: string) => string | undefined = () => undefined) {
   const chamadas: string[][] = [];
-  const executor: Executor = async (programa, argumentos) => {
+  const ambientes: Record<string, string>[] = [];
+  const executor: Executor = async (programa, argumentos, ambiente = {}) => {
     chamadas.push([programa, ...argumentos]);
+    ambientes.push(ambiente);
     const erro = responder([programa, ...argumentos].join(' '));
-    return erro === undefined ? executarProcesso(programa, argumentos) : { codigo: 128, saida: '', erro };
+    return erro === undefined ? executarProcesso(programa, argumentos, ambiente) : { codigo: 128, saida: '', erro };
   };
-  return { executor, chamadas };
+  return { executor, chamadas, ambientes };
+}
+
+// O próprio git confirma que lê a configuração desse ambiente.
+async function lerDoGit(ambiente: Record<string, string>, chave: string): Promise<string> {
+  const { saida } = await executarProcesso('git', ['config', '--get', chave], ambiente);
+  return saida.trim();
 }
 
 beforeEach(async () => {
@@ -153,32 +161,39 @@ describe('obterCodigo', () => {
   });
 
   it('entrega o token ao git só pelo ambiente e só nas chamadas de rede', async () => {
-    const { executor, chamadas } = espiao();
+    const { executor, chamadas, ambientes } = espiao();
     await obterCodigo(executor, projeto, TOKEN, dados);
     await obterCodigo(executor, projeto, TOKEN, dados);
-    const doGit = chamadas.filter((c) => c.includes('git'));
-    expect(doGit.every((c) => c[0] === 'env' && c.includes('GIT_TERMINAL_PROMPT=0'))).toBe(true);
-    for (const chamada of doGit) {
-      const argumentosDoGit = chamada.slice(chamada.indexOf('git')).join(' ');
-      expect(argumentosDoGit).not.toContain(TOKEN);
-      expect(argumentosDoGit).not.toContain(TOKEN_CODIFICADO);
-    }
-    const comToken = doGit.filter((c) => c.join(' ').includes(TOKEN_CODIFICADO));
-    expect(comToken).toHaveLength(2);
-    expect(comToken[0]).toContain('--bare');
-    expect(comToken[1]).toContain('fetch');
+    const argumentos = chamadas.flat().join(' ');
+    expect(argumentos).not.toContain(TOKEN);
+    expect(argumentos).not.toContain(TOKEN_CODIFICADO);
 
-    // O próprio git confirma que lê o cabeçalho e o credential.helper vazio desse ambiente.
-    const ambiente = comToken[0]!.slice(1, comToken[0]!.indexOf('git'));
-    const ler = (chave: string) => rodar('env', ...ambiente, 'git', 'config', '--get', chave);
-    expect(await ler('http.extraHeader')).toBe(`Authorization: Basic ${TOKEN_CODIFICADO}`);
-    expect(await ler('credential.helper')).toBe('');
+    const doGit = chamadas.flatMap((c, i) => (c[0] === 'git' ? [{ chamada: c, ambiente: ambientes[i]! }] : []));
+    for (const { ambiente } of doGit) expect(ambiente).toMatchObject({ GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '' });
+    const comToken = doGit.filter(({ ambiente }) => JSON.stringify(ambiente).includes(TOKEN_CODIFICADO));
+    expect(comToken).toHaveLength(2);
+    expect(comToken[0]!.chamada).toContain('--bare');
+    expect(comToken[1]!.chamada).toContain('fetch');
+    expect(await lerDoGit(comToken[0]!.ambiente, 'http.extraHeader')).toBe(`Authorization: Basic ${TOKEN_CODIFICADO}`);
+    expect(await lerDoGit(comToken[0]!.ambiente, 'credential.helper')).toBe('');
+  });
+
+  it.each([TOKEN, ''])('com o token "%s", o git desiste de uma rede parada por 60 s', async (token) => {
+    const { executor, chamadas, ambientes } = espiao();
+    await obterCodigo(executor, projeto, token, dados);
+    await obterCodigo(executor, projeto, token, dados);
+    const deRede = ambientes.filter((_, i) => chamadas[i]!.includes('--bare') || chamadas[i]!.includes('fetch'));
+    expect(deRede).toHaveLength(2);
+    for (const ambiente of deRede) {
+      expect(await lerDoGit(ambiente, 'http.lowSpeedLimit')).toBe('1000');
+      expect(await lerDoGit(ambiente, 'http.lowSpeedTime')).toBe('60');
+    }
   });
 
   it('sem token, não envia cabeçalho', async () => {
-    const { executor, chamadas } = espiao();
+    const { executor, ambientes } = espiao();
     await obterCodigo(executor, projeto, '', dados);
-    expect(chamadas.flat().join(' ')).not.toContain('Authorization');
+    expect(JSON.stringify(ambientes)).not.toContain('Authorization');
   });
 
   it('o token não aparece na mensagem de erro', async () => {

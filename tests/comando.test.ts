@@ -46,6 +46,13 @@ describe('executarProcesso', () => {
     expect(resultado.saida).toBe('$HOME; echo x && *');
   });
 
+  it('soma o ambiente recebido ao da plataforma', async () => {
+    const codigo = 'process.stdout.write(JSON.stringify([process.env.API_TESTE, process.env.PATH]))';
+    const resultado = await executarProcesso(process.execPath, ['-e', codigo], { API_TESTE: 'valor' });
+    expect(JSON.parse(resultado.saida)).toEqual(['valor', process.env.PATH]);
+    expect(process.env.API_TESTE).toBeUndefined();
+  });
+
   it('aceita saídas maiores que o limite padrão do execFile', async () => {
     const resultado = await node('process.stdout.write("a".repeat(4 * 1024 * 1024))');
     expect(resultado.codigo).toBe(0);

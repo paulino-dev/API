@@ -1,13 +1,18 @@
 import { execFile } from 'node:child_process';
 
 export interface Resultado { codigo: number; saida: string; erro: string }
-export type Executor = (programa: string, argumentos: string[]) => Promise<Resultado>;
+// `ambiente` é somado ao da plataforma. Segredos vão por ele: os argumentos ficam visíveis no `ps`.
+export type Executor = (
+  programa: string,
+  argumentos: string[],
+  ambiente?: Record<string, string>,
+) => Promise<Resultado>;
 
 // A saída da instalação de pacotes é longa.
 const LIMITE_DA_SAIDA = 64 * 1024 * 1024;
 
 // Nunca rejeita: toda falha vira `codigo` diferente de 0.
-export const executarProcesso: Executor = (programa, argumentos) =>
+export const executarProcesso: Executor = (programa, argumentos, ambiente) =>
   new Promise((resolver) => {
     function falhaAoExecutar(falha: Error, saida = '', erro = ''): Resultado {
       const descricao = `Não foi possível executar "${programa}": ${falha.message}`;
@@ -18,7 +23,7 @@ export const executarProcesso: Executor = (programa, argumentos) =>
       const filho = execFile(
         programa,
         argumentos,
-        { maxBuffer: LIMITE_DA_SAIDA },
+        { maxBuffer: LIMITE_DA_SAIDA, env: { ...process.env, ...ambiente } },
         (falha, saida, erro) => {
           if (!falha) return resolver({ codigo: 0, saida, erro });
           if (typeof falha.code === 'number') return resolver({ codigo: falha.code, saida, erro });

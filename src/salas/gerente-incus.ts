@@ -314,7 +314,8 @@ export class GerenteIncus implements GerenteDeSalas {
     for (const [chave, valor] of paraConfiguracao(campos)) {
       await this.passo(montagem, () => this.incus.definirConfig(this.nome(montagem.sala.id), chave, valor));
     }
-    montagem.sala = { ...montagem.sala, ...campos };
+    // `destruir` pode ter chegado durante a última gravação, e o estado que ele deixou é o que vale.
+    if (!montagem.cancelada) montagem.sala = { ...montagem.sala, ...campos };
   }
 
   private async gravarTempo(montagem: Montagem, etapa: EtapaDaCriacao, inicio: number): Promise<void> {

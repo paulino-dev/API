@@ -537,6 +537,28 @@ describe('GerenteIncus: destruir', () => {
     expect(await gerente.listar()).toEqual([]);
   });
 
+  it('durante a gravação de pronta, se a remoção falhar, a sala continua em falhou', async () => {
+    const gravacao = trava<undefined>();
+    let parado = false;
+    const { gerente } = montar({
+      interceptar: (a) => {
+        if (a[0] === 'delete') return falha('volume ocupado');
+        if (a.at(-1) !== 'user.api.estado=pronta') return undefined;
+        parado = true;
+        return gravacao.aberta;
+      },
+    });
+    const { id } = await gerente.criar();
+    await ate(() => parado);
+    await expect(gerente.destruir(id)).rejects.toThrow('volume ocupado');
+    gravacao.abrir(undefined);
+    await new Promise((resolver) => setImmediate(resolver));
+    expect(await gerente.obter(id)).toMatchObject({
+      estado: 'falhou',
+      motivoDaFalha: expect.stringContaining('volume ocupado'),
+    });
+  });
+
   it('duas vezes ao mesmo tempo não falha', async () => {
     const { gerente, instalar, instancias } = montar();
     instalar(NOME, configPronta);
