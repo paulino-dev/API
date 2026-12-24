@@ -1,3 +1,4 @@
+import { criarChat } from './chat.js';
 import { avisoDaConsulta, nomeDaTela } from './sala-estado.js';
 import { formatarTempo, tempoDaEtapaCorrente } from './sala-tempo.js';
 
@@ -36,6 +37,9 @@ let adiantamentoDoServidor = 0;
 let consultaCorrente = 0;
 let consultaPendente = false;
 let proximaConsulta;
+let chat;
+let carregadoEm = Infinity; // hora do servidor em que o preview carregou: o que mudou antes já está nele
+let camposMexidos = new Set(); // pela pessoa, na página que está no preview
 
 if (window.parent !== window) {
   // Sem sala ativa, o proxy traz para cá quem pede a aplicação. Dentro do preview isso só dura até o
@@ -51,6 +55,10 @@ if (window.parent !== window) {
   elementos.confirmacao.addEventListener('close', () => {
     if (elementos.confirmacao.returnValue === 'encerrar') agir('DELETE', 'Encerrando a sala…');
   });
+  elementos['ver-conversa'].addEventListener('click', () => mostrarVista('conversa'));
+  elementos['ver-aplicacao'].addEventListener('click', () => mostrarVista('aplicacao'));
+  elementos.recarregar.addEventListener('click', recarregarPreview);
+  chat = criarChat({ agora, conferirSala: acompanharVisibilidade, aoPublicar: sinalizarMudanca, aoTerminarMudanca: atualizarPreview });
   setInterval(desenharEtapas, 1000);
   document.addEventListener('visibilitychange', acompanharVisibilidade);
   desenhar();
@@ -61,7 +69,11 @@ if (window.parent !== window) {
 function acompanharVisibilidade() {
   clearTimeout(proximaConsulta);
   // Uma consulta em andamento já marca a próxima, e uma ação termina com uma consulta.
-  if (!document.hidden && !consultaPendente && !acaoEmAndamento) consultar();
+  if (!document.hidden && !consultaPendente && !acaoEmAndamento) return consultar();
+}
+
+function agora() {
+  return Date.now() + adiantamentoDoServidor;
 }
 
 async function consultar() {
@@ -148,6 +160,9 @@ function desenhar() {
 
   desenharEtapas();
   desenharPreview(tela);
+  const pronta = sala?.estado === 'pronta';
+  elementos.vistas.hidden = elementos.chat.hidden = !pronta;
+  chat.acompanhar(pronta ? sala.id : undefined);
   escrever(elementos.anuncio, textoDoAnuncio(tela));
 }
 
@@ -174,7 +189,7 @@ function situacaoDaEtapa(etapa) {
   const tempo = sala.temposMs[etapa];
   if (tempo !== undefined) return { classe: 'concluida', texto: formatarTempo(tempo) };
   if (sala.etapa !== etapa) return { classe: '', texto: '' };
-  return { classe: 'corrente', texto: formatarTempo(tempoDaEtapaCorrente(sala, Date.now() + adiantamentoDoServidor)) };
+  return { classe: 'corrente', texto: formatarTempo(tempoDaEtapaCorrente(sala, agora())) };
 }
 
 /** O iframe só é criado quando a sala fica pronta: recriá-lo perderia a página em que a pessoa está. */
@@ -183,16 +198,69 @@ function desenharPreview(tela) {
   const salaDoPreview = sala?.estado === 'pronta' ? sala.id : undefined;
   if (quadro?.dataset.sala !== salaDoPreview) {
     quadro?.remove();
+    carregadoEm = Infinity;
+    elementos.pergunta.hidden = true;
+    mostrarVista('conversa');
+    elementos.sinal.hidden = true;
     if (salaDoPreview) {
       quadro = document.createElement('iframe');
       quadro.title = 'Aplicação da sala';
       quadro.dataset.sala = salaDoPreview;
       quadro.src = '/';
+      quadro.addEventListener('load', aoCarregarPreview);
       elementos.preview.append(quadro);
     }
   }
   elementos['sem-preview'].hidden = Boolean(salaDoPreview);
   escrever(elementos['sem-preview'], tela.semPreview);
+}
+
+/** No celular, só uma das duas aparece; no computador, as duas, e isto não muda nada. */
+function mostrarVista(vista) {
+  document.body.dataset.vista = vista;
+  elementos['ver-conversa'].setAttribute('aria-pressed', String(vista === 'conversa'));
+  elementos['ver-aplicacao'].setAttribute('aria-pressed', String(vista === 'aplicacao'));
+  if (vista === 'aplicacao') elementos.sinal.hidden = true;
+  else chat?.desenhar(); // escondido, ele não tinha medidas
+}
+
+/** Vale para qualquer carga: a primeira, a que a pessoa fez navegando e a que o preview.js faz sozinho. */
+function aoCarregarPreview({ target }) {
+  carregadoEm = agora();
+  elementos.pergunta.hidden = true;
+  camposMexidos = new Set();
+  const mexidos = camposMexidos;
+  const anotar = (evento) => mexidos.add(evento.composedPath()[0]);
+  // Sem acesso, a pessoa saiu da aplicação por um link: não há o que acompanhar.
+  target.contentDocument?.addEventListener('input', anotar, true);
+  target.contentDocument?.addEventListener('change', anotar, true);
+}
+
+function sinalizarMudanca(quando) {
+  if (quando > carregadoEm && document.body.dataset.vista === 'conversa') elementos.sinal.hidden = false;
+}
+
+/** A mudança pode já ter chegado pelo hot reload, mas nem toda chega: recarrega uma vez por pedido. */
+function atualizarPreview(quando) {
+  if (quando <= carregadoEm) return;
+  if (haFormularioPreenchido()) elementos.pergunta.hidden = false;
+  else recarregarPreview();
+}
+
+function haFormularioPreenchido() {
+  return [...camposMexidos].some((campo) => campo.isConnected && (
+    ['checkbox', 'radio'].includes(campo.type) || Boolean((campo.value ?? campo.textContent).trim())
+  ));
+}
+
+/** Na página em que a pessoa está. */
+function recarregarPreview() {
+  elementos.pergunta.hidden = true;
+  try {
+    elementos.preview.querySelector('iframe')?.contentWindow.location.reload();
+  } catch {
+    // Outra origem: a pessoa saiu da aplicação, e a volta já a traz atualizada.
+  }
 }
 
 function textoDoAnuncio(tela) {
