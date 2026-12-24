@@ -1,0 +1,28 @@
+# Área de Prototipação Interativa (API)
+
+Uma plataforma em que o cliente abre uma **sala**: a aplicação dele rodando numa VM, ao lado de um chat com um agente que altera a aplicação a pedido. O que fica definido na sala vira issue no repositório do projeto, para a equipe analisar.
+
+## Onde está cada coisa
+
+- Desenho aprovado: `docs/superpowers/specs/2026-12-24-area-de-prototipacao-interativa-design.md`
+- Plano em execução: `docs/superpowers/plans/2026-12-24-fatia-1-sala-sem-agente.md`
+- Melhorias futuras: issues deste repositório, com o label `enhancement`
+
+## Estado
+
+O MVP serve para validar que a solução é viável e é entregue em fatias. A fatia 1 (sala sem agente) tem plano escrito e ainda não foi implementada. O plano da fatia 2 (chat e agente) só é escrito depois que a fatia 1 estiver rodando e medida. As fatias 3 a 6 dependem da decisão de viabilidade tomada depois da fatia 2.
+
+## Regras deste repositório
+
+- **O repositório é público.** Nunca versionar `.env`, `config/projeto.json`, tokens, senhas, nem código ou dados do projeto privado usado nos testes. Conferir `git status` antes de cada commit.
+- Conversa, documentos, textos de tela e mensagens de commit em português, com acentuação correta. Nomes de arquivos, funções e tipos também em português.
+- Commits no padrão `tipo(área): descrição`.
+- Cada item do desenho está marcado como decisão do dono do produto ou como proposta. Mudar uma decisão exige perguntar a ele; uma proposta pode ser revista, registrando o motivo no desenho.
+
+## Onde roda
+
+Tudo é executado na workstation Ubuntu do dono do produto, que é também onde as salas rodam (VMs Incus). No plano, os passos marcados com **[workstation]** dependem do Incus. A máquina é usada para outros trabalhos: não parar, reiniciar nem reconfigurar nada que não tenha sido criado por este projeto.
+
+## Antes de executar o plano
+
+Seguir a seção "Antes de começar" do plano e perguntar ao dono do produto a forma de execução. A recomendada é a nativa (uma sessão implementa todas as tarefas e um revisor confere no fim).
