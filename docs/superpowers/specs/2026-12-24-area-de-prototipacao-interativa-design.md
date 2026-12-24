@@ -28,7 +28,7 @@ O ganho esperado é o cliente decidir olhando para a tela, e a equipe receber pe
 
 - **Uso por clientes reais.** Ficam de fora: consentimento e prazo de guarda das conversas (LGPD), backup do banco da plataforma, recuperação depois de reinício da workstation, redefinição de senha e proteção contra uso mal-intencionado. **[decisão]**
 - Outras stacks além da do primeiro projeto. O desenho precisa permitir, mas só uma será entregue. **[decisão]**
-- Abertura rápida de sala por snapshot ou cache (issue #1 do repositório `paulino-dev/API`). **[decisão]**
+- Abertura rápida de sala por snapshot ou cache (issue #1 do repositório `paulino-dev/API`), exceto os pacotes e a primeira compilação, que passam a vir na imagem base. **[decisão]** A exceção entrou em 24/12/2026, na fatia 2: as medições da fatia 1 mostraram que cerca de 75% da espera estava aí.
 - Memória com busca semântica e banco vetorial (issue #2). **[decisão]**
 - Outras LLMs além da Anthropic. **[decisão]**
 - Mais de uma pessoa na mesma sala ao mesmo tempo. **[proposta]**
@@ -141,7 +141,7 @@ Estados da sala: `criando` → `pronta` → `pausada` → `encerrada`. Há tamb�
 - A plataforma tem um limite configurável de salas ativas ao mesmo tempo, que começa em 3. Com o limite atingido, quem pede uma sala nova recebe o aviso de que não há capacidade no momento; não há fila. **[proposta]**
 - O administrador também pode abrir salas. A sala pertence a quem a abriu, cliente ou administrador. **[proposta]**
 
-No MVP cada sala é montada do zero: clonar, restaurar pacotes, compilar e subir. Reaproveitar snapshots é a issue #1. O que já entra no MVP é a **imagem base da receita**: uma imagem de VM com o sistema, o SDK e o banco instalados, construída uma vez por projeto, para que a sala não instale isso a cada abertura.
+No MVP cada sala é montada do zero: clonar, restaurar pacotes, compilar e subir. Reaproveitar snapshots é a issue #1. O que já entra no MVP é a **imagem base da receita**: uma imagem de VM com o sistema, o SDK e o banco instalados, construída uma vez por projeto, para que a sala não instale isso a cada abertura. A partir da fatia 2, a imagem base traz também os pacotes do projeto e uma primeira compilação. **[decisão]** Ela passa a conter uma cópia do código, só na workstation, e precisa ser refeita de tempos em tempos para manter o ganho.
 
 ### 5.3 Receita de execução do projeto
 
