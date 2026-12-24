@@ -1,6 +1,6 @@
 // Roda dentro das páginas da aplicação da sala: é um módulo, para não criar variáveis globais, e o
 // aviso fica num Shadow DOM, para nem o CSS da aplicação o alterar nem o dele alterar a aplicação.
-import { proximoPasso } from './preview-estado.js';
+import { avaliarConsulta, proximoPasso } from './preview-estado.js';
 
 const INTERVALO_MS = 2000;
 const LIMITE_DA_CONSULTA_MS = 5000;
@@ -29,12 +29,15 @@ const ESTILO = `
 `;
 
 const paginaDeEspera = document.documentElement.hasAttribute('data-plataforma-espera');
-let estavaPronta = !paginaDeEspera;
+let saude = { pronta: !paginaDeEspera, falhas: 0 };
+let consultando = false;
 let bloqueada = false;
+let proximaConsulta;
 let aviso;
 
 if (paginaDeEspera || ePaginaPrincipal()) {
   document.addEventListener('securitypolicyviolation', desistirSeBloqueada);
+  document.addEventListener('visibilitychange', acompanhar);
   agendar();
 }
 
@@ -56,23 +59,26 @@ function desistirSeBloqueada(evento) {
   esconderAviso();
 }
 
-/** Só depois de uma consulta terminar é que a próxima é marcada. */
 function agendar() {
-  setTimeout(acompanhar, INTERVALO_MS);
+  proximaConsulta = setTimeout(acompanhar, INTERVALO_MS);
 }
 
+/** Uma consulta por vez, e nenhuma com a aba oculta: ao voltar a ficar visível, consulta logo. */
 async function acompanhar() {
-  const estaPronta = await consultarSaude();
+  clearTimeout(proximaConsulta);
+  if (document.hidden || consultando || bloqueada) return;
+  consultando = true;
+  const anterior = saude;
+  saude = avaliarConsulta(anterior, await consultarSaude());
+  consultando = false;
   if (bloqueada) return;
-  const passo = proximoPasso(estavaPronta, estaPronta);
-  estavaPronta = estaPronta;
-  if (passo === 'recarregar') {
-    esconderAviso(); // a página continua aberta se a pessoa recusar a saída
-    location.reload();
-    return;
-  }
+  const passo = proximoPasso(anterior.pronta, saude.pronta);
   if (passo === 'mostrar') mostrarAviso();
-  agendar();
+  if (passo === 'recarregar') {
+    esconderAviso();
+    location.reload();
+  }
+  agendar(); // também ao recarregar: a página continua aberta se a pessoa recusar a saída
 }
 
 async function consultarSaude() {
