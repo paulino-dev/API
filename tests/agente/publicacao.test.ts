@@ -1,0 +1,472 @@
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Publicador, type AmbienteDaPublicacao, type PrazosDaPublicacao } from '../../agente/src/publicacao.ts';
+
+const REINICIO = 'sudo systemctl restart api-app';
+const REGISTRO = 'journalctl -u api-app -n 40 --no-pager -o cat';
+const MIGRATION = 'src/Dados/Migrations/1_Campo.cs';
+const PRAZOS: PrazosDaPublicacao = { semReinicioMs: 60, comReinicioMs: 60, acomodacaoMs: 10, intervaloMs: 2, consultaMs: 30 };
+
+type Resposta = { codigo: number; saida: string };
+type Opcoes = Parameters<AmbienteDaPublicacao['executar']>[1];
+
+let raiz: string;
+let projeto: string;
+let rascunho: string;
+let inicio: string;
+let chamadas: { comando: string; opcoes: Opcoes }[];
+let simulados: Record<string, (opcoes: Opcoes) => Resposta | Promise<Resposta>>;
+let responde: () => boolean | Promise<boolean>;
+
+const ok = (saida = ''): Resposta => ({ codigo: 0, saida });
+
+function noShell(comando: string, { pasta, ambiente, limiteMs }: Opcoes): Promise<Resposta> {
+  return new Promise((resolver) => {
+    const opcoes = { cwd: pasta, env: { ...process.env, ...ambiente }, timeout: limiteMs };
+    execFile('bash', ['-c', comando], opcoes, (falha, saida, erro) =>
+      resolver({ codigo: falha ? Number(falha.code) || 1 : 0, saida: saida + erro }));
+  });
+}
+
+async function git(pasta: string, argumentos: string): Promise<string> {
+  const { codigo, saida } = await noShell(`git ${argumentos}`, { pasta, limiteMs: 10_000 });
+  if (codigo !== 0) throw new Error(`git ${argumentos}: ${saida}`);
+  return saida.trim();
+}
+
+const ler = (pasta: string, arquivo: string) => readFileSync(join(pasta, arquivo), 'utf8');
+const existe = (pasta: string, arquivo: string) => existsSync(join(pasta, arquivo));
+
+function gravar(pasta: string, arquivo: string, conteudo: string): void {
+  mkdirSync(dirname(join(pasta, arquivo)), { recursive: true });
+  writeFileSync(join(pasta, arquivo), conteudo);
+}
+
+/** Commit feito pelo agente, por conta própria, no rascunho. */
+async function commitDoAgente(mensagem: string): Promise<void> {
+  await git(rascunho, `add -A && git -c user.name=Agente -c user.email=a@exemplo.invalid commit -qm '${mensagem}'`);
+}
+
+const cabeca = (pasta: string) => git(pasta, 'rev-parse HEAD');
+const situacaoDoGit = (pasta: string) => git(pasta, 'status --porcelain');
+const vezes = (comando: string) => chamadas.filter((c) => c.comando === comando).length;
+
+function criar(prazos: Partial<PrazosDaPublicacao> = {}): Publicador {
+  const ambiente: AmbienteDaPublicacao = {
+    projeto,
+    rascunho,
+    receita: { compilar: 'compilar', reiniciarQuando: '/Migrations/', desfazerBanco: 'voltar-banco' },
+    async executar(comando, opcoes) {
+      chamadas.push({ comando, opcoes });
+      return simulados[comando]?.(opcoes) ?? noShell(comando, opcoes);
+    },
+    responde: async () => responde(),
+  };
+  return new Publicador(ambiente, { ...PRAZOS, ...prazos });
+}
+
+async function tudoVoltouAo(commit: string): Promise<void> {
+  for (const pasta of [projeto, rascunho]) {
+    expect(await cabeca(pasta)).toBe(commit);
+    expect(await situacaoDoGit(pasta)).toBe('');
+  }
+}
+
+beforeEach(async () => {
+  // As configurações pessoais do git não podem influir nos testes.
+  vi.stubEnv('GIT_CONFIG_GLOBAL', '/dev/null');
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+  raiz = mkdtempSync(join(tmpdir(), 'api-publicacao-'));
+  projeto = join(raiz, 'projeto');
+  rascunho = join(raiz, 'rascunho');
+  await git(raiz, 'init -q -b do-cliente projeto');
+  gravar(projeto, 'tela.txt', 'título\n');
+  gravar(projeto, 'outra.txt', 'outra\n');
+  gravar(projeto, '.gitignore', 'obj/\n');
+  await git(projeto, 'add -A && git -c user.name=T -c user.email=t@exemplo.invalid commit -qm inicial');
+  inicio = await cabeca(projeto);
+  await git(projeto, `update-ref refs/sala/inicio ${inicio}`);
+  await git(projeto, 'worktree add -q -b rascunho ../rascunho');
+  chamadas = [];
+  simulados = {
+    compilar: () => ok(),
+    [REINICIO]: () => ok(),
+    'voltar-banco': () => ok(),
+    [REGISTRO]: () => ok('linha do registro'),
+  };
+  responde = () => true;
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(raiz, { recursive: true, force: true });
+});
+
+describe('publicar', () => {
+  it('leva uma mudança simples ao projeto, sem reiniciar', async () => {
+    gravar(rascunho, 'tela.txt', 'título novo\n');
+    gravar(rascunho, 'nova.txt', 'nova\n');
+    expect(await criar().publicar('Troca o título')).toEqual({ situacao: 'publicada' });
+    expect(ler(projeto, 'tela.txt')).toBe('título novo\n');
+    expect(ler(projeto, 'nova.txt')).toBe('nova\n');
+    expect(await git(projeto, 'branch --show-current')).toBe('do-cliente');
+    expect(await git(rascunho, 'branch --show-current')).toBe('rascunho');
+    expect(await git(projeto, 'log -1 --format=%an/%cn/%s/%P')).toBe(`sala/sala/Troca o título/${inicio}`);
+    await tudoVoltouAo(await cabeca(projeto));
+    expect(vezes(REINICIO)).toBe(0);
+    expect(chamadas.find((c) => c.comando === 'compilar')!.opcoes).toMatchObject({ pasta: rascunho, limiteMs: 180_000 });
+    for (const { opcoes } of chamadas) expect(opcoes.limiteMs).toBeGreaterThan(0);
+  });
+
+  it('com migration, reinicia depois de levar o código', async () => {
+    gravar(rascunho, MIGRATION, 'campo');
+    let noReinicio = false;
+    simulados[REINICIO] = () => {
+      noReinicio = existe(projeto, MIGRATION);
+      return ok();
+    };
+    expect(await criar().publicar('Campo novo')).toEqual({ situacao: 'publicada' });
+    expect(vezes(REINICIO)).toBe(1);
+    expect(noReinicio).toBe(true);
+  });
+
+  it('remover ou mover uma migration também reinicia', async () => {
+    gravar(rascunho, MIGRATION, 'campo com conteúdo suficiente para o git ver que mudou de lugar\n');
+    const publicador = criar();
+    await publicador.publicar('Campo');
+    await git(rascunho, `mv ${MIGRATION} fora.cs`);
+    await publicador.publicar('Move');
+    expect(vezes(REINICIO)).toBe(2);
+  });
+
+  it('se não compila, devolve os erros e não toca em nada', async () => {
+    gravar(rascunho, 'tela.txt', 'quebrado');
+    const erros = Array.from({ length: 25 }, (_, i) => `  Tela.cs(${i},1): error CS1002: falta ;`);
+    simulados.compilar = () => ({ codigo: 1, saida: ['Compilando', ...erros, ...erros, '    25 Error(s)'].join('\r\n') });
+    expect(await criar().publicar('Quebra')).toEqual({
+      situacao: 'nao-compila',
+      erros: erros.slice(0, 20).map((linha) => linha.trim()).join('\n'),
+    });
+    expect(await cabeca(projeto)).toBe(inicio);
+    expect(ler(projeto, 'tela.txt')).toBe('título\n');
+    expect(ler(rascunho, 'tela.txt')).toBe('quebrado');
+  });
+
+  it('se a compilação falha sem linha de erro, devolve o fim da saída', async () => {
+    gravar(rascunho, 'tela.txt', 'x');
+    simulados.compilar = () => ({ codigo: 1, saida: 'não terminou em 180 s\n' });
+    expect(await criar().publicar('x')).toEqual({ situacao: 'nao-compila', erros: 'não terminou em 180 s' });
+    simulados.compilar = () => ({ codigo: 137, saida: '' });
+    expect(await criar().publicar('x')).toEqual({ situacao: 'nao-compila', erros: expect.stringContaining('137') });
+  });
+
+  it('sem mudança, não compila; arquivo ignorado não conta', async () => {
+    gravar(rascunho, 'obj/saida.dll', 'x');
+    expect(await criar().publicar('Nada')).toEqual({ situacao: 'sem-mudanca' });
+    expect(vezes('compilar')).toBe(0);
+    expect(await cabeca(projeto)).toBe(inicio);
+  });
+
+  it('junta os commits do agente e o que ficou sem commit numa publicação só', async () => {
+    gravar(rascunho, MIGRATION, 'campo');
+    await commitDoAgente('um');
+    gravar(rascunho, 'tela.txt', 'dois');
+    await commitDoAgente('dois');
+    gravar(rascunho, 'nova.txt', 'três');
+    const publicador = criar();
+    expect(await publicador.publicar('Tudo')).toEqual({ situacao: 'publicada' });
+    expect(await git(projeto, `log --format=%s ${inicio}..HEAD`)).toBe('Tudo');
+    expect(vezes(REINICIO)).toBe(1);
+    expect(await publicador.desfazer()).toBe('desfeita');
+    await tudoVoltouAo(inicio);
+  });
+
+  it('commits do agente que se anulam não são mudança', async () => {
+    gravar(rascunho, 'tela.txt', 'x');
+    await commitDoAgente('vai');
+    gravar(rascunho, 'tela.txt', 'título\n');
+    await commitDoAgente('volta');
+    expect(await criar().publicar('Nada')).toEqual({ situacao: 'sem-mudanca' });
+  });
+
+  it('publica mesmo com um merge do agente pela metade', async () => {
+    await git(rascunho, 'checkout -qb lado');
+    gravar(rascunho, 'tela.txt', 'lado');
+    await commitDoAgente('lado');
+    await git(rascunho, 'checkout -q rascunho');
+    gravar(rascunho, 'tela.txt', 'rascunho');
+    await commitDoAgente('rascunho');
+    await git(rascunho, 'merge lado').catch(() => {});
+    gravar(rascunho, 'tela.txt', 'resolvido');
+    expect(await criar().publicar('Junta')).toEqual({ situacao: 'publicada' });
+    expect(ler(projeto, 'tela.txt')).toBe('resolvido');
+    await tudoVoltouAo(await cabeca(projeto));
+  });
+
+  it('o resumo não é interpretado pelo shell e vira uma linha de até 200 caracteres', async () => {
+    const publicador = criar();
+    const resumo = `-m 'a' "b" $(touch ${raiz}/invasao) \`id\`\n\n; fim`;
+    gravar(rascunho, 'tela.txt', '1');
+    await publicador.publicar(resumo);
+    expect(await git(projeto, 'log -1 --format=%B')).toBe(resumo.replace(/\s+/g, ' '));
+    expect(existe(raiz, 'invasao')).toBe(false);
+    gravar(rascunho, 'tela.txt', '2');
+    await publicador.publicar('😀'.repeat(300));
+    expect(await git(projeto, 'log -1 --format=%B')).toBe('😀'.repeat(200));
+    gravar(rascunho, 'tela.txt', '3');
+    expect(await publicador.publicar(' \n ')).toEqual({ situacao: 'publicada' });
+    expect(await git(projeto, 'log -1 --format=%B')).not.toBe('');
+  });
+
+  it('com mudança local no projeto, falha sem perder nada', async () => {
+    gravar(rascunho, 'tela.txt', 'do rascunho');
+    gravar(projeto, 'outra.txt', 'local');
+    const publicador = criar();
+    await expect(publicador.publicar('x')).rejects.toThrow('mudança local');
+    await expect(publicador.desfazer()).rejects.toThrow('mudança local');
+    expect(ler(projeto, 'outra.txt')).toBe('local');
+    expect(ler(rascunho, 'tela.txt')).toBe('do rascunho');
+    expect(await cabeca(projeto)).toBe(inicio);
+  });
+
+  it('não sobrescreve um arquivo do projeto que o git não conhece', async () => {
+    gravar(rascunho, 'nova.txt', 'do rascunho');
+    gravar(projeto, 'nova.txt', 'local');
+    const publicador = criar();
+    await expect(publicador.publicar('x')).rejects.toThrow('nova.txt');
+    expect(ler(projeto, 'nova.txt')).toBe('local');
+    expect(ler(rascunho, 'nova.txt')).toBe('do rascunho');
+    expect(await cabeca(projeto)).toBe(inicio);
+    rmSync(join(projeto, 'nova.txt'));
+    expect(await publicador.publicar('x')).toEqual({ situacao: 'publicada' });
+  });
+});
+
+describe('espera pela aplicação', () => {
+  it('sem reinício, não se contenta com a resposta da versão velha', async () => {
+    gravar(rascunho, 'tela.txt', 'x');
+    let consultas = 0;
+    responde = () => ++consultas === 1; // a velha responde uma vez e sai do ar
+    expect(await criar().publicar('x')).toMatchObject({ situacao: 'nao-subiu' });
+    expect(vezes(REINICIO)).toBeGreaterThan(0);
+  });
+
+  it('aceita a aplicação que cai e volta dentro do prazo, sem reiniciar', async () => {
+    gravar(rascunho, 'tela.txt', 'x');
+    let consultas = 0;
+    responde = () => ++consultas === 1 || consultas > 4;
+    expect(await criar({ semReinicioMs: 5000 }).publicar('x')).toEqual({ situacao: 'publicada' });
+    expect(vezes(REINICIO)).toBe(0);
+  });
+
+  it('se não responde, reinicia e aceita a primeira resposta', async () => {
+    gravar(rascunho, 'tela.txt', 'x');
+    responde = () => vezes(REINICIO) > 0;
+    expect(await criar().publicar('x')).toEqual({ situacao: 'publicada' });
+    expect(vezes(REINICIO)).toBe(1);
+  });
+
+  it('consulta que lança ou não termina conta como sem resposta', async () => {
+    gravar(rascunho, 'tela.txt', 'x');
+    let consultas = 0;
+    responde = () => {
+      if (vezes(REINICIO) > 0) return true;
+      if (++consultas === 1) throw new Error('recusada');
+      return new Promise<boolean>(() => {});
+    };
+    expect(await criar().publicar('x')).toEqual({ situacao: 'publicada' });
+  });
+
+  it('se o reinício falha, a resposta da versão velha não vale', async () => {
+    gravar(rascunho, MIGRATION, 'campo');
+    simulados[REINICIO] = () => ({ codigo: 1, saida: '' });
+    expect(await criar().publicar('x')).toMatchObject({ situacao: 'nao-subiu' });
+    await tudoVoltouAo(inicio);
+  });
+});
+
+describe('volta automática', () => {
+  it('desfaz o banco antes do código, volta os dois e reinicia', async () => {
+    gravar(rascunho, MIGRATION, 'campo');
+    responde = () => !existe(projeto, MIGRATION);
+    let noBanco: unknown;
+    simulados['voltar-banco'] = ({ pasta, ambiente }) => {
+      noBanco = { pasta, ambiente, codigoNovo: existe(rascunho, MIGRATION) && existe(projeto, MIGRATION) };
+      return ok();
+    };
+    expect(await criar().publicar('Campo')).toEqual({ situacao: 'nao-subiu', registro: 'linha do registro' });
+    expect(noBanco).toEqual({ pasta: rascunho, ambiente: { COMMIT_ANTERIOR: inicio }, codigoNovo: true });
+    await tudoVoltouAo(inicio);
+    const ordem = chamadas.map((c) => c.comando).filter((c) => c in simulados);
+    expect(ordem).toEqual(['compilar', REINICIO, REGISTRO, 'voltar-banco', REINICIO]);
+  });
+
+  it('sem migration, não mexe no banco', async () => {
+    gravar(rascunho, 'tela.txt', 'x');
+    responde = () => ler(projeto, 'tela.txt') !== 'x';
+    expect(await criar().publicar('x')).toEqual({ situacao: 'nao-subiu', registro: 'linha do registro' });
+    expect(vezes('voltar-banco')).toBe(0);
+    expect(vezes(REINICIO)).toBe(1); // só o de reserva, na ida
+    await tudoVoltouAo(inicio);
+  });
+
+  it('se o banco não volta, mantém o código e diz isso no registro', async () => {
+    gravar(rascunho, MIGRATION, 'campo');
+    responde = () => false;
+    simulados['voltar-banco'] = () => ({ codigo: 1, saida: 'banco recusou' });
+    const resultado = await criar().publicar('Campo');
+    expect(resultado).toMatchObject({ situacao: 'nao-subiu', registro: expect.stringContaining('linha do registro') });
+    expect(resultado).toMatchObject({ registro: expect.stringMatching(/banco não pôde ser desfeito[^]*banco recusou/) });
+    expect(existe(projeto, MIGRATION)).toBe(true);
+    expect(existe(rascunho, MIGRATION)).toBe(true);
+  });
+
+  it('avisa no registro se nem a versão anterior responde', async () => {
+    gravar(rascunho, 'tela.txt', 'x');
+    responde = () => false;
+    expect(await criar().publicar('x')).toMatchObject({ registro: expect.stringContaining('versão anterior') });
+    await tudoVoltouAo(inicio);
+  });
+});
+
+describe('desfazer', () => {
+  it('desfaz de trás para frente, até o começo da sala', async () => {
+    const publicador = criar();
+    gravar(rascunho, 'tela.txt', 'um');
+    await publicador.publicar('um');
+    const primeira = await cabeca(projeto);
+    gravar(rascunho, MIGRATION, 'campo');
+    await publicador.publicar('dois');
+    chamadas = [];
+
+    expect(await publicador.desfazer()).toBe('desfeita');
+    await tudoVoltouAo(primeira);
+    expect(existe(projeto, MIGRATION)).toBe(false);
+    expect(chamadas.find((c) => c.comando === 'voltar-banco')!.opcoes.ambiente).toEqual({ COMMIT_ANTERIOR: primeira });
+    expect(vezes(REINICIO)).toBe(1);
+
+    expect(await publicador.desfazer()).toBe('desfeita');
+    await tudoVoltouAo(inicio);
+    expect(vezes('voltar-banco')).toBe(1);
+    expect(vezes(REINICIO)).toBe(1);
+
+    expect(await publicador.desfazer()).toBe('nada-a-desfazer');
+    await tudoVoltouAo(inicio);
+  });
+
+  it('no início, não há o que desfazer, e o rascunho fica como está', async () => {
+    gravar(rascunho, 'tela.txt', 'em andamento');
+    expect(await criar().desfazer()).toBe('nada-a-desfazer');
+    expect(ler(rascunho, 'tela.txt')).toBe('em andamento');
+  });
+
+  it('descarta o rascunho antes de desfazer o banco', async () => {
+    const publicador = criar();
+    gravar(rascunho, MIGRATION, 'campo');
+    await publicador.publicar('Campo');
+    gravar(rascunho, 'tela.txt', 'não compila');
+    await commitDoAgente('por conta própria');
+    gravar(rascunho, 'nova.txt', 'não compila');
+    let sujeira: string | undefined;
+    simulados['voltar-banco'] = async () => {
+      sujeira = await git(rascunho, 'status --porcelain && git diff do-cliente');
+      return ok();
+    };
+    expect(await publicador.desfazer()).toBe('desfeita');
+    expect(sujeira).toBe('');
+    await tudoVoltouAo(inicio);
+  });
+
+  it('se o banco não volta, nada muda, nem o que estava no rascunho', async () => {
+    const publicador = criar();
+    gravar(rascunho, MIGRATION, 'campo');
+    await publicador.publicar('Campo');
+    const publicado = await cabeca(projeto);
+    gravar(rascunho, 'tela.txt', 'em andamento');
+    gravar(rascunho, 'nova.txt', 'em andamento');
+    rmSync(join(rascunho, 'outra.txt'));
+    chamadas = [];
+    simulados['voltar-banco'] = () => ({ codigo: 1, saida: '' });
+    expect(await publicador.desfazer()).toBe('falhou');
+    expect(await cabeca(projeto)).toBe(publicado);
+    expect(await situacaoDoGit(projeto)).toBe('');
+    expect(ler(rascunho, 'tela.txt')).toBe('em andamento');
+    expect(ler(rascunho, 'nova.txt')).toBe('em andamento');
+    expect(existe(rascunho, 'outra.txt')).toBe(false);
+    expect(vezes(REINICIO)).toBe(0);
+  });
+
+  it('se a versão anterior não sobe, volta à publicada e devolve falhou', async () => {
+    const publicador = criar();
+    gravar(rascunho, MIGRATION, 'campo');
+    await publicador.publicar('Campo');
+    const publicado = await cabeca(projeto);
+    gravar(rascunho, 'nova.txt', 'em andamento');
+    responde = () => existe(projeto, MIGRATION);
+    chamadas = [];
+    expect(await publicador.desfazer()).toBe('falhou');
+    expect(await cabeca(projeto)).toBe(publicado);
+    expect(await situacaoDoGit(projeto)).toBe('');
+    expect(await cabeca(rascunho)).toBe(publicado);
+    expect(ler(rascunho, 'nova.txt')).toBe('em andamento');
+    expect(vezes(REINICIO)).toBe(2);
+  });
+});
+
+describe('rascunho', () => {
+  it('descartar remove o que é novo e o que mudou, mas mantém o ignorado', async () => {
+    gravar(rascunho, 'tela.txt', 'x');
+    await commitDoAgente('por conta própria');
+    gravar(rascunho, 'outra.txt', 'x');
+    gravar(rascunho, 'pasta/nova.txt', 'x');
+    gravar(rascunho, 'obj/saida.dll', 'compilado');
+    await criar().descartarRascunho();
+    await tudoVoltouAo(inicio);
+    expect(ler(rascunho, 'tela.txt')).toBe('título\n');
+    expect(existe(rascunho, 'pasta')).toBe(false);
+    expect(ler(rascunho, 'obj/saida.dll')).toBe('compilado');
+  });
+
+  it('diz se há mudança não publicada', async () => {
+    const publicador = criar();
+    expect(await publicador.haMudancaNaoPublicada()).toBe(false);
+    gravar(rascunho, 'obj/saida.dll', 'x');
+    expect(await publicador.haMudancaNaoPublicada()).toBe(false);
+    gravar(rascunho, 'nova.txt', 'x');
+    expect(await publicador.haMudancaNaoPublicada()).toBe(true);
+    await commitDoAgente('por conta própria');
+    expect(await publicador.haMudancaNaoPublicada()).toBe(true);
+    await publicador.publicar('x');
+    expect(await publicador.haMudancaNaoPublicada()).toBe(false);
+  });
+});
+
+describe('fila', () => {
+  it('uma chamada só começa quando a anterior termina, mesmo que ela falhe', async () => {
+    const publicador = criar();
+    gravar(rascunho, 'tela.txt', 'x');
+    let liberar!: () => void;
+    const compilando = new Promise<void>((avisar) => {
+      simulados.compilar = () => {
+        avisar();
+        return new Promise((_, rejeitar) => (liberar = () => rejeitar(new Error('caiu'))));
+      };
+    });
+    const publicacao = publicador.publicar('x');
+    const descarte = publicador.descartarRascunho();
+    const desfeita = publicador.desfazer();
+    await compilando;
+    const antes = chamadas.length;
+    await new Promise((resolver) => setTimeout(resolver, 50));
+    expect(chamadas.length).toBe(antes);
+    expect(ler(rascunho, 'tela.txt')).toBe('x');
+    liberar();
+    await expect(publicacao).rejects.toThrow('caiu');
+    await descarte;
+    expect(await desfeita).toBe('nada-a-desfazer');
+    expect(ler(rascunho, 'tela.txt')).toBe('título\n');
+  });
+});
