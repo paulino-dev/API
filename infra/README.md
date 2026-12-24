@@ -122,6 +122,8 @@ incus exec <sala> -- systemctl restart api-agente             # reiniciar; um pe
 
 **Chave da Anthropic.** Nesta fatia, ela fica dentro da sala, em `/etc/api-agente.env`. O arquivo é do root, mas o agente consegue lê-la: o usuário `sala` usa o Docker, o que equivale a ser root na VM. A proteção é o **limite de gasto no painel da Anthropic**: use uma chave só para as salas, num workspace com limite próprio. O `tetoPorSalaUsd` conta o uso normal, mas não segura quem tiver a chave.
 
+**Gasto.** Cada pedido custou de US$ 0,03 a US$ 1,00 nas medições (`docs/medicoes/fatia-2.md`). Quando a sala chega ao `tetoPorSalaUsd`, o chat recusa novos pedidos, e a aplicação continua no ar. Para liberar, aumente o valor, reinicie a plataforma e abra outra sala.
+
 **Login.** Depois de 10 senhas erradas em 5 minutos, a origem fica bloqueada até as falhas saírem dessa janela. Reiniciar a plataforma também libera.
 
 **Segredo do agente.** O token de cada sala sai de `dados/segredo-do-agente`, criado na primeira subida. Se ele for apagado, a plataforma cria outro, e o agente das salas já abertas fica indisponível: encerre-as e abra de novo.
