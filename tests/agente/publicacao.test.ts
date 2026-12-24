@@ -52,6 +52,9 @@ async function commitDoAgente(mensagem: string): Promise<void> {
 
 const cabeca = (pasta: string) => git(pasta, 'rev-parse HEAD');
 const situacaoDoGit = (pasta: string) => git(pasta, 'status --porcelain');
+/** Faz falhar o que o git gravaria no projeto. */
+const travarProjeto = () => gravar(projeto, '.git/index.lock', '');
+const destravarProjeto = () => rmSync(join(projeto, '.git/index.lock'), { force: true });
 const vezes = (comando: string) => chamadas.filter((c) => c.comando === comando).length;
 
 function criar(prazos: Partial<PrazosDaPublicacao> = {}): Publicador {
@@ -98,9 +101,11 @@ beforeEach(async () => {
     [REGISTRO]: () => ok('linha do registro'),
   };
   responde = () => true;
+  vi.spyOn(console, 'error').mockImplementation(() => {}); // o motivo de um desfazer que falha
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   rmSync(raiz, { recursive: true, force: true });
 });
@@ -161,6 +166,22 @@ describe('publicar', () => {
     expect(await criar().publicar('x')).toEqual({ situacao: 'nao-compila', erros: 'não terminou em 180 s' });
     simulados.compilar = () => ({ codigo: 137, saida: '' });
     expect(await criar().publicar('x')).toEqual({ situacao: 'nao-compila', erros: expect.stringContaining('137') });
+  });
+
+  it('publica só o que foi compilado; o que mudou durante a compilação continua no rascunho', async () => {
+    gravar(rascunho, 'tela.txt', 'compilado');
+    simulados.compilar = () => {
+      gravar(rascunho, 'tela.txt', 'depois');
+      gravar(rascunho, 'nova.txt', 'depois');
+      return ok();
+    };
+    const publicador = criar();
+    expect(await publicador.publicar('x')).toEqual({ situacao: 'publicada' });
+    expect(ler(projeto, 'tela.txt')).toBe('compilado');
+    expect(existe(projeto, 'nova.txt')).toBe(false);
+    expect(ler(rascunho, 'tela.txt')).toBe('depois');
+    expect(ler(rascunho, 'nova.txt')).toBe('depois');
+    expect(await publicador.haMudancaNaoPublicada()).toBe(true);
   });
 
   it('sem mudança, não compila; arquivo ignorado não conta', async () => {
@@ -245,7 +266,47 @@ describe('publicar', () => {
   });
 });
 
+describe('repositório git dentro do rascunho', () => {
+  it.each([false, true])('com commit: %s, é recusado, conta como mudança e sai no descarte', async (comCommit) => {
+    gravar(rascunho, 'copia/a.txt', 'a');
+    await git(rascunho, 'init -q copia');
+    if (comCommit) {
+      await git(join(rascunho, 'copia'), 'add -A && git -c user.name=A -c user.email=a@exemplo.invalid commit -qm a');
+    }
+    const publicador = criar();
+    await expect(publicador.publicar('x')).rejects.toThrow(/repositório git dentro do rascunho.*copia/);
+    expect(vezes('compilar')).toBe(0);
+    expect(await cabeca(projeto)).toBe(inicio);
+    expect(ler(rascunho, 'copia/a.txt')).toBe('a');
+    expect(await publicador.haMudancaNaoPublicada()).toBe(true);
+    await publicador.descartarRascunho();
+    expect(existe(rascunho, 'copia')).toBe(false);
+    expect(await publicador.haMudancaNaoPublicada()).toBe(false);
+    gravar(rascunho, 'tela.txt', 'x');
+    expect(await publicador.publicar('x')).toEqual({ situacao: 'publicada' });
+  });
+
+  it('mesmo com commit do agente no rascunho; sem o .git de dentro, os arquivos são publicados', async () => {
+    gravar(rascunho, 'copia/a.txt', 'a');
+    await git(rascunho, 'init -q copia');
+    await git(join(rascunho, 'copia'), 'add -A && git -c user.name=A -c user.email=a@exemplo.invalid commit -qm a');
+    await commitDoAgente('com a cópia');
+    const publicador = criar();
+    await expect(publicador.publicar('x')).rejects.toThrow('copia');
+    rmSync(join(rascunho, 'copia/.git'), { recursive: true });
+    expect(await publicador.publicar('x')).toEqual({ situacao: 'publicada' });
+    expect(ler(projeto, 'copia/a.txt')).toBe('a');
+    await tudoVoltouAo(await cabeca(projeto));
+  });
+});
+
 describe('espera pela aplicação', () => {
+  it('sem a acomodação completa no prazo, reinicia', async () => {
+    gravar(rascunho, 'tela.txt', 'x');
+    expect(await criar({ acomodacaoMs: 10_000 }).publicar('x')).toEqual({ situacao: 'publicada' });
+    expect(vezes(REINICIO)).toBe(1);
+  });
+
   it('sem reinício, não se contenta com a resposta da versão velha', async () => {
     gravar(rascunho, 'tela.txt', 'x');
     let consultas = 0;
@@ -321,9 +382,47 @@ describe('volta automática', () => {
     expect(resultado).toMatchObject({
       situacao: 'nao-subiu', voltou: false, registro: expect.stringContaining('linha do registro'),
     });
-    expect(resultado).toMatchObject({ registro: expect.stringMatching(/banco não pôde ser desfeito[^]*banco recusou/) });
+    expect(resultado).toMatchObject({ registro: expect.stringMatching(/fora do ar[^]*banco não pôde ser desfeito[^]*banco recusou/) });
+    const ordem = chamadas.map((c) => c.comando).filter((c) => c in simulados);
+    expect(ordem.slice(-2)).toEqual(['voltar-banco', REINICIO]); // reaplica as migrations
     expect(existe(projeto, MIGRATION)).toBe(true);
     expect(existe(rascunho, MIGRATION)).toBe(true);
+  });
+
+  it('se o banco não volta, mas a aplicação responde depois do reinício, diz isso', async () => {
+    gravar(rascunho, MIGRATION, 'campo');
+    responde = () => vezes(REINICIO) > 1;
+    simulados['voltar-banco'] = () => ({ codigo: 1, saida: '' });
+    expect(await criar().publicar('Campo')).toMatchObject({
+      situacao: 'nao-subiu', voltou: false, registro: expect.stringContaining('está respondendo'),
+    });
+  });
+
+  it('se o git falha depois do banco, reinicia para refazer o banco e diz o motivo', async () => {
+    gravar(rascunho, MIGRATION, 'campo');
+    responde = () => vezes(REINICIO) > 1;
+    simulados['voltar-banco'] = () => (travarProjeto(), ok());
+    const resultado = await criar().publicar('Campo');
+    destravarProjeto();
+    expect(resultado).toMatchObject({
+      situacao: 'nao-subiu',
+      voltou: false,
+      registro: expect.stringMatching(/^linha do registro[^]*está respondendo[^]*index\.lock/),
+    });
+    expect(vezes(REINICIO)).toBe(2);
+    expect(existe(projeto, MIGRATION)).toBe(true);
+    await tudoVoltouAo(await cabeca(projeto));
+  });
+
+  it('com mudança local no projeto, não toca no banco', async () => {
+    gravar(rascunho, MIGRATION, 'campo');
+    responde = () => false;
+    simulados[REGISTRO] = () => (gravar(projeto, 'outra.txt', 'local'), ok('linha do registro'));
+    expect(await criar().publicar('Campo')).toMatchObject({
+      situacao: 'nao-subiu', voltou: false, registro: expect.stringMatching(/fora do ar[^]*mudança local/),
+    });
+    expect(vezes('voltar-banco')).toBe(0);
+    expect(ler(projeto, 'outra.txt')).toBe('local');
   });
 
   it('avisa se nem a versão anterior responde', async () => {
@@ -400,7 +499,69 @@ describe('desfazer', () => {
     expect(ler(rascunho, 'tela.txt')).toBe('em andamento');
     expect(ler(rascunho, 'nova.txt')).toBe('em andamento');
     expect(existe(rascunho, 'outra.txt')).toBe(false);
-    expect(vezes(REINICIO)).toBe(0);
+    expect(vezes(REINICIO)).toBe(1); // reaplica as migrations que tenham sido revertidas
+  });
+
+  it.each([
+    ['falhou', true],
+    ['fora-do-ar', false],
+  ])('se o git falha depois do banco, reinicia e devolve %s', async (esperado, volta) => {
+    const publicador = criar();
+    gravar(rascunho, MIGRATION, 'campo');
+    await publicador.publicar('Campo');
+    const publicado = await cabeca(projeto);
+    gravar(rascunho, 'nova.txt', 'em andamento');
+    chamadas = [];
+    simulados['voltar-banco'] = () => (travarProjeto(), ok());
+    responde = () => volta;
+    expect(await publicador.desfazer()).toBe(esperado);
+    destravarProjeto();
+    expect(vezes(REINICIO)).toBe(1);
+    expect(await cabeca(projeto)).toBe(publicado);
+    expect(await situacaoDoGit(projeto)).toBe('');
+    expect(ler(rascunho, 'nova.txt')).toBe('em andamento');
+    expect(existe(rascunho, MIGRATION)).toBe(true);
+  });
+
+  it('se o banco não volta e a aplicação não responde, devolve fora-do-ar', async () => {
+    const publicador = criar();
+    gravar(rascunho, MIGRATION, 'campo');
+    await publicador.publicar('Campo');
+    simulados['voltar-banco'] = () => ({ codigo: 1, saida: '' });
+    responde = () => false;
+    expect(await publicador.desfazer()).toBe('fora-do-ar');
+  });
+
+  it('se nenhuma das duas versões sobe, devolve fora-do-ar', async () => {
+    const publicador = criar();
+    gravar(rascunho, 'tela.txt', 'x');
+    await publicador.publicar('x');
+    const publicado = await cabeca(projeto);
+    responde = () => false;
+    expect(await publicador.desfazer()).toBe('fora-do-ar');
+    await tudoVoltouAo(publicado);
+  });
+
+  it('se a publicada não pode ser refeita, devolve fora-do-ar', async () => {
+    const publicador = criar();
+    gravar(rascunho, MIGRATION, 'campo');
+    await publicador.publicar('Campo');
+    gravar(rascunho, 'nova.txt', 'em andamento');
+    responde = () => false;
+    simulados[REINICIO] = () => (travarProjeto(), ok());
+    expect(await publicador.desfazer()).toBe('fora-do-ar');
+    destravarProjeto();
+    expect(ler(rascunho, 'nova.txt')).toBe('em andamento');
+  });
+
+  it('se algo lança no meio, restaura o rascunho antes de relançar', async () => {
+    const publicador = criar();
+    gravar(rascunho, MIGRATION, 'campo');
+    await publicador.publicar('Campo');
+    gravar(rascunho, 'nova.txt', 'em andamento');
+    simulados[REINICIO] = () => Promise.reject(new Error('caiu'));
+    await expect(publicador.desfazer()).rejects.toThrow('caiu');
+    expect(ler(rascunho, 'nova.txt')).toBe('em andamento');
   });
 
   it('se a versão anterior não sobe, volta à publicada e devolve falhou', async () => {
