@@ -14,6 +14,7 @@ export interface DependenciasDoServidor {
   caminhoDeProntidao: string;
   statusDeProntidao: number;
   pastaPublica: string;
+  prazoDaConsultaMs?: number; // da consulta que descobre o endereço da sala
 }
 
 const PREFIXO = '/_plataforma/';
@@ -21,6 +22,7 @@ const PAGINA_INICIAL = 'sala.html';
 const DESAFIO = 'Basic realm="API"';
 
 const VALIDADE_DO_DESTINO_MS = 1000;
+const PRAZO_DA_CONSULTA_MS = 10_000;
 const LIMITE_DA_SAUDE_MS = 1000;
 
 const TIPOS: Record<string, string> = {
@@ -37,16 +39,33 @@ export function criarServidor(d: DependenciasDoServidor): Server {
   const { gerente, configuracao } = d;
   const autorizado = criarVerificadorDeLogin(configuracao.usuario, configuracao.senha);
   // A memória é uma só porque a sala ativa é a mesma para todos; com uma sala por sessão, será uma por sala.
-  const destino = memorizar(VALIDADE_DO_DESTINO_MS, async (req: IncomingMessage) => {
-    const sala = await escolherSalaAtiva(req);
-    return sala?.estado === 'pronta' ? gerente.endereco(sala.id) : undefined;
-  });
+  const destino = memorizar(VALIDADE_DO_DESTINO_MS, consultarDestino);
   const proxy = criarProxy(destino.obter);
 
   // Recebe a requisição porque a escolha passará a depender da sessão; por ora, só existe uma sala.
   async function escolherSalaAtiva(_req: IncomingMessage): Promise<Sala | undefined> {
     const salas = await gerente.listar();
     return salas.find((sala) => sala.estado !== 'falhou') ?? salas[0];
+  }
+
+  // Sem o prazo, uma consulta presa prenderia todos os pedidos que a compartilham.
+  async function consultarDestino(req: IncomingMessage): Promise<Endereco | undefined> {
+    const prazoMs = d.prazoDaConsultaMs ?? PRAZO_DA_CONSULTA_MS;
+    try {
+      return await comLimite(
+        prazoMs,
+        async () => {
+          const sala = await escolherSalaAtiva(req);
+          return sala?.estado === 'pronta' ? gerente.endereco(sala.id) : undefined;
+        },
+        () => { throw new Error(`a consulta não terminou em ${prazoMs} ms`); },
+      );
+    } catch (erro) {
+      // O proxy trata a falha como aplicação fora do ar, sem registrá-la.
+      const mensagem = erro instanceof Error ? erro.message : String(erro);
+      console.error('Falha ao consultar o destino da sala: %s', mensagem.replace(/\s+/g, ' '));
+      throw erro;
+    }
   }
 
   const paraTela = (sala: Sala) => ({ ...sala, projetoNome: configuracao.projeto.nome });
@@ -62,9 +81,19 @@ export function criarServidor(d: DependenciasDoServidor): Server {
   }
 
   async function aplicacaoPronta(req: IncomingMessage): Promise<boolean> {
-    const endereco = await destino.obter(req);
-    if (!endereco) return false;
-    const status = await comLimite(LIMITE_DA_SAUDE_MS, async () => d.verificarProntidao(endereco, d.caminhoDeProntidao));
+    const status = await comLimite(
+      LIMITE_DA_SAUDE_MS,
+      async () => {
+        const endereco = await destino.obter(req);
+        if (!endereco) return undefined;
+        try {
+          return await d.verificarProntidao(endereco, d.caminhoDeProntidao);
+        } catch {
+          return undefined;
+        }
+      },
+      () => undefined,
+    );
     return status === d.statusDeProntidao;
   }
 
@@ -106,7 +135,12 @@ export function criarServidor(d: DependenciasDoServidor): Server {
 
     // Em HEAD, o próprio Node deixa o corpo de fora.
     const metodo = req.method === 'HEAD' ? 'GET' : req.method!;
-    if (Object.hasOwn(metodos, metodo)) return metodos[metodo]!();
+    if (Object.hasOwn(metodos, metodo)) {
+      if (metodo !== 'GET' && veioDeOutraOrigem(req)) {
+        return responderJson(res, 403, { erro: 'Pedido recusado: veio de outro site.' });
+      }
+      return metodos[metodo]!();
+    }
     const aceitos = Object.keys(metodos).flatMap((nome) => (nome === 'GET' ? ['GET', 'HEAD'] : [nome]));
     responderJson(res, 405, { erro: 'Método não permitido.' }, { Allow: aceitos.join(', ') });
   }
@@ -123,7 +157,7 @@ export function criarServidor(d: DependenciasDoServidor): Server {
       req.url = caminho;
       await proxy.tratarRequisicao(req, res);
     } catch (erro) {
-      console.error(`Falha ao atender ${req.method} ${req.url}:`, erro);
+      console.error('Falha ao atender %s %s:', req.method, req.url, erro);
       if (res.headersSent) res.destroy();
       else responderJson(res, 500, { erro: 'Erro interno da plataforma. Tente de novo em instantes.' });
     }
@@ -138,7 +172,7 @@ export function criarServidor(d: DependenciasDoServidor): Server {
       req.url = caminho;
       await proxy.tratarUpgrade(req, socket, cabeca);
     } catch (erro) {
-      console.error(`Falha no upgrade de ${req.url}:`, erro);
+      console.error('Falha no upgrade de %s:', req.url, erro);
       socket.destroy();
     }
   }
@@ -157,6 +191,24 @@ function criarVerificadorDeLogin(usuario: string, senha: string): (req: Incoming
     const [, base64] = /^Basic +([a-z\d+/]+={0,2})$/i.exec(req.headers.authorization ?? '') ?? [];
     return base64 !== undefined && timingSafeEqual(hash(Buffer.from(base64, 'base64')), esperado);
   };
+}
+
+/**
+ * O navegador reenvia o login guardado também nos pedidos que outro site dispara. Quem não manda
+ * nenhum dos dois cabeçalhos não é navegador e precisou informar o login.
+ */
+function veioDeOutraOrigem({ headers }: IncomingMessage): boolean {
+  const relacao = headers['sec-fetch-site'];
+  if (relacao !== undefined) return relacao !== 'same-origin';
+  if (headers.origin === undefined) return false;
+  try {
+    const origem = new URL(headers.origin);
+    // Atrás do túnel, o domínio público vem em X-Forwarded-Host. O protocolo iguala as portas padrão.
+    const daqui = new URL(`${origem.protocol}//${headers['x-forwarded-host'] ?? headers.host}`);
+    return origem.host !== daqui.host;
+  } catch {
+    return true; // `Origin: null` ou malformado
+  }
 }
 
 /** `http://host/caminho` vira `/caminho`. Nada mais é normalizado: `..` e `%2e` ficam como vieram. */
@@ -217,16 +269,14 @@ function memorizar<A, T>(validadeMs: number, consultar: (argumento: A) => Promis
   };
 }
 
-/** `undefined` se a tarefa falhar ou não terminar no limite. */
-async function comLimite<T>(limiteMs: number, tarefa: () => Promise<T>): Promise<T | undefined> {
+/** Resultado da tarefa ou, se ela não terminar no limite, o de `aoVencer`. */
+async function comLimite<T>(limiteMs: number, tarefa: () => Promise<T>, aoVencer: () => T): Promise<T> {
   let prazo: NodeJS.Timeout | undefined;
-  const limite = new Promise<undefined>((resolver) => {
-    prazo = setTimeout(resolver, limiteMs, undefined);
+  const limite = new Promise<void>((resolver) => {
+    prazo = setTimeout(resolver, limiteMs);
   });
   try {
-    return await Promise.race([tarefa(), limite]);
-  } catch {
-    return undefined;
+    return await Promise.race([tarefa(), limite.then(aoVencer)]);
   } finally {
     clearTimeout(prazo);
   }

@@ -102,9 +102,13 @@ const subirAplicacao = (tratar: RequestListener = (req, res) => res.end(`app ${r
 
 type Verificar = (endereco: Endereco, caminho: string) => Promise<number | undefined>;
 
-const subir = (gerente: GerenteDeSalas = new GerenteFalso(), verificarProntidao: Verificar = async () => 200) =>
+const subir = (
+  gerente: GerenteDeSalas = new GerenteFalso(),
+  verificarProntidao: Verificar = async () => 200,
+  prazoDaConsultaMs?: number,
+) =>
   escutar(criarServidor({
-    configuracao, gerente, verificarProntidao, pastaPublica,
+    configuracao, gerente, verificarProntidao, pastaPublica, prazoDaConsultaMs,
     caminhoDeProntidao: '/conta/entrar', statusDeProntidao: 200,
   }));
 
@@ -284,6 +288,64 @@ describe('API da sala', () => {
       .toMatchObject({ status: 405, cabecalhos: { allow: 'GET, HEAD' } });
   });
 
+  describe('pedido que altera a sala vindo de outra origem', () => {
+    const publico = { host: 'salas.ngrok.app', 'x-forwarded-host': 'salas.ngrok.app', 'x-forwarded-proto': 'https' };
+
+    async function alterar(cabecalhos: http.OutgoingHttpHeaders) {
+      const gerente = new GerenteFalso([novaSala()]);
+      const criar = vi.spyOn(gerente, 'criar');
+      const servidor = await subir(gerente);
+      const headers = { authorization: CREDENCIAIS, ...cabecalhos };
+      const respostas = [
+        await pedir(servidor, API, { method: 'POST', headers }),
+        await pedir(servidor, API, { method: 'DELETE', headers }),
+      ];
+      return { respostas, chamadas: criar.mock.calls.length + gerente.destruidas.length };
+    }
+
+    it.each<http.OutgoingHttpHeaders>([
+      { 'sec-fetch-site': 'cross-site' },
+      { 'sec-fetch-site': 'same-site' },
+      { 'sec-fetch-site': 'cross-site', ...publico, origin: 'https://salas.ngrok.app' },
+      { ...publico, origin: 'https://outro.exemplo' },
+      { host: 'localhost:8080', origin: 'http://localhost:3000' },
+      { origin: 'null' },
+    ])('%j: 403, sem chamar o gerente', async (cabecalhos) => {
+      const { respostas, chamadas } = await alterar(cabecalhos);
+      for (const { status, texto } of respostas) {
+        expect(status).toBe(403);
+        expect(JSON.parse(texto)).toEqual({ erro: expect.any(String) });
+      }
+      expect(chamadas).toBe(0);
+    });
+
+    it.each<http.OutgoingHttpHeaders>([
+      {},
+      { 'sec-fetch-site': 'same-origin', ...publico, origin: 'https://salas.ngrok.app' },
+      { ...publico, origin: 'https://salas.ngrok.app' },
+      { ...publico, host: 'localhost:8080', origin: 'https://salas.ngrok.app' },
+      { host: 'localhost:8080', origin: 'http://localhost:8080' },
+    ])('%j: permitido', async (cabecalhos) => {
+      const { respostas, chamadas } = await alterar(cabecalhos);
+      expect(respostas.map(({ status }) => status)).toEqual([409, 204]);
+      expect(chamadas).toBe(2);
+    });
+
+    it('a consulta continua permitida', async () => {
+      const headers = { authorization: CREDENCIAIS, 'sec-fetch-site': 'cross-site' };
+      expect((await pedir(await subir(), API, { headers })).status).toBe(200);
+    });
+  });
+
+  it('o endereço pedido não é interpretado como formato no console', async () => {
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const gerente = new GerenteFalso();
+    const falha = new Error('x');
+    gerente.listar = async () => { throw falha; };
+    await pedir(await subir(gerente), `${API}?%s%o`);
+    expect(registro).toHaveBeenCalledExactlyOnceWith('Falha ao atender %s %s:', 'GET', `${API}?%s%o`, falha);
+  });
+
   it('erro inesperado do gerente: 500 em português, com o detalhe só no console, e o servidor segue atendendo', async () => {
     const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
     const gerente = new GerenteFalso([novaSala()]);
@@ -332,6 +394,15 @@ describe('saude', () => {
     const duracao = performance.now() - inicio;
     expect(duracao).toBeGreaterThan(900);
     expect(duracao).toBeLessThan(2000);
+  });
+
+  it('o limite de 1 s cobre também a consulta do destino', async () => {
+    const gerente = new GerenteFalso([novaSala()]);
+    gerente.endereco = () => new Promise(() => {});
+    const servidor = await subir(gerente);
+    const inicio = performance.now();
+    expect(await pronta(servidor)).toEqual({ pronta: false });
+    expect(performance.now() - inicio).toBeLessThan(2000);
   });
 });
 
@@ -412,7 +483,34 @@ describe('destino memorizado', () => {
     expect((await pedir(servidor, '/x')).status).toBe(200);
   });
 
+  it('consulta que não termina no prazo conta como falha e não fica memorizada', async () => {
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const gerente = new GerenteFalso([novaSala()], await subirAplicacao());
+    const servidor = await subir(gerente, undefined, 50);
+    vi.spyOn(gerente, 'listar').mockReturnValueOnce(new Promise(() => {}));
+    expect((await pedir(servidor, '/x')).status).toBe(502);
+    expect(registro).toHaveBeenCalledOnce();
+    expect((await pedir(servidor, '/x')).status).toBe(200);
+  });
+
+  it('registra no console uma linha por consulta falha, não por pedido', async () => {
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const gerente = new GerenteFalso([novaSala()], await subirAplicacao());
+    const servidor = await subir(gerente);
+    const pendente = Promise.withResolvers<Sala[]>();
+    const listar = vi.spyOn(gerente, 'listar').mockReturnValueOnce(pendente.promise);
+    let recebidos = 0;
+    const respostas = Array.from({ length: 5 }, () => pedir(servidor, '/x').finally(() => { recebidos++; }));
+    await vi.waitFor(() => expect(listar).toHaveBeenCalledOnce());
+    await new Promise((resolver) => setTimeout(resolver, 100)); // os cinco pedidos chegam ao servidor
+    expect(recebidos).toBe(0);
+    pendente.reject(new Error('incus\nfora do ar'));
+    expect((await Promise.all(respostas)).map(({ status }) => status)).toEqual([502, 502, 502, 502, 502]);
+    expect(registro).toHaveBeenCalledExactlyOnceWith('Falha ao consultar o destino da sala: %s', 'incus fora do ar');
+  });
+
   it('consulta que falha não fica memorizada', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
     const gerente = new GerenteFalso([novaSala()], await subirAplicacao());
     const servidor = await subir(gerente);
     vi.spyOn(gerente, 'listar').mockRejectedValueOnce(new Error('incus fora do ar'));
