@@ -12,7 +12,7 @@
 
 ## O que a prova técnica mostrou (24/12/2026)
 
-Mesmos pedidos, na VM real, com `claude-opus-5-6` e a máquina carregada:
+Pedidos equivalentes, na VM real, com `claude-opus-5-6` e a máquina carregada. Uma execução de cada; o campo novo da segunda coluna foi outro, também de texto opcional, e o rascunho já estava compilado:
 
 | Pedido | Direto no código, rodando os testes do projeto | Rascunho e publicação, sem testes |
 |---|---|---|
@@ -20,7 +20,7 @@ Mesmos pedidos, na VM real, com `claude-opus-5-6` e a máquina carregada:
 | Campo novo, com migration | 601 s, US$ 1,01 | 119 s, US$ 0,31 |
 | Renomear o campo | — | 30 s, US$ 0,04 |
 
-- A interrupção (`q.interrupt()`) responde na hora, mas o iterador de `query()` **lança** depois do resultado `error_during_execution`. A conversa continua com `resume`.
+- A interrupção (`q.interrupt()`) responde na hora, mas o iterador de `query()` **lança** depois do resultado `error_during_execution`. Retomar a conversa com `resume` depois disso **ainda não foi provado**: é o Step 4 da Task 4.
 - O hot reload aplica o código de um campo novo **sem** aplicar a migration: a publicação precisa reiniciar a aplicação quando há migration.
 - Erro de compilação não derruba a aplicação nem aparece no log do `dotnet watch`: quem compila e lê o erro é a publicação.
 - A primeira compilação do rascunho leva 83 s; as seguintes, de 9 a 25 s. Ela precisa vir na imagem base.
