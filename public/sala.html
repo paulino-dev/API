@@ -263,7 +263,7 @@ textarea::placeholder { color: var(--texto-suave); opacity: 1; }
 .credencial span { font-size: 0.75rem; color: var(--texto-suave); }
 .credencial code { grid-column: 1; font-size: 0.8125rem; overflow-wrap: anywhere; user-select: all; }
 .credencial button { grid-area: 1 / 2 / 3; min-width: 5.5rem; min-height: 2.25rem; padding: 0.25rem 0.75rem; }
-#copiado:not(:empty) { padding-top: 0.25rem; color: var(--texto-suave); }
+#selecionado:not(:empty) { padding-top: 0.25rem; color: var(--texto-suave); }
 .pergunta { grid-row: 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.25rem 1rem; padding: 0.5rem 1rem; background: var(--fundo); border-bottom: 1px solid var(--linha); }
 .pergunta p { text-align: center; }
 .respostas { display: flex; gap: 0.5rem; }
@@ -362,9 +362,11 @@ dialog form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.
     <summary>Entrar como</summary>
     <div class="lista">
       <ul id="usuarios" aria-label="Usuários de demonstração"></ul>
-      <p id="copiado" role="status"></p>
+      <p id="selecionado" role="status"></p>
     </div>
   </details>
+  <!-- Fora da lista, que se fecha logo depois da cópia. -->
+  <p class="so-leitor" id="copiado" role="status"></p>
   <div class="pergunta" id="pergunta" role="status" hidden>
     <p>A aplicação mudou. Ao recarregar, o que você preencheu nela se perde.</p>
     <div class="respostas">

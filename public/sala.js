@@ -8,6 +8,7 @@ const API = `${location.origin}/_plataforma/api/sala`;
 const INTERVALO_CRIANDO_MS = 2000;
 const INTERVALO_MS = 5000;
 const LIMITE_DA_CONSULTA_MS = 10_000;
+const COPIADO_VISIVEL_MS = 800; // antes de a lista se fechar
 const LIMITE_DA_ACAO_MS = 120_000; // encerrar espera a VM ser removida
 
 const ETAPAS = [
@@ -71,9 +72,14 @@ if (window.parent !== window) {
     elementos.preview.querySelector('iframe').focus();
   });
   elementos.demonstracao.addEventListener('keydown', (evento) => {
-    if (evento.key !== 'Escape') return;
-    elementos.demonstracao.open = false;
-    elementos.demonstracao.querySelector('summary').focus();
+    if (evento.key === 'Escape') fecharDemonstracao();
+  });
+  // No celular, a lista cobre o login da aplicação. O toque dentro do iframe é visto em aoCarregarPreview.
+  document.addEventListener('pointerdown', ({ target }) => {
+    if (!elementos.demonstracao.contains(target)) elementos.demonstracao.open = false;
+  });
+  window.addEventListener('blur', () => {
+    if (document.activeElement?.tagName === 'IFRAME') elementos.demonstracao.open = false;
   });
   chat = criarChat({ agora, conferirSala: acompanharVisibilidade, aoPublicar: anotarMudanca, aoTerminar: atualizarPreview });
   setInterval(desenharEtapas, 1000);
@@ -267,11 +273,11 @@ function criarUsuario({ perfil, usuario, senha }) {
   const item = document.createElement('li');
   const titulo = document.createElement('p');
   titulo.textContent = perfil;
-  item.append(titulo, criarCredencial('Usuário', usuario, perfil), criarCredencial('Senha', senha, perfil));
+  item.append(titulo, criarCredencial('Usuário', usuario, perfil), criarCredencial('Senha', senha, perfil, fecharDemonstracao));
   return item;
 }
 
-function criarCredencial(nome, valor, perfil) {
+function criarCredencial(nome, valor, perfil, aoCopiar) {
   const linha = document.createElement('div');
   const rotulo = document.createElement('span');
   const texto = document.createElement('code');
@@ -282,22 +288,33 @@ function criarCredencial(nome, valor, perfil) {
   botao.type = 'button';
   botao.textContent = 'Copiar';
   botao.setAttribute('aria-label', `Copiar ${nome.toLowerCase()} de ${perfil}`);
-  botao.addEventListener('click', () => copiar(texto, botao));
+  botao.addEventListener('click', () => copiar(texto, botao, aoCopiar));
   linha.append(rotulo, texto, botao);
   return linha;
 }
 
+/** O foco volta ao "Entrar como" se estava na lista, que some com ele. */
+function fecharDemonstracao() {
+  const { demonstracao } = elementos;
+  if (!demonstracao.open) return;
+  const comFoco = demonstracao.contains(document.activeElement);
+  demonstracao.open = false;
+  if (comFoco) demonstracao.querySelector('summary').focus();
+}
+
 /** A área de transferência só existe em contexto seguro (HTTPS ou a própria máquina): sem ela, seleciona. */
-async function copiar(texto, botao) {
+async function copiar(texto, botao, aoCopiar) {
   escrever(elementos.copiado, '');
+  escrever(elementos.selecionado, '');
   try {
     await navigator.clipboard.writeText(texto.textContent);
     botao.textContent = 'Copiado';
     setTimeout(() => (botao.textContent = 'Copiar'), 2000);
     escrever(elementos.copiado, 'Copiado');
+    if (aoCopiar) setTimeout(aoCopiar, COPIADO_VISIVEL_MS);
   } catch {
     getSelection().selectAllChildren(texto);
-    escrever(elementos.copiado, 'Texto selecionado: use o copiar do aparelho.');
+    escrever(elementos.selecionado, 'Texto selecionado: use o copiar do aparelho.');
   }
 }
 
@@ -320,6 +337,7 @@ function aoCarregarPreview({ target }) {
   // Sem acesso, a pessoa saiu da aplicação por um link: não há o que acompanhar.
   target.contentDocument?.addEventListener('input', anotar, true);
   target.contentDocument?.addEventListener('change', anotar, true);
+  target.contentDocument?.addEventListener('pointerdown', () => (elementos.demonstracao.open = false), true);
   // A próxima carga começa aqui. Onde este evento não existe (iOS), sobra uma recarga a mais.
   if (target.contentDocument) target.contentWindow.addEventListener('beforeunload', () => (mudouNaCarga = false));
 }
