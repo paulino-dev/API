@@ -117,6 +117,35 @@ describe('ClienteDoAgente: eventos', () => {
     await vi.waitFor(() => expect(recebidos).toEqual([pedido(1, 'ação — ✓'), pedido(2)]));
   });
 
+  it('ignora o evento com campo faltando ou de outro tipo, avisa uma vez sem o conteúdo, e o fluxo segue', async () => {
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const quando = '2026-12-24T12:00:00.000Z';
+    const fim = {
+      n: 1, quando, tipo: 'fim', situacao: 'falhou', aviso: 'x', custoUsd: 0, custoDaSalaUsd: 0.5, duracaoMs: 10,
+    };
+    const validos = [
+      pedido(1), { n: 2, quando, tipo: 'publicada' }, { n: 3, quando, tipo: 'desfeita' },
+      { n: 4, quando, tipo: 'resposta', texto: '' }, { ...fim, n: 5 }, { ...fim, n: 6, situacao: 'concluido', aviso: undefined },
+      { tipo: 'parcial', texto: 'Vou' }, { tipo: 'atividade', atividade: 'pensando' },
+    ];
+    const invalidos = [
+      { n: 1, quando, tipo: 'pedido' }, { n: 1, quando, tipo: 'resposta', texto: { segredo: 1 } },
+      { n: 1, tipo: 'publicada' }, { n: 1, quando: 5, tipo: 'desfeita' },
+      { ...fim, situacao: 'outra' }, { ...fim, situacao: 'constructor' }, { ...fim, aviso: ['segredo'] },
+      { ...fim, custoUsd: '1' }, { ...fim, custoDaSalaUsd: null }, { ...fim, duracaoMs: undefined },
+      { tipo: 'parcial', texto: 7 }, { tipo: 'atividade', atividade: 'segredo' }, { tipo: 'atividade' },
+      { n: 1, quando, tipo: 'constructor' },
+    ];
+    const infinito = JSON.stringify(fim).replace('0.5', '1e999');
+    const linhas = [...invalidos.map((e) => JSON.stringify(e)), infinito, ...validos.map((e) => JSON.stringify(e))];
+    const endereco = await subirCru((_req, res) => void res.write(`${linhas.join('\n')}\n`));
+    const { recebidos } = acompanhar(endereco);
+    await vi.waitFor(() => expect(recebidos.at(-1)).toEqual(validos.at(-1)));
+    expect(recebidos).toEqual(JSON.parse(JSON.stringify(validos)));
+    expect(registro).toHaveBeenCalledOnce();
+    expect(JSON.stringify(registro.mock.calls)).not.toContain('segredo');
+  });
+
   it('a espera entre tentativas cresce até o máximo e volta ao início depois de conectar', async () => {
     const instantes: number[] = [];
     let aceitar = false;

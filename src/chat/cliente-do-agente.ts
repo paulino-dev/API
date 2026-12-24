@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { request, type RequestOptions } from 'node:http';
 import { setTimeout as esperar } from 'node:timers/promises';
-import type { Evento } from '../../agente/src/protocolo.ts';
+import type { Atividade, Evento, Situacao } from '../../agente/src/protocolo.ts';
 import { eObjeto } from '../json.js';
 import type { Endereco } from '../salas/gerente.js';
 
@@ -26,8 +26,27 @@ const PRAZOS: PrazosDoCliente = {
 const PRAZO_DA_SAUDE_MS = 2000;
 const LIMITE_DA_LINHA = 4 * 1024 * 1024;
 
-const GUARDADOS = ['pedido', 'resposta', 'publicada', 'desfeita', 'fim'];
-const PASSAGEIROS = ['parcial', 'atividade'];
+const SITUACOES: Record<Situacao, true> = { concluido: true, interrompido: true, falhou: true, teto: true };
+const ATIVIDADES: Record<Atividade, true> = {
+  pensando: true, alterando: true, publicando: true, conferindo: true, desfazendo: true,
+};
+
+type Campos = Record<string, unknown>;
+const eTexto = (valor: unknown) => typeof valor === 'string';
+const eUmDe = (opcoes: object, valor: unknown) => typeof valor === 'string' && Object.hasOwn(opcoes, valor);
+const eGuardado = ({ n, quando }: Campos) => Number.isSafeInteger(n) && (n as number) > 0 && eTexto(quando);
+
+const VALIDACOES: Record<Evento['tipo'], (evento: Campos) => boolean> = {
+  pedido: (e) => eGuardado(e) && eTexto(e.texto),
+  resposta: (e) => eGuardado(e) && eTexto(e.texto),
+  publicada: eGuardado,
+  desfeita: eGuardado,
+  fim: (e) =>
+    eGuardado(e) && eUmDe(SITUACOES, e.situacao) && (e.aviso === undefined || eTexto(e.aviso)) &&
+    [e.custoUsd, e.custoDaSalaUsd, e.duracaoMs].every(Number.isFinite),
+  parcial: (e) => e.n === undefined && eTexto(e.texto),
+  atividade: (e) => e.n === undefined && eUmDe(ATIVIDADES, e.atividade),
+};
 
 /** Sai sempre igual para a mesma sala: a plataforma pode reiniciar sem guardar os tokens. */
 export function tokenDoAgente(segredo: Buffer, salaId: string): string {
@@ -111,7 +130,7 @@ export class ClienteDoAgente {
             if (evento) a.receber(evento);
             else if (!avisou) {
               avisou = true;
-              console.error('O serviço do agente mandou uma linha inválida, que foi ignorada.');
+              console.error('O serviço do agente mandou um evento inválido, que foi ignorado.');
             }
           }
           if (resto.length > LIMITE_DA_LINHA) pedido.destroy();
@@ -149,8 +168,6 @@ function lerEvento(linha: string): Evento | undefined {
   } catch {
     return undefined;
   }
-  if (!eObjeto(dados) || typeof dados.tipo !== 'string') return undefined;
-  const { n, tipo } = dados;
-  const valido = GUARDADOS.includes(tipo) ? Number.isSafeInteger(n) && (n as number) > 0 : PASSAGEIROS.includes(tipo) && n === undefined;
-  return valido ? (dados as unknown as Evento) : undefined;
+  if (!eObjeto(dados) || !eUmDe(VALIDACOES, dados.tipo)) return undefined;
+  return VALIDACOES[dados.tipo as Evento['tipo']](dados) ? (dados as unknown as Evento) : undefined;
 }
