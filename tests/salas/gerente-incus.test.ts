@@ -23,7 +23,7 @@ const receita: Receita = {
 const COMMIT = 'a'.repeat(40);
 const TAR = 'mkdir -p /srv && tar -xzf /tmp/projeto.tar.gz -C /srv && chown -R sala:sala /srv/projeto';
 const SUBIR =
-  "systemd-run --unit api-app --uid sala --setenv HOME=/home/sala --setenv AMBIENTE=Development " +
+  "systemd-run --unit api-app --uid sala --property TimeoutStopSec=10 --setenv HOME=/home/sala --setenv AMBIENTE=Development " +
   "--setenv 'FRASE=d'\\''água $HOME' /bin/bash -l /srv/iniciar-aplicacao.sh";
 
 const comoRoot = (n: string, comando: string) => ['exec', n, '--', 'bash', '-lc', comando];

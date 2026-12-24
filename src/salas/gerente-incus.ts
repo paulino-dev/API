@@ -229,10 +229,12 @@ export class GerenteIncus implements GerenteDeSalas {
     const variaveis = Object.entries({ HOME: `/home/${USUARIO_DA_SALA.nome}`, ...this.d.receita.variaveis })
       .map(([variavel, valor]) => `--setenv ${escaparParaShell(`${variavel}=${valor}`)}`)
       .join(' ');
+    // O `dotnet watch` ignora o SIGTERM; sem este prazo, cada reinício esperaria os 90 s padrão do systemd.
     await this.passo(montagem, () =>
       this.incus.executarComSucesso(
         nome,
-        `systemd-run --unit ${UNIDADE_DA_APLICACAO} --uid ${USUARIO_DA_SALA.nome} ${variaveis} ` +
+        `systemd-run --unit ${UNIDADE_DA_APLICACAO} --uid ${USUARIO_DA_SALA.nome} ` +
+          `--property TimeoutStopSec=10 ${variaveis} ` +
           `/bin/bash -l ${ROTEIRO_NA_VM}`,
       ),
     );
