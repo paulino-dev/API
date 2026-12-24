@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import http, { type IncomingHttpHeaders, type IncomingMessage, type RequestListener } from 'node:http';
 import net, { type AddressInfo } from 'node:net';
+import { Readable } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -264,6 +266,86 @@ describe('resposta repassada', () => {
     const [resposta] = (await once(pedido, 'response')) as [IncomingMessage];
     expect(resposta.headers['content-type']).toBe('text/event-stream');
     pedido.destroy();
+  });
+
+  it('HTML para baixar segue sem alteração', async () => {
+    const html = '<head></head>';
+    for (const disposicao of ['attachment', 'Attachment; filename="a.html"']) {
+      const aplicacao = await subirAplicacao((_req, res) => {
+        res.writeHead(200, { 'content-type': 'text/html', 'content-disposition': disposicao, etag: '"v1"' });
+        res.end(html);
+      });
+      const { cabecalhos, texto } = await pedir(await subirProxy(aplicacao));
+      expect(texto, disposicao).toBe(html);
+      expect(cabecalhos.etag).toBe('"v1"');
+    }
+    const aplicacao = await subirAplicacao((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html', 'content-disposition': 'inline; filename="attachment"' });
+      res.end(html);
+    });
+    expect((await pedir(await subirProxy(aplicacao))).texto).toContain(TAG_DO_PREVIEW);
+  });
+
+  describe('HTML grande', () => {
+    const MIB = 1024 * 1024;
+    const inicio = Buffer.from('<head></head>');
+
+    it.each([['content-length', true], ['blocos', false]])(
+      'até 10 MB recebe a tag; um byte a mais segue sem alteração (%s)',
+      async (_caso, comTamanho) => {
+        for (const [tamanho, injetada] of [[10 * MIB, true], [10 * MIB + 1, false]] as const) {
+          const pagina = Buffer.concat([inicio, Buffer.alloc(tamanho - inicio.length, 'abcdefg')]);
+          const aplicacao = await subirAplicacao((_req, res) => {
+            res.writeHead(200, { 'content-type': 'text/html', etag: '"v1"', ...(comTamanho && { 'content-length': tamanho }) });
+            res.end(pagina);
+          });
+          const { cabecalhos, corpo } = await pedir(await subirProxy(aplicacao));
+          expect(corpo.includes(TAG_DO_PREVIEW)).toBe(injetada);
+          expect(cabecalhos.etag).toBe(injetada ? undefined : '"v1"');
+          if (!injetada) expect(corpo.equals(pagina)).toBe(true);
+        }
+      },
+    );
+
+    it('é repassado no ritmo do cliente, sem perder nem trocar bytes', async () => {
+      const total = 128;
+      const enviado = createHash('sha256');
+      let blocosLidos = 0;
+      const aplicacao = await subirAplicacao((_req, res) => {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        Readable.from((function* () {
+          for (; blocosLidos < total; blocosLidos++) {
+            const bloco = Buffer.alloc(MIB, `bloco ${blocosLidos};`);
+            enviado.update(bloco);
+            yield bloco;
+          }
+        })()).pipe(res);
+      });
+      const [resposta] = (await once(abrir(await subirProxy(aplicacao)), 'response')) as [IncomingMessage];
+      // Sem ninguém lendo, a aplicação para de enviar quando os buffers da conexão enchem.
+      let anterior = -1;
+      while (blocosLidos !== anterior) {
+        anterior = blocosLidos;
+        await new Promise((resolver) => setTimeout(resolver, 300));
+      }
+      expect(blocosLidos).toBeLessThan(total / 2);
+      const recebido = createHash('sha256');
+      let tamanho = 0;
+      for await (const bloco of resposta as AsyncIterable<Buffer>) {
+        recebido.update(bloco);
+        tamanho += bloco.length;
+      }
+      expect(tamanho).toBe(total * MIB);
+      expect(recebido.digest('hex')).toBe(enviado.digest('hex'));
+    }, 20_000);
+
+    it('aplicação que cai depois dos 10 MB encerra a conexão com o cliente', async () => {
+      const aplicacao = await subirAplicacao((_req, res) => {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.write(Buffer.alloc(12 * MIB, 'a'), () => res.destroy());
+      });
+      await expect(pedir(await subirProxy(aplicacao))).rejects.toMatchObject({ code: 'ECONNRESET' });
+    });
   });
 
   it('repassa set-cookie e o status de um redirecionamento sem seguir', async () => {

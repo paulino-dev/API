@@ -1,7 +1,6 @@
 import { request, type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { connect, type Socket } from 'node:net';
 import { PassThrough, pipeline, type Duplex } from 'node:stream';
-import { buffer } from 'node:stream/consumers';
 import type { Endereco } from '../salas/gerente.js';
 import { injetarScript, TAG_DO_PREVIEW } from './injecao.js';
 
@@ -15,6 +14,9 @@ type Cabecalhos = string[];
 
 /** Uma VM parada pode não recusar a conexão, só não responder. */
 const PRAZO_DE_CONEXAO_MS = 5_000;
+
+/** A injeção precisa da página inteira na memória; uma maior que isto segue sem a tag. */
+const LIMITE_DA_INJECAO = 10 * 1024 * 1024;
 
 // `data-plataforma-espera` diz ao preview.js que a aplicação estava fora do ar quando a página foi servida.
 export const PAGINA_DE_ESPERA = `<!DOCTYPE html>
@@ -125,14 +127,17 @@ async function repassarResposta(req: IncomingMessage, res: ServerResponse, respo
   try {
     const status = resposta.statusCode!;
     const cabecalhos = semCabecalhosDeConexao(resposta);
-    if (!aceitaInjecao(req, resposta)) {
+    const injeta = aceitaInjecao(req, resposta);
+    const lido = injeta ? await lerAteOLimite(resposta) : Buffer.alloc(0);
+    if (!injeta || lido.length > LIMITE_DA_INJECAO) {
       res.writeHead(status, resposta.statusMessage, cabecalhos);
       res.flushHeaders();
+      if (lido.length > 0) res.write(lido);
       pipeline(resposta, res, ignorar); // queda de um lado encerra o outro
       return;
     }
     // latin1 leva cada byte a um caractere e de volta, qualquer que seja o charset da página.
-    const original = (await buffer(resposta)).toString('latin1');
+    const original = lido.toString('latin1');
     const corpo = Buffer.from(injetarScript(original), 'latin1');
     // Os validadores são do corpo sem a tag: com eles, o navegador poderia receber 304 para outro conteúdo.
     const mantidos = sem(cabecalhos, ['content-length', 'etag', 'last-modified']);
@@ -144,12 +149,28 @@ async function repassarResposta(req: IncomingMessage, res: ServerResponse, respo
   }
 }
 
+/** O corpo inteiro ou, se passar do limite, só o começo: o resto continua por ler em `resposta`. */
+async function lerAteOLimite(resposta: IncomingMessage): Promise<Buffer> {
+  resposta.on('error', ignorar); // a queda entre esta leitura e o repasse
+  const blocos: Buffer[] = [];
+  let tamanho = 0;
+  for await (const bloco of resposta.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
+    blocos.push(bloco);
+    tamanho += bloco.length;
+    if (tamanho > LIMITE_DA_INJECAO) break;
+  }
+  return Buffer.concat(blocos);
+}
+
 function aceitaInjecao(req: IncomingMessage, resposta: IncomingMessage): boolean {
-  const { 'content-type': tipo = '', 'content-encoding': codificacao = 'identity' } = resposta.headers;
+  const {
+    'content-type': tipo = '', 'content-encoding': codificacao = 'identity', 'content-disposition': disposicao = '',
+  } = resposta.headers;
   return (
     req.method !== 'HEAD' &&
     ![204, 206, 304].includes(resposta.statusCode!) && // sem corpo ou, no 206, só um trecho dele
     /^\s*text\/html\s*(;|$)/i.test(tipo) &&
+    !/^\s*attachment\s*(;|$)/i.test(disposicao) && // arquivo para baixar, não página
     codificacao.trim().toLowerCase() === 'identity'
   );
 }
