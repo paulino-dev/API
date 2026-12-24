@@ -1,5 +1,8 @@
-import { estadoInicial, podeEnviar, reduzir, ROTULOS } from './chat-estado.js';
+import {
+  aoClicarNoBotao, botaoDoEnvio, conexaoMorreu, estadoInicial, mostrarExemplos, podeEnviar, reduzir, ROTULOS,
+} from './chat-estado.js';
 import { interpretar } from './chat-texto.js';
+import { escrever } from './escrever.js';
 import { formatarTempo } from './sala-tempo.js';
 
 const API = `${location.origin}/_plataforma/api/sala/chat`;
@@ -11,7 +14,6 @@ const TOLERANCIA_SEM_AGENTE_MS = 5000; // a primeira tela costuma receber `false
 const ESPERA_DO_EVENTO_MS = 4000; // a resposta do envio se perdeu, mas o pedido pode ter chegado
 const ESPERA_DEPOIS_DO_ACEITE_MS = 20_000;
 const AUSENCIA_LONGA_MS = 20_000; // com o celular bloqueado, a conexão pode morrer sem aviso
-const DUPLO_CLIQUE_MS = 600;
 const DISTANCIA_DO_FIM_PX = 40;
 
 const SEM_RESPOSTA = 'Não foi possível enviar. Confira a conexão e tente de novo.';
@@ -21,9 +23,9 @@ const AUTORES = { cliente: 'Você: ', agente: 'Agente: ', aviso: 'Aviso: ', erro
 
 /**
  * A conversa da sala. `agora` é a hora do servidor; `conferirSala` a consulta de novo, porque ela pode ter
- * mudado; `aoPublicar` e `aoTerminarMudanca` recebem a hora em que a mudança foi publicada.
+ * mudado; `aoPublicar` avisa de cada mudança que chega ao vivo, e `aoTerminar`, do fim de cada pedido.
  */
-export function criarChat({ agora, conferirSala, aoPublicar, aoTerminarMudanca }) {
+export function criarChat({ agora, conferirSala, aoPublicar, aoTerminar }) {
   const porId = (id) => document.getElementById(id);
   const rolagem = porId('rolagem');
   const mensagens = porId('mensagens');
@@ -40,15 +42,17 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminarMudanca }
   let espera = ESPERA_INICIAL_MS;
   let envios = 0;
   let ocultaDesde = 0;
-  let mudouDeAcaoEm = 0;
+  let ultimoSinalEm = 0;
+  let botaoMudouEm = -Infinity;
   let noFim = true;
   let desenhoMarcado = false;
   const prazos = {}; // tentativa, reposicao, agente
 
   porId('formulario').addEventListener('submit', (evento) => {
     evento.preventDefault();
-    if (estado.ocupado) parar();
-    else enviar();
+    const acao = aoClicarNoBotao(estado, performance.now() - botaoMudouEm);
+    if (acao === 'parar') parar();
+    if (acao === 'enviar') enviar();
   });
   campo.addEventListener('input', () => aplicar({ tipo: 'digitar', texto: campo.value }));
   campo.addEventListener('keydown', (evento) => {
@@ -59,7 +63,7 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminarMudanca }
   });
   for (const exemplo of document.querySelectorAll('.exemplo')) {
     exemplo.addEventListener('click', () => {
-      aplicar({ tipo: 'digitar', texto: exemplo.textContent });
+      aplicar({ tipo: 'exemplo', texto: exemplo.textContent });
       campo.focus();
     });
   }
@@ -69,18 +73,20 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminarMudanca }
   });
   new ResizeObserver(acompanharFim).observe(rolagem);
   document.addEventListener('visibilitychange', aoMudarVisibilidade);
-  window.addEventListener('online', () => sala && !conectada && conectar());
-  setInterval(desenharTempo, 1000);
+  // A rede voltou, talvez outra: a conexão antiga pode ter morrido sem o navegador perceber.
+  window.addEventListener('online', () => sala && conectar());
+  setInterval(() => {
+    desenharTempo();
+    vigiarConexao();
+  }, 1000);
   acompanharTeclado();
 
-  /** `undefined` quando não há sala pronta. Trocar de sala limpa a conversa. */
+  /** `undefined` quando não há sala pronta. Trocar de sala limpa a conversa e mantém o que a pessoa escreveu. */
   function acompanhar(novaSala) {
     if (novaSala === sala) return;
-    // De uma sala direto para outra, a pessoa pode estar escrevendo: o rascunho continua.
-    const rascunho = sala && novaSala ? estado.campo : '';
     desconectar();
     sala = novaSala;
-    estado = { ...estadoInicial(), campo: rascunho };
+    estado = reduzir(estado, { tipo: 'trocarDeSala' });
     carregada = caiu = false;
     noFim = true;
     espera = ESPERA_INICIAL_MS;
@@ -101,7 +107,9 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminarMudanca }
     desconectar();
     const esta = new EventSource(`${API}/eventos?sala=${encodeURIComponent(sala)}&desde=${estado.ultimo}`);
     fonte = esta;
+    ultimoSinalEm = Date.now();
     esta.onopen = () => {
+      ultimoSinalEm = Date.now();
       conectada = true;
       caiu = false;
       espera = ESPERA_INICIAL_MS;
@@ -112,8 +120,13 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminarMudanca }
       }, REPOSICAO_MS);
       marcarDesenho();
     };
-    esta.onmessage = ({ data }) => aplicar(JSON.parse(data));
+    esta.onmessage = ({ data }) => {
+      ultimoSinalEm = Date.now();
+      aplicar(JSON.parse(data));
+    };
+    esta.addEventListener('vivo', () => (ultimoSinalEm = Date.now()));
     esta.addEventListener('conexao', ({ data }) => {
+      ultimoSinalEm = Date.now();
       clearTimeout(prazos.agente);
       if (JSON.parse(data).agente) semAgente = false;
       else prazos.agente = setTimeout(() => { semAgente = true; desenhar(); }, TOLERANCIA_SEM_AGENTE_MS);
@@ -134,10 +147,18 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminarMudanca }
     };
   }
 
+  /** Pela hora, e não por `performance.now()`, que pode parar com o aparelho suspenso. */
+  function vigiarConexao() {
+    if (!sala || document.hidden || !conexaoMorreu(Date.now() - ultimoSinalEm)) return;
+    conectar();
+    caiu = true;
+    desenhar();
+  }
+
   function aoMudarVisibilidade() {
     if (document.hidden) {
-      ocultaDesde = performance.now();
-    } else if (sala && (!conectada || performance.now() - ocultaDesde > AUSENCIA_LONGA_MS)) {
+      ocultaDesde = Date.now();
+    } else if (sala && (!conectada || Date.now() - ocultaDesde > AUSENCIA_LONGA_MS)) {
       conectar();
     }
   }
@@ -146,9 +167,10 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminarMudanca }
     const antes = estado;
     estado = reduzir(estado, evento);
     if (estado === antes) return;
-    if (estado.ocupado !== antes.ocupado) mudouDeAcaoEm = performance.now();
-    if (estado.publicadaEm && estado.publicadaEm !== antes.publicadaEm) aoPublicar(estado.publicadaEm);
-    if (estado.mudanca && estado.mudanca !== antes.mudanca) aoTerminarMudanca(estado.mudanca.quando);
+    if (estado.ocupado !== antes.ocupado) botaoMudouEm = performance.now();
+    // As da reposição inicial já estão no preview, que carrega ao mesmo tempo.
+    if (carregada && ['publicada', 'desfeita'].includes(evento.tipo)) aoPublicar();
+    if (evento.tipo === 'fim') aoTerminar();
     // O campo não espera: uma tecla antes do desenho traria de volta o texto que acabou de sair.
     if (estado.campo !== campo.value) desenhar();
     else marcarDesenho();
@@ -181,8 +203,6 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminarMudanca }
   }
 
   async function parar() {
-    // O segundo toque de um toque duplo em "Enviar" cairia aqui.
-    if (estado.parando || performance.now() - mudouDeAcaoEm < DUPLO_CLIQUE_MS) return;
     aplicar({ tipo: 'parar' });
     if (!noCelular()) campo.focus(); // o botão fica desabilitado e perderia o foco
     try {
@@ -215,9 +235,10 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminarMudanca }
 
   function desenhar() {
     desenhoMarcado = false;
-    const { enviando, parcial, ocupado, parando } = estado;
+    const { enviando, parcial, ocupado } = estado;
     mensagens.append(...estado.mensagens.slice(mensagens.childElementCount).map(criarMensagem));
     porId('vazio').hidden = !carregada || Boolean(estado.mensagens.length || enviando);
+    porId('exemplos').hidden = !mostrarExemplos(estado);
 
     porId('enviando').hidden = !enviando;
     escrever(porId('texto-enviando'), enviando?.texto);
@@ -238,9 +259,10 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminarMudanca }
     if (campo.value !== estado.campo) campo.value = estado.campo;
     ajustarAltura();
 
-    escrever(botao, ocupado ? (parando ? 'Parando…' : 'Parar') : enviando ? 'Enviando…' : 'Enviar');
-    botao.disabled = ocupado ? parando : !carregada || !podeEnviar(estado);
-    botao.classList.toggle('principal', !ocupado);
+    const { texto, desabilitado, principal } = botaoDoEnvio(estado, carregada);
+    escrever(botao, texto);
+    botao.disabled = desabilitado;
+    botao.classList.toggle('principal', principal);
     acompanharFim();
   }
 
@@ -276,7 +298,7 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminarMudanca }
     campo.addEventListener('blur', ajustar);
   }
 
-  return { acompanhar, desenhar };
+  return { acompanhar, desenhar, aviso: () => estado.aviso };
 }
 
 /** O toque é o que importa: um computador com a janela estreita continua com teclado. */
@@ -317,9 +339,4 @@ function criarTrecho({ texto, negrito }) {
   const forte = document.createElement('strong');
   forte.textContent = texto;
   return forte;
-}
-
-/** Só mexe no texto que mudou, para o leitor de tela não o anunciar de novo. */
-function escrever(elemento, texto = '') {
-  if (elemento.textContent !== texto) elemento.textContent = texto;
 }

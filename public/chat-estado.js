@@ -15,13 +15,12 @@ export const ROTULOS = {
  * @property {{ id: number, texto: string, aceito?: boolean, houveOutro?: boolean }} [enviando] ainda sem o evento `pedido`
  * @property {string} devolvido voltou ao campo sem que se saiba se o agente recebeu
  * @property {string} aviso aparece perto do campo
+ * @property {'conflito' | 'troca'} [origemDoAviso] um 409, que pode ser da sala, ou a troca de sala
  * @property {boolean} ocupado
  * @property {boolean} parando
  * @property {number} [inicio] do pedido em andamento, em ms
  * @property {string} parcial
  * @property {string} [atividade]
- * @property {number} [publicadaEm] última mudança do pedido em andamento, em ms
- * @property {{ n: number, quando: number }} [mudanca] a do último pedido terminado; `quando` é a hora em que ela foi publicada
  * @property {number} gastoDaSalaUsd
  * @property {number} ultimo `n` do último evento guardado
  */
@@ -29,15 +28,51 @@ export const ROTULOS = {
 /** @returns {Estado} */
 export function estadoInicial() {
   return {
-    mensagens: [], campo: '', enviando: undefined, devolvido: '', aviso: '',
+    mensagens: [], campo: '', enviando: undefined, devolvido: '', aviso: '', origemDoAviso: undefined,
     ocupado: false, parando: false, inicio: undefined, parcial: '', atividade: undefined,
-    publicadaEm: undefined, mudanca: undefined, gastoDaSalaUsd: 0, ultimo: 0,
+    gastoDaSalaUsd: 0, ultimo: 0,
   };
 }
 
 /** @param {Estado} estado */
 export function podeEnviar({ ocupado, enviando, campo }) {
   return !ocupado && !enviando && campo.trim() !== '';
+}
+
+/** @param {Estado} estado */
+export function mostrarExemplos({ campo }) {
+  return !campo.trim();
+}
+
+/**
+ * @param {Estado} estado
+ * @param {boolean} carregada a conversa anterior já chegou
+ */
+export function botaoDoEnvio(estado, carregada) {
+  const { ocupado, parando, enviando } = estado;
+  if (ocupado) return { texto: parando ? 'Parando…' : 'Parar', desabilitado: parando, principal: false };
+  return { texto: enviando ? 'Enviando…' : 'Enviar', desabilitado: !carregada || !podeEnviar(estado), principal: true };
+}
+
+const TROCA_DO_BOTAO_MS = 600;
+
+/**
+ * Logo depois de o botão mudar, o clique era para o que ele dizia antes: o segundo de um clique duplo em
+ * "Enviar", ou um "Parar" que chegou junto com o fim.
+ * @param {Estado} estado
+ * @param {number} msDesdeATroca
+ * @returns {'parar' | 'enviar' | 'nada'}
+ */
+export function aoClicarNoBotao({ ocupado, parando }, msDesdeATroca) {
+  if (parando || msDesdeATroca < TROCA_DO_BOTAO_MS) return 'nada';
+  return ocupado ? 'parar' : 'enviar';
+}
+
+const SILENCIO_MAXIMO_MS = 45_000; // o servidor manda um sinal a cada 20 s
+
+/** Uma conexão pode morrer sem aviso, e o navegador continua achando que ela está aberta. */
+export function conexaoMorreu(msEmSilencio) {
+  return msEmSilencio > SILENCIO_MAXIMO_MS;
 }
 
 /**
@@ -61,17 +96,15 @@ const MUDANCAS = {
     ...confirmarEnvio(estado, texto),
     mensagens: [...estado.mensagens, { de: 'cliente', texto }],
     ocupado: true, parando: false, inicio: Date.parse(quando),
-    parcial: '', atividade: undefined, publicadaEm: undefined,
+    parcial: '', atividade: undefined,
   }),
   resposta: ({ mensagens }, { texto }) => ({ mensagens: [...mensagens, { de: 'agente', texto }], parcial: '' }),
-  publicada: (_estado, { quando }) => ({ publicadaEm: Date.parse(quando) }),
-  desfeita: (_estado, { quando }) => ({ publicadaEm: Date.parse(quando) }),
-  fim: ({ mensagens, publicadaEm }, evento) => {
+  fim: ({ mensagens }, evento) => {
     const nota = notaDoFim(evento);
     return {
       mensagens: nota ? [...mensagens, nota] : mensagens,
-      ocupado: false, parando: false, inicio: undefined, parcial: '', atividade: undefined, aviso: '',
-      publicadaEm: undefined, mudanca: publicadaEm && { n: evento.n, quando: publicadaEm },
+      ocupado: false, parando: false, inicio: undefined, parcial: '', atividade: undefined,
+      aviso: '', origemDoAviso: undefined,
       gastoDaSalaUsd: evento.custoDaSalaUsd,
     };
   },
@@ -79,8 +112,13 @@ const MUDANCAS = {
   atividade: ({ ocupado }, { atividade }) => (ocupado ? { atividade } : {}),
 
   // Da tela
-  digitar: (_estado, { texto }) => ({ campo: texto }),
-  enviar: ({ campo }, { id }) => ({ campo: '', enviando: { id, texto: campo.trim() }, devolvido: '', aviso: '' }),
+  digitar: ({ origemDoAviso }, { texto }) => ({
+    campo: texto, ...(origemDoAviso === 'troca' && { aviso: '', origemDoAviso: undefined }),
+  }),
+  exemplo: (estado, { texto }) => (mostrarExemplos(estado) ? { campo: texto } : {}),
+  enviar: ({ campo }, { id }) => ({
+    campo: '', enviando: { id, texto: campo.trim() }, devolvido: '', aviso: '', origemDoAviso: undefined,
+  }),
   aceito: ({ enviando }, { id }) => {
     if (enviando?.id !== id) return {};
     return { enviando: enviando.houveOutro ? undefined : { ...enviando, aceito: true } };
@@ -89,15 +127,33 @@ const MUDANCAS = {
     if (enviando?.id !== id) return {}; // o evento `pedido` já tinha confirmado o envio
     const recusaCerta = status >= 400 && status < 500;
     return {
-      enviando: undefined, campo: campo ? enviando.texto + SEPARACAO + campo : enviando.texto,
-      devolvido: recusaCerta ? '' : enviando.texto, aviso: erro,
+      enviando: undefined, campo: devolver(enviando, campo),
+      devolvido: recusaCerta ? '' : enviando.texto, aviso: erro, origemDoAviso: status === 409 ? 'conflito' : undefined,
     };
   },
-  parar: () => ({ parando: true, aviso: '' }),
+  parar: () => ({ parando: true, aviso: '', origemDoAviso: undefined }),
   pararFalhou: ({ parando }, { erro }) => (parando ? { parando: false, aviso: erro } : {}),
+  trocarDeSala: (estado) => ({ ...estadoInicial(), ...oQueFicaNaTroca(estado) }),
 };
 
 const SEPARACAO = '\n\n';
+const GUARDADO = 'O que você escreveu está guardado.';
+
+const devolver = (enviando, campo) => (campo ? enviando.texto + SEPARACAO + campo : enviando.texto);
+
+/** O que a pessoa escreveu é dela, e não da sala; o aviso só fica se explicar por que o pedido não foi. */
+function oQueFicaNaTroca({ campo, enviando, devolvido, aviso, origemDoAviso, ocupado }) {
+  if (enviando) {
+    return {
+      campo: devolver(enviando, campo), devolvido: enviando.texto,
+      aviso: `A sala mudou antes de confirmar o pedido. ${GUARDADO}`, origemDoAviso: 'troca',
+    };
+  }
+  if (origemDoAviso === 'troca') return { campo, devolvido, aviso, origemDoAviso };
+  // Com o agente ocupado, o 409 era por isso.
+  if (origemDoAviso === 'conflito' && !ocupado) return { campo, aviso: `${aviso} ${GUARDADO}`, origemDoAviso: 'troca' };
+  return { campo };
+}
 
 /** O texto do evento pode diferir do enviado, porque o serviço oculta segredos: aí vale o aceite. */
 function confirmarEnvio({ enviando, devolvido, campo }, texto) {
@@ -109,7 +165,7 @@ function confirmarEnvio({ enviando, devolvido, campo }, texto) {
   // O agente tinha recebido: o que foi devolvido sai do campo, se a pessoa não mexeu nele.
   if (campo.trim() === devolvido) campo = '';
   else if (campo.startsWith(devolvido + SEPARACAO)) campo = campo.slice((devolvido + SEPARACAO).length);
-  return { devolvido: '', campo, aviso: '' };
+  return { devolvido: '', campo, aviso: '', origemDoAviso: undefined };
 }
 
 function notaDoFim({ situacao, aviso }) {

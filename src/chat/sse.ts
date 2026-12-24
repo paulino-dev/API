@@ -2,7 +2,7 @@ import type { ServerResponse } from 'node:http';
 import type { Evento } from '../../agente/src/protocolo.ts';
 import type { AvisosDaTela } from './chat.js';
 
-const INTERVALO_DO_COMENTARIO_MS = 20_000; // mantém a conexão aberta no túnel
+const INTERVALO_DO_SINAL_MS = 20_000; // mantém a conexão aberta no túnel e diz à tela que ela não morreu
 const PRAZO_PARA_TERMINAR_MS = 5000;
 const LIMITE_DO_PENDENTE = 1024 * 1024;
 
@@ -16,7 +16,7 @@ export const CABECALHOS_DO_SSE = {
 export function transmitir(
   res: ServerResponse,
   assinar: (receber: (evento: Evento) => void, avisos: AvisosDaTela) => () => void,
-  intervaloMs = INTERVALO_DO_COMENTARIO_MS,
+  intervaloMs = INTERVALO_DO_SINAL_MS,
 ): void {
   // A reposição sai de uma vez e pode passar do limite sem que a tela esteja atrasada.
   let repondo = true;
@@ -46,7 +46,7 @@ export function transmitir(
   repondo = false;
   folga = res.writableLength;
 
-  const temporizador = setInterval(() => enviar(':'), intervaloMs).unref();
+  const temporizador = setInterval(() => enviar('event: vivo\ndata: {}'), intervaloMs).unref();
   res.on('close', () => {
     clearInterval(temporizador);
     clearTimeout(prazoParaTerminar);

@@ -1,4 +1,5 @@
 import { criarChat } from './chat.js';
+import { escrever } from './escrever.js';
 import { avisoDaConsulta, etapaAparece, nomeDaTela } from './sala-estado.js';
 import { formatarTempo, tempoDaEtapaCorrente } from './sala-tempo.js';
 
@@ -40,7 +41,8 @@ let consultaPendente = false;
 let proximaConsulta;
 let chat;
 let salaDaDemonstracao; // o id da sala cujos usuários estão na tela, ou sendo buscados
-let carregadoEm = Infinity; // hora do servidor em que o preview carregou: o que mudou antes já está nele
+let mudou = false; // houve publicação ao vivo que o preview pode não ter
+let mudouNaCarga = false; // desde que ele começou a carregar
 let camposMexidos = new Set(); // pela pessoa, na página que está no preview
 
 if (window.parent !== window) {
@@ -59,13 +61,20 @@ if (window.parent !== window) {
   });
   elementos['ver-conversa'].addEventListener('click', () => mostrarVista('conversa'));
   elementos['ver-aplicacao'].addEventListener('click', () => mostrarVista('aplicacao'));
-  elementos.recarregar.addEventListener('click', recarregarPreview);
+  elementos.recarregar.addEventListener('click', () => {
+    recarregarPreview();
+    elementos.preview.querySelector('iframe').focus(); // o botão some, e o foco iria com ele
+  });
+  elementos['agora-nao'].addEventListener('click', () => {
+    elementos.pergunta.hidden = true;
+    elementos.preview.querySelector('iframe').focus();
+  });
   elementos.demonstracao.addEventListener('keydown', (evento) => {
     if (evento.key !== 'Escape') return;
     elementos.demonstracao.open = false;
     elementos.demonstracao.querySelector('summary').focus();
   });
-  chat = criarChat({ agora, conferirSala: acompanharVisibilidade, aoPublicar: sinalizarMudanca, aoTerminarMudanca: atualizarPreview });
+  chat = criarChat({ agora, conferirSala: acompanharVisibilidade, aoPublicar: anotarMudanca, aoTerminar: atualizarPreview });
   setInterval(desenharEtapas, 1000);
   document.addEventListener('visibilitychange', acompanharVisibilidade);
   desenhar();
@@ -148,6 +157,10 @@ function desenhar() {
   document.body.dataset.estado = nome;
   document.title = sala ? `Sala · ${sala.projetoNome}` : 'Sala';
 
+  const pronta = sala?.estado === 'pronta';
+  elementos.vistas.hidden = elementos.chat.hidden = !pronta;
+  chat.acompanhar(pronta ? sala.id : undefined);
+
   elementos.identificacao.hidden = !sala;
   escrever(elementos.projeto, sala?.projetoNome);
   escrever(elementos.branch, sala?.branch);
@@ -157,8 +170,10 @@ function desenhar() {
   escrever(elementos.estado, acaoEmAndamento || tela.estado);
   escrever(elementos.motivo, sala?.estado === 'falhou' ? sala.motivoDaFalha : '');
   elementos.motivo.hidden = !elementos.motivo.textContent;
-  escrever(elementos.erro, erroDaAcao);
-  elementos.erro.hidden = !erroDaAcao;
+  // Sem sala pronta, o chat está escondido, e com ele o motivo de um pedido não ter ido.
+  const erro = erroDaAcao || (pronta ? '' : chat.aviso());
+  escrever(elementos.erro, erro);
+  elementos.erro.hidden = !erro;
   escrever(elementos.conexao, aviso === erroDaAcao ? '' : aviso);
 
   desenharBotao(elementos.abrir, Boolean(tela.abrir));
@@ -168,9 +183,6 @@ function desenhar() {
   desenharEtapas();
   desenharPreview(tela);
   desenharDemonstracao();
-  const pronta = sala?.estado === 'pronta';
-  elementos.vistas.hidden = elementos.chat.hidden = !pronta;
-  chat.acompanhar(pronta ? sala.id : undefined);
   escrever(elementos.anuncio, textoDoAnuncio(tela));
 }
 
@@ -207,7 +219,7 @@ function desenharPreview(tela) {
   const salaDoPreview = sala?.estado === 'pronta' ? sala.id : undefined;
   if (quadro?.dataset.sala !== salaDoPreview) {
     quadro?.remove();
-    carregadoEm = Infinity;
+    mudou = mudouNaCarga = false;
     elementos.pergunta.hidden = true;
     mostrarVista('conversa');
     elementos.sinal.hidden = true;
@@ -299,7 +311,7 @@ function mostrarVista(vista) {
 
 /** Vale para qualquer carga: a primeira, a que a pessoa fez navegando e a que o preview.js faz sozinho. */
 function aoCarregarPreview({ target }) {
-  carregadoEm = agora();
+  mudou = mudouNaCarga;
   elementos.pergunta.hidden = true;
   camposMexidos = new Set();
   const mexidos = camposMexidos;
@@ -307,17 +319,26 @@ function aoCarregarPreview({ target }) {
   // Sem acesso, a pessoa saiu da aplicação por um link: não há o que acompanhar.
   target.contentDocument?.addEventListener('input', anotar, true);
   target.contentDocument?.addEventListener('change', anotar, true);
+  // A próxima carga começa aqui. Onde este evento não existe (iOS), sobra uma recarga a mais.
+  if (target.contentDocument) target.contentWindow.addEventListener('beforeunload', () => (mudouNaCarga = false));
 }
 
-function sinalizarMudanca(quando) {
-  if (quando > carregadoEm && document.body.dataset.vista === 'conversa') elementos.sinal.hidden = false;
+function anotarMudanca() {
+  mudou = mudouNaCarga = true;
+  acenderSinal();
+}
+
+function acenderSinal() {
+  if (document.body.dataset.vista === 'conversa') elementos.sinal.hidden = false;
 }
 
 /** A mudança pode já ter chegado pelo hot reload, mas nem toda chega: recarrega uma vez por pedido. */
-function atualizarPreview(quando) {
-  if (quando <= carregadoEm) return;
-  if (haFormularioPreenchido()) elementos.pergunta.hidden = false;
-  else recarregarPreview();
+function atualizarPreview() {
+  if (!mudou) return;
+  if (!haFormularioPreenchido()) return recarregarPreview();
+  mudou = mudouNaCarga = false; // "Agora não" vale até a próxima publicação
+  elementos.pergunta.hidden = false;
+  acenderSinal();
 }
 
 function haFormularioPreenchido() {
@@ -328,6 +349,7 @@ function haFormularioPreenchido() {
 
 /** Na página em que a pessoa está. */
 function recarregarPreview() {
+  mudou = mudouNaCarga = false;
   elementos.pergunta.hidden = true;
   try {
     elementos.preview.querySelector('iframe')?.contentWindow.location.reload();
@@ -345,11 +367,6 @@ function textoDoAnuncio(tela) {
   const etapa = etapas[posicao][1];
   if (sala.estado === 'falhou') return `${tela.estado} Parou na etapa: ${etapa}.`;
   return `${tela.estado}, etapa ${posicao + 1} de ${etapas.length}: ${etapa}`;
-}
-
-/** Só mexe no texto que mudou: a troca seria anunciada de novo e desfaria a seleção da pessoa. */
-function escrever(elemento, texto = '') {
-  if (elemento.textContent !== texto) elemento.textContent = texto;
 }
 
 function criarLinhaDaEtapa(etapa, nome) {

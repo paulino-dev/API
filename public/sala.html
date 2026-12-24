@@ -209,7 +209,8 @@ button:disabled { opacity: 0.6; cursor: default; }
 }
 .atividade { font-weight: 600; color: var(--texto); }
 .tempo { font-variant-numeric: tabular-nums; }
-.vazio { display: flex; flex-direction: column; gap: 0.75rem; margin: auto 0; }
+.vazio, .exemplos { display: flex; flex-direction: column; gap: 0.75rem; }
+.vazio { margin: auto 0; }
 .vazio p { color: var(--texto-suave); }
 .exemplo { font-weight: 400; text-align: left; border-color: var(--linha); }
 
@@ -264,6 +265,8 @@ textarea::placeholder { color: var(--texto-suave); opacity: 1; }
 .credencial button { grid-area: 1 / 2 / 3; min-width: 5.5rem; min-height: 2.25rem; padding: 0.25rem 0.75rem; }
 #copiado:not(:empty) { padding-top: 0.25rem; color: var(--texto-suave); }
 .pergunta { grid-row: 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.25rem 1rem; padding: 0.5rem 1rem; background: var(--fundo); border-bottom: 1px solid var(--linha); }
+.pergunta p { text-align: center; }
+.respostas { display: flex; gap: 0.5rem; }
 #sem-preview { place-self: center; padding: 1.5rem; text-align: center; color: var(--texto-suave); }
 /* A página da aplicação pode não definir o próprio fundo, contando com o branco do navegador. */
 iframe { width: 100%; height: 100%; border: 0; color-scheme: light; background: #fff; }
@@ -330,8 +333,10 @@ dialog form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.
     <div class="rolagem" id="rolagem" tabindex="0" role="region" aria-label="Mensagens">
       <div class="vazio" id="vazio" hidden>
         <p>Conte o que você quer mudar na aplicação. Quando a mudança ficar pronta, ela aparece na tela.</p>
-        <button type="button" class="exemplo">Deixe o botão de salvar maior e com mais destaque.</button>
-        <button type="button" class="exemplo">Acrescente um campo de observações no cadastro.</button>
+        <div class="exemplos" id="exemplos">
+          <button type="button" class="exemplo">Deixe o botão de salvar maior e com mais destaque.</button>
+          <button type="button" class="exemplo">Acrescente um campo de observações no cadastro.</button>
+        </div>
       </div>
       <div class="mensagens" id="mensagens" role="log" aria-live="off" aria-label="Conversa"></div>
       <div class="enviando" id="enviando" hidden>
@@ -361,8 +366,11 @@ dialog form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.
     </div>
   </details>
   <div class="pergunta" id="pergunta" role="status" hidden>
-    <p>A aplicação mudou. Recarregar agora?</p>
-    <button type="button" id="recarregar">Recarregar</button>
+    <p>A aplicação mudou. Ao recarregar, o que você preencheu nela se perde.</p>
+    <div class="respostas">
+      <button type="button" id="recarregar">Recarregar</button>
+      <button type="button" id="agora-nao">Agora não</button>
+    </div>
   </div>
   <p id="sem-preview"></p>
 </section>

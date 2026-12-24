@@ -812,7 +812,7 @@ describe('chat', () => {
       return () => { sair(); cancelar(); };
     });
     const [primeira, segunda] = [await abrir(servidor), await abrir(servidor)];
-    await vi.waitFor(() => expect(segunda.texto.match(/^:/gm)!.length).toBeGreaterThan(3)); // comentários periódicos
+    await vi.waitFor(() => expect(segunda.texto.split('event: vivo\ndata: {}\n\n').length).toBeGreaterThan(3)); // sinais periódicos
     primeira.sair();
     await vi.waitFor(() => expect(sair).toHaveBeenCalledOnce());
     expect(conversa.assinantes.size).toBe(1);

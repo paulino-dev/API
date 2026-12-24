@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { Atividade, Evento, EventoGuardado, Situacao } from '../../agente/src/protocolo.ts';
-import { estadoInicial, podeEnviar, reduzir, ROTULOS } from '../../public/chat-estado.js';
+import {
+  aoClicarNoBotao, botaoDoEnvio, conexaoMorreu, estadoInicial, mostrarExemplos, podeEnviar, reduzir, ROTULOS,
+} from '../../public/chat-estado.js';
 
 type Estado = ReturnType<typeof estadoInicial>;
 type Local =
   | { tipo: 'digitar'; texto: string }
+  | { tipo: 'exemplo'; texto: string }
+  | { tipo: 'trocarDeSala' }
   | { tipo: 'enviar'; id: number }
   | { tipo: 'aceito'; id: number }
   | { tipo: 'recusado'; id: number; erro: string; status?: number }
@@ -15,7 +19,6 @@ const quando = (n: number) => new Date(Date.UTC(2026, 11, 24, 12, 0, n)).toISOSt
 const pedido = (n: number, texto = 'mude a cor'): Evento => ({ n, quando: quando(n), tipo: 'pedido', texto });
 const resposta = (n: number, texto = 'Pronto.'): Evento => ({ n, quando: quando(n), tipo: 'resposta', texto });
 const publicada = (n: number): Evento => ({ n, quando: quando(n), tipo: 'publicada' });
-const desfeita = (n: number): Evento => ({ n, quando: quando(n), tipo: 'desfeita' });
 const fim = (n: number, situacao: Situacao = 'concluido', aviso?: string, custoDaSalaUsd = 0.5): EventoGuardado => ({
   n, quando: quando(n), tipo: 'fim', situacao, ...(aviso && { aviso }), custoUsd: 0.1, custoDaSalaUsd, duracaoMs: 1000,
 });
@@ -96,22 +99,6 @@ describe('reduzir: o que vem do servidor', () => {
   });
 });
 
-describe('reduzir: mudança na aplicação', () => {
-  it('só o fim a entrega, uma vez, com a hora da última publicação', () => {
-    const antes = aplicar([pedido(1), publicada(2), desfeita(3)]);
-    expect(antes).toMatchObject({ publicadaEm: Date.parse(quando(3)), mudanca: undefined });
-    expect(reduzir(antes, fim(4))).toMatchObject({ publicadaEm: undefined, mudanca: { n: 4, quando: Date.parse(quando(3)) } });
-  });
-
-  it('vale também para o pedido interrompido depois de publicar', () => {
-    expect(aplicar([pedido(1), publicada(2), fim(3, 'interrompido')]).mudanca).toBeDefined();
-  });
-
-  it('pedido sem publicação não entrega mudança, nem a do pedido anterior', () => {
-    expect(aplicar([pedido(1), publicada(2), fim(3), pedido(4), fim(5)]).mudanca).toBeUndefined();
-  });
-});
-
 describe('reduzir: envio', () => {
   it('ao enviar, o campo esvazia e o texto fica como "enviando"', () => {
     const estado = aplicar(enviado('  mude a cor \n'));
@@ -188,5 +175,86 @@ describe('reduzir: parar', () => {
 
   it('a falha que chega depois do fim não importa mais', () => {
     expect(aplicar([pedido(1), { tipo: 'parar' }, fim(2), { tipo: 'pararFalhou', erro: 'x' }]).aviso).toBe('');
+  });
+});
+
+describe('exemplos', () => {
+  it('só aparecem com o campo vazio', () => {
+    expect(mostrarExemplos(estadoInicial())).toBe(true);
+    expect(mostrarExemplos(aplicar([{ tipo: 'digitar', texto: 'meu texto' }]))).toBe(false);
+  });
+
+  it('nunca substituem o que a pessoa escreveu', () => {
+    expect(aplicar([{ tipo: 'exemplo', texto: 'exemplo' }]).campo).toBe('exemplo');
+    expect(aplicar([{ tipo: 'digitar', texto: 'meu texto' }, { tipo: 'exemplo', texto: 'exemplo' }]).campo).toBe('meu texto');
+  });
+});
+
+describe('reduzir: trocar de sala', () => {
+  const trocar: Local = { tipo: 'trocarDeSala' };
+  const RECUSA = 'Esta conversa é de uma sala que já foi encerrada.';
+  const GUARDADO = 'O que você escreveu está guardado.';
+
+  it('limpa a conversa e mantém o campo, também passando por "sem sala"', () => {
+    const estado = aplicar([pedido(1), parcial('Vou'), { tipo: 'digitar', texto: 'rascunho' }, trocar, trocar]);
+    expect(estado).toEqual({ ...estadoInicial(), campo: 'rascunho' });
+  });
+
+  it('o pedido que estava sendo enviado volta ao campo, com o motivo', () => {
+    const estado = aplicar([...enviado(), { tipo: 'digitar', texto: 'e o tamanho' }, trocar]);
+    expect(estado).toMatchObject({ enviando: undefined, campo: 'mude a cor\n\ne o tamanho' });
+    expect(estado.aviso).toBe(`A sala mudou antes de confirmar o pedido. ${GUARDADO}`);
+  });
+
+  it('se a mesma sala voltar e tiver recebido o pedido, ele sai do campo', () => {
+    expect(aplicar([...enviado(), trocar, trocar, pedido(1)])).toMatchObject({ campo: '', aviso: '' });
+  });
+
+  it('a recusa da sala encerrada continua visível até a pessoa mexer no texto', () => {
+    const recusado = aplicar([...enviado(), { tipo: 'recusado', id: 1, status: 409, erro: RECUSA }, trocar]);
+    expect(recusado).toMatchObject({ campo: 'mude a cor', aviso: `${RECUSA} ${GUARDADO}` });
+    const outraSala = reduzir(recusado, trocar);
+    expect(outraSala).toEqual(recusado);
+    expect(reduzir(outraSala, { tipo: 'digitar', texto: 'mude a cor!' }).aviso).toBe('');
+  });
+
+  it('os outros avisos eram da sala anterior', () => {
+    expect(aplicar([...enviado(), { tipo: 'recusado', id: 1, status: 402, erro: 'Limite.' }, trocar])).toMatchObject({ campo: 'mude a cor', aviso: '' });
+    expect(aplicar([...enviado(), { tipo: 'recusado', id: 1, status: 409, erro: 'Ocupado.' }, pedido(1, 'outro'), trocar]).aviso).toBe('');
+  });
+});
+
+describe('botão', () => {
+  const rascunho: Local = { tipo: 'digitar', texto: 'rascunho' };
+
+  it.each<[string, (Evento | Local)[], string, boolean]>([
+    ['vazio', [], 'Enviar', true],
+    ['com texto', [rascunho], 'Enviar', false],
+    ['enviando', enviado(), 'Enviando…', true],
+    ['ocupado', [pedido(1)], 'Parar', false],
+    ['parando', [pedido(1), { tipo: 'parar' }], 'Parando…', true],
+  ])('%s', (_caso, eventos, texto, desabilitado) => {
+    expect(botaoDoEnvio(aplicar(eventos), true)).toMatchObject({ texto, desabilitado });
+  });
+
+  it('antes de a conversa carregar, não envia', () => {
+    expect(botaoDoEnvio(aplicar([rascunho]), false).desabilitado).toBe(true);
+  });
+
+  it('o clique faz o que o botão diz, menos logo depois de ele mudar', () => {
+    const ocupado = aplicar([pedido(1), rascunho]);
+    const livre = reduzir(ocupado, fim(2));
+    expect(aoClicarNoBotao(ocupado, 600)).toBe('parar');
+    expect(aoClicarNoBotao(livre, 600)).toBe('enviar');
+    expect(aoClicarNoBotao(ocupado, 60)).toBe('nada'); // clique duplo em "Enviar"
+    expect(aoClicarNoBotao(livre, 60)).toBe('nada'); // a pessoa mirava "Parar"
+    expect(aoClicarNoBotao(reduzir(ocupado, { tipo: 'parar' }), 5000)).toBe('nada');
+  });
+});
+
+describe('conexaoMorreu', () => {
+  it('só depois de dois sinais de 20 s perdidos', () => {
+    expect(conexaoMorreu(44_000)).toBe(false);
+    expect(conexaoMorreu(45_001)).toBe(true);
   });
 });
