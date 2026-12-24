@@ -1,0 +1,138 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { Evento } from './protocolo.ts';
+
+export interface ConversaDoServico {
+  pedir(texto: string): 'aceito' | 'ocupado' | 'teto';
+  interromper(): void;
+  assinar(desde: number, receber: (evento: Evento) => void): () => void; // entrega antes os guardados com n > desde
+}
+
+export interface OpcoesDoServidor {
+  intervaloDaLinhaVaziaMs?: number;
+}
+
+export const PORTA_DO_AGENTE = 5190;
+
+const INTERVALO_DA_LINHA_VAZIA_MS = 15_000; // mantém a conexão aberta quando não há eventos
+const LIMITE_DO_PENDENTE = 1024 * 1024;
+const LIMITE_DO_CORPO = 64 * 1024;
+const LIMITE_DO_TEXTO = 8000;
+
+const RECUSAS = {
+  ocupado: [409, 'Já há um pedido em andamento.'],
+  teto: [402, 'O limite de uso desta sala foi atingido.'],
+} as const;
+
+/** Só a plataforma fala com este HTTP. Quem escolhe o endereço e escuta é quem chama. */
+export function criarServidorDoAgente(conversa: ConversaDoServico, token: string, opcoes: OpcoesDoServidor = {}): Server {
+  const intervalo = opcoes.intervaloDaLinhaVaziaMs ?? INTERVALO_DA_LINHA_VAZIA_MS;
+  // Os resumos têm sempre o mesmo tamanho, o que a comparação em tempo constante exige.
+  const resumir = (valor: string) => createHash('sha256').update(valor).digest();
+  const esperado = resumir(`Bearer ${token}`);
+
+  const rotas: Record<string, { metodo: string; atender(req: IncomingMessage, res: ServerResponse, consulta: URLSearchParams): unknown }> = {
+    '/saude': { metodo: 'GET', atender: (_req, res) => res.writeHead(200).end() },
+    '/eventos': { metodo: 'GET', atender: (_req, res, consulta) => transmitir(res, consulta.get('desde') ?? '0') },
+    '/pedidos': { metodo: 'POST', atender: receberPedido },
+    '/interromper': {
+      metodo: 'POST',
+      atender: (_req, res) => {
+        conversa.interromper();
+        res.writeHead(204).end();
+      },
+    },
+  };
+
+  async function atender(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!timingSafeEqual(resumir(req.headers.authorization ?? ''), esperado)) {
+      return recusar(res, 401, 'Não autorizado.', { 'www-authenticate': 'Bearer' });
+    }
+    const [caminho = '', ...consulta] = (req.url ?? '').split('?');
+    const rota = rotas[caminho];
+    if (!rota) return recusar(res, 404, 'Rota desconhecida.');
+    if (req.method !== rota.metodo) return recusar(res, 405, 'Método não permitido.', { allow: rota.metodo });
+    await rota.atender(req, res, new URLSearchParams(consulta.join('?')));
+  }
+
+  async function receberPedido(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const corpo = await lerCorpo(req);
+    if (corpo === undefined) return recusar(res, 413, 'O pedido é grande demais.');
+    const texto = lerTexto(corpo);
+    if (texto === undefined || !texto.trim() || texto.length > LIMITE_DO_TEXTO) {
+      return recusar(res, 400, 'Envie um texto de 1 a 8.000 caracteres.');
+    }
+    const resultado = conversa.pedir(texto);
+    if (resultado !== 'aceito') {
+      const [status, erro] = RECUSAS[resultado];
+      return recusar(res, status, erro);
+    }
+    res.writeHead(202).end();
+  }
+
+  /** Um evento por linha, até o cliente sair. */
+  function transmitir(res: ServerResponse, desde: string): void {
+    if (!/^\d+$/.test(desde) || !Number.isSafeInteger(Number(desde))) {
+      return recusar(res, 400, '`desde` deve ser um número inteiro, a partir de 0.');
+    }
+    res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
+    res.flushHeaders();
+
+    // A reposição sai de uma vez e pode passar do limite. Ela não conta como atraso: se contasse, um histórico
+    // grande derrubaria até quem lê em dia, a cada reconexão.
+    let repondo = true;
+    let folga = 0;
+    const enviar = (linha: string) => {
+      if (res.destroyed) return;
+      // Quem não acompanha é desligado; a plataforma reconecta com o último `n`.
+      if (!repondo && res.writableLength > folga + LIMITE_DO_PENDENTE) return void res.destroy();
+      res.write(linha);
+    };
+    res.on('drain', () => (folga = 0));
+
+    const cancelar = conversa.assinar(Number(desde), (evento) => enviar(`${JSON.stringify(evento)}\n`));
+    repondo = false;
+    folga = res.writableLength;
+
+    const temporizador = setInterval(() => enviar('\n'), intervalo).unref();
+    res.on('close', () => {
+      clearInterval(temporizador);
+      cancelar();
+    });
+  }
+
+  return createServer((req, res) => {
+    atender(req, res).catch((erro: unknown) => {
+      // Cliente que desistiu no meio do envio não é falha do serviço.
+      if (req.destroyed && !req.complete) return;
+      console.error('Falha no serviço do agente:', erro);
+      if (res.headersSent) res.destroy();
+      else recusar(res, 500, 'Falha no serviço do agente.');
+    });
+  });
+}
+
+function recusar(res: ServerResponse, status: number, erro: string, cabecalhos: Record<string, string> = {}): void {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...cabecalhos });
+  res.end(JSON.stringify({ erro }));
+}
+
+/** Devolve `undefined` se passar do limite; lê até o fim mesmo assim, para o cliente receber a resposta. */
+async function lerCorpo(req: IncomingMessage): Promise<string | undefined> {
+  const partes: Buffer[] = [];
+  let tamanho = 0;
+  for await (const parte of req as AsyncIterable<Buffer>) {
+    tamanho += parte.length;
+    if (tamanho <= LIMITE_DO_CORPO) partes.push(parte);
+  }
+  return tamanho > LIMITE_DO_CORPO ? undefined : Buffer.concat(partes).toString();
+}
+
+function lerTexto(corpo: string): string | undefined {
+  try {
+    const texto = (JSON.parse(corpo) as { texto?: unknown } | null)?.texto;
+    return typeof texto === 'string' ? texto : undefined;
+  } catch {
+    return undefined;
+  }
+}

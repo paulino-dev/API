@@ -8,6 +8,7 @@
   },
   "scripts": {
     "test": "vitest run",
+    "tipos": "tsc -p tsconfig.json && tsc -p agente/tsconfig.json",
     "iniciar": "tsx --env-file=.env src/principal.ts",
     "imagem-base": "tsx --env-file=.env src/cli/imagem-base.ts"
   },

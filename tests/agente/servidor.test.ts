@@ -1,0 +1,287 @@
+import { once } from 'node:events';
+import http, { type IncomingMessage, type Server } from 'node:http';
+import net, { type AddressInfo } from 'node:net';
+import { setTimeout as esperar } from 'node:timers/promises';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Evento, EventoGuardado } from '../../agente/src/protocolo.ts';
+import {
+  criarServidorDoAgente, PORTA_DO_AGENTE, type ConversaDoServico, type OpcoesDoServidor,
+} from '../../agente/src/servidor.ts';
+
+const TOKEN = 'token-da-sala';
+const AUTORIZACAO = { authorization: `Bearer ${TOKEN}` };
+
+class ConversaFalsa implements ConversaDoServico {
+  pedidos: string[] = [];
+  interrupcoes = 0;
+  resposta: 'aceito' | 'ocupado' | 'teto' = 'aceito';
+  guardados: EventoGuardado[] = [];
+  desdes: number[] = [];
+  assinantes = new Set<(evento: Evento) => void>();
+
+  pedir(texto: string) {
+    this.pedidos.push(texto);
+    return this.resposta;
+  }
+  interromper() { this.interrupcoes++; }
+  assinar(desde: number, receber: (evento: Evento) => void) {
+    this.desdes.push(desde);
+    for (const evento of this.guardados) if (evento.n > desde) receber(evento);
+    this.assinantes.add(receber);
+    return () => void this.assinantes.delete(receber);
+  }
+  emitir(evento: Evento) {
+    for (const receber of this.assinantes) receber(evento);
+  }
+}
+
+const resposta = (n: number, texto = `resposta ${n}`): EventoGuardado =>
+  ({ n, quando: '2026-12-24T12:00:00.000Z', tipo: 'resposta', texto });
+
+const abertos: Server[] = [];
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  for (const servidor of abertos.splice(0)) {
+    servidor.closeAllConnections();
+    servidor.close();
+    await once(servidor, 'close');
+  }
+});
+
+async function subir(opcoes?: OpcoesDoServidor) {
+  const conversa = new ConversaFalsa();
+  const servidor = criarServidorDoAgente(conversa, TOKEN, opcoes);
+  abertos.push(servidor);
+  servidor.listen(0, '127.0.0.1');
+  await once(servidor, 'listening');
+  const { port } = servidor.address() as AddressInfo;
+  const url = `http://127.0.0.1:${port}`;
+  const pedir = (caminho: string, opcoes: RequestInit = {}) =>
+    fetch(url + caminho, { ...opcoes, headers: { ...AUTORIZACAO, ...opcoes.headers } });
+  const enviar = (corpo: string) => pedir('/pedidos', { method: 'POST', body: corpo });
+  return { conversa, servidor, porta: port, url, pedir, enviar };
+}
+
+/** Abre /eventos e acumula o que chega. */
+async function abrirEventos(porta: number, consulta = '') {
+  const pedido = http.get({ host: '127.0.0.1', port: porta, path: `/eventos${consulta}`, headers: AUTORIZACAO });
+  pedido.on('error', () => {});
+  const [res] = (await once(pedido, 'response')) as [IncomingMessage];
+  const recebido = { texto: '' };
+  res.setEncoding('utf8').on('data', (parte: string) => (recebido.texto += parte)).on('error', () => {});
+  const linhas = () => recebido.texto.split('\n').slice(0, -1);
+  const eventos = () => linhas().filter(Boolean).map((linha) => JSON.parse(linha) as Evento);
+  return { res, pedido, recebido, linhas, eventos };
+}
+
+describe('serviço do agente', () => {
+  it('usa a porta 5190', () => {
+    expect(PORTA_DO_AGENTE).toBe(5190);
+  });
+
+  it('não escuta sozinho', () => {
+    expect(criarServidorDoAgente(new ConversaFalsa(), TOKEN).listening).toBe(false);
+  });
+
+  it.each([
+    ['GET', '/saude'], ['GET', '/eventos'], ['POST', '/pedidos'], ['POST', '/interromper'], ['GET', '/nada'],
+  ])('exige o token em %s %s', async (method, caminho) => {
+    const { url, conversa } = await subir();
+    const corpo = method === 'POST' ? JSON.stringify({ texto: 'oi' }) : undefined;
+    for (const authorization of [undefined, 'Bearer errado', TOKEN, `Bearer ${TOKEN}x`, `Basic ${TOKEN}`]) {
+      const res = await fetch(url + caminho, {
+        method, body: corpo, headers: authorization === undefined ? {} : { authorization },
+      });
+      expect(res.status).toBe(401);
+      expect(await res.json()).toEqual({ erro: expect.any(String) });
+    }
+    expect(conversa.pedidos).toEqual([]);
+    expect(conversa.interrupcoes).toBe(0);
+    expect(conversa.desdes).toEqual([]);
+  });
+
+  it('responde à saúde', async () => {
+    const { pedir } = await subir();
+    expect((await pedir('/saude')).status).toBe(200);
+  });
+
+  it('responde 404 a rota desconhecida', async () => {
+    const { pedir } = await subir();
+    const res = await pedir('/nada');
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ erro: 'Rota desconhecida.' });
+  });
+
+  it.each([
+    ['POST', '/saude', 'GET'], ['POST', '/eventos', 'GET'], ['GET', '/pedidos', 'POST'], ['DELETE', '/interromper', 'POST'],
+  ])('responde 405 a %s %s', async (method, caminho, permitido) => {
+    const { pedir } = await subir();
+    const res = await pedir(caminho, { method });
+    expect(res.status).toBe(405);
+    expect(res.headers.get('allow')).toBe(permitido);
+    expect(await res.json()).toEqual({ erro: 'Método não permitido.' });
+  });
+
+  describe('POST /pedidos', () => {
+    it.each([
+      ['aceito', 202], ['ocupado', 409], ['teto', 402],
+    ] as const)('quando a conversa diz %s, responde %i', async (dito, status) => {
+      const { enviar, conversa } = await subir();
+      conversa.resposta = dito;
+      const res = await enviar(JSON.stringify({ texto: 'mude o título' }));
+      expect(res.status).toBe(status);
+      if (status !== 202) expect(await res.json()).toEqual({ erro: expect.any(String) });
+      expect(conversa.pedidos).toEqual(['mude o título']);
+    });
+
+    it.each([
+      ['corpo que não é JSON', 'oi'],
+      ['corpo nulo', 'null'],
+      ['sem texto', '{}'],
+      ['texto que não é cadeia', '{"texto": 1}'],
+      ['texto vazio', '{"texto": ""}'],
+      ['texto só com espaços', '{"texto": "  \\n "}'],
+      ['texto com mais de 8.000 caracteres', JSON.stringify({ texto: 'a'.repeat(8001) })],
+    ])('recusa com 400: %s', async (_caso, corpo) => {
+      const { enviar, conversa } = await subir();
+      const res = await enviar(corpo);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ erro: expect.any(String) });
+      expect(conversa.pedidos).toEqual([]);
+    });
+
+    it('aceita texto de 8.000 caracteres', async () => {
+      const { enviar, conversa } = await subir();
+      expect((await enviar(JSON.stringify({ texto: 'ç'.repeat(8000) }))).status).toBe(202);
+      expect(conversa.pedidos).toEqual(['ç'.repeat(8000)]);
+    });
+
+    it('recusa com 413 corpo acima de 64 KB', async () => {
+      const { enviar, conversa } = await subir();
+      const res = await enviar(JSON.stringify({ texto: 'oi', sobra: 'a'.repeat(64 * 1024) }));
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ erro: expect.any(String) });
+      expect(conversa.pedidos).toEqual([]);
+    });
+
+    it('continua de pé se o cliente desiste no meio do corpo', async () => {
+      const { porta, pedir, conversa, servidor } = await subir();
+      const socket = net.connect(porta, '127.0.0.1');
+      await once(socket, 'connect');
+      const chegou = once(servidor, 'request');
+      socket.write(`POST /pedidos HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer ${TOKEN}\r\nContent-Length: 100\r\n\r\n{"te`);
+      await chegou;
+      socket.destroy();
+      await esperar(20);
+      expect((await pedir('/saude')).status).toBe(200);
+      expect(conversa.pedidos).toEqual([]);
+    });
+
+    it('responde 500 sem detalhes quando a conversa falha', async () => {
+      const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { enviar, conversa } = await subir();
+      conversa.pedir = () => { throw new Error('detalhe interno'); };
+      const res = await enviar('{"texto": "oi"}');
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({ erro: 'Falha no serviço do agente.' });
+      expect(registro).toHaveBeenCalled();
+    });
+  });
+
+  it('POST /interromper interrompe e responde 204', async () => {
+    const { pedir, conversa } = await subir();
+    expect((await pedir('/interromper', { method: 'POST' })).status).toBe(204);
+    expect(conversa.interrupcoes).toBe(1);
+  });
+
+  describe('GET /eventos', () => {
+    it('manda os guardados depois de `desde` e os novos, um por linha', async () => {
+      const { porta, conversa } = await subir();
+      conversa.guardados = [resposta(1), resposta(2), resposta(3, 'duas\nlinhas')];
+      const tela = await abrirEventos(porta, '?desde=1');
+      expect(tela.res.statusCode).toBe(200);
+      expect(tela.res.headers['content-type']).toBe('application/x-ndjson');
+      conversa.emitir({ tipo: 'parcial', texto: 'escrevendo' });
+      await vi.waitFor(() => expect(tela.eventos()).toEqual([
+        resposta(2), resposta(3, 'duas\nlinhas'), { tipo: 'parcial', texto: 'escrevendo' },
+      ]));
+      expect(conversa.desdes).toEqual([1]);
+    });
+
+    it('sem `desde`, vale 0, e responde mesmo sem nenhum evento', async () => {
+      const { porta, conversa } = await subir();
+      await abrirEventos(porta);
+      expect(conversa.desdes).toEqual([0]);
+    });
+
+    it.each(['-1', '1.5', 'abc', '', '1e3', '99999999999999999999'])('recusa com 400 desde=%s', async (desde) => {
+      const { pedir, conversa } = await subir();
+      const res = await pedir(`/eventos?desde=${desde}`);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ erro: expect.any(String) });
+      expect(conversa.desdes).toEqual([]);
+    });
+
+    it('manda uma linha vazia de tempos em tempos', async () => {
+      const { porta } = await subir({ intervaloDaLinhaVaziaMs: 10 });
+      const tela = await abrirEventos(porta);
+      await vi.waitFor(() => expect(tela.linhas().slice(0, 3)).toEqual(['', '', '']));
+    });
+
+    it('o intervalo padrão é de 15 s, num temporizador que não segura o processo e para com a conexão', async () => {
+      const criar = vi.spyOn(globalThis, 'setInterval');
+      const limpar = vi.spyOn(globalThis, 'clearInterval');
+      const { porta } = await subir();
+      const tela = await abrirEventos(porta);
+      const indice = criar.mock.calls.findIndex(([, ms]) => ms === 15_000);
+      expect(indice).toBeGreaterThanOrEqual(0);
+      const temporizador = criar.mock.results[indice]!.value as NodeJS.Timeout;
+      expect(temporizador.hasRef()).toBe(false);
+      tela.pedido.destroy();
+      await vi.waitFor(() => expect(limpar).toHaveBeenCalledWith(temporizador));
+    });
+
+    it('cancela a assinatura quando o cliente sai', async () => {
+      const { porta, conversa } = await subir();
+      const tela = await abrirEventos(porta);
+      expect(conversa.assinantes.size).toBe(1);
+      tela.pedido.destroy();
+      await vi.waitFor(() => expect(conversa.assinantes.size).toBe(0));
+    });
+
+    it('encerra a conexão de quem não lê, sem acumular sem limite', async () => {
+      const { porta, conversa } = await subir();
+      const socket = net.connect(porta, '127.0.0.1').on('error', () => {});
+      socket.pause();
+      socket.write(`GET /eventos HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer ${TOKEN}\r\n\r\n`);
+      await vi.waitFor(() => expect(conversa.assinantes.size).toBe(1));
+      const texto = 'a'.repeat(100 * 1024);
+      let enviados = 0;
+      // O sistema absorve alguns MB antes de sobrar algo no processo; 40 MB é folga de sobra.
+      while (conversa.assinantes.size > 0 && enviados < 400) {
+        conversa.emitir({ tipo: 'parcial', texto });
+        enviados++;
+        await esperar(1);
+      }
+      socket.destroy();
+      expect(conversa.assinantes.size).toBe(0);
+      expect(enviados).toBeLessThan(400);
+    });
+
+    it('entrega inteiro um histórico maior que 1 MB, e os eventos que vêm depois', async () => {
+      const { porta, conversa } = await subir();
+      conversa.guardados = Array.from({ length: 40 }, (_, i) => resposta(i + 1, 'a'.repeat(100 * 1024)));
+      const assinar = conversa.assinar.bind(conversa);
+      conversa.assinar = (desde, receber) => {
+        const cancelar = assinar(desde, receber);
+        queueMicrotask(() => receber(resposta(41))); // chega com a reposição ainda por enviar
+        return cancelar;
+      };
+      const tela = await abrirEventos(porta);
+      await vi.waitFor(() => expect(tela.eventos().map((e) => 'n' in e && e.n).at(-1)).toBe(41), { timeout: 5000 });
+      expect(tela.eventos()).toHaveLength(41);
+      expect(conversa.assinantes.size).toBe(1);
+    });
+  });
+});
