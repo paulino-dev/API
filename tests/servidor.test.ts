@@ -8,7 +8,7 @@ import { buffer } from 'node:stream/consumers';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { Configuracao } from '../src/config.js';
-import { ErroDeSalaExistente, type Endereco, type GerenteDeSalas, type Sala } from '../src/salas/gerente.js';
+import { ErroDeSalaExistente, type Endereco, type GerenteDeSalas, type Sala, type SalaComEndereco } from '../src/salas/gerente.js';
 import { criarServidor } from '../src/servidor.js';
 
 const configuracao: Configuracao = {
@@ -31,7 +31,7 @@ function novaSala(campos: Partial<Sala> = {}): Sala {
 }
 
 class GerenteFalso implements GerenteDeSalas {
-  consultasDeEndereco: string[] = [];
+  consultasDeEndereco = 0;
   destruidas: string[] = [];
   constructor(public salas: Sala[] = [], public destino?: Endereco) {}
 
@@ -49,9 +49,14 @@ class GerenteFalso implements GerenteDeSalas {
     this.destruidas.push(id);
     this.salas = this.salas.filter((sala) => sala.id !== id);
   }
-  async endereco(id: string): Promise<Endereco | undefined> {
-    this.consultasDeEndereco.push(id);
-    return (await this.obter(id))?.estado === 'pronta' ? this.destino : undefined;
+  async listarComEndereco(): Promise<SalaComEndereco[]> {
+    this.consultasDeEndereco++;
+    return (await this.listar()).map((sala) => ({
+      sala, endereco: sala.estado === 'pronta' ? this.destino : undefined,
+    }));
+  }
+  async endereco(id: string) {
+    return (await this.listarComEndereco()).find(({ sala }) => sala.id === id)?.endereco;
   }
   async recuperar() {}
 }
@@ -148,7 +153,7 @@ describe('login', () => {
     }
     await pedir(servidor, API, { method: 'DELETE', headers: {} });
     expect(gerente.destruidas).toEqual([]);
-    expect(gerente.consultasDeEndereco).toEqual([]);
+    expect(gerente.consultasDeEndereco).toBe(0);
   });
 
   it('com usuário ou senha errados: 401', async () => {
@@ -183,7 +188,7 @@ describe('login', () => {
       expect(resposta).toMatch(/^HTTP\/1\.1 401 /);
       expect(resposta).toContain('WWW-Authenticate: Basic realm="API"');
     }
-    expect(gerente.consultasDeEndereco).toEqual([]);
+    expect(gerente.consultasDeEndereco).toBe(0);
   });
 });
 
@@ -271,6 +276,15 @@ describe('API da sala', () => {
     expect((await pedir(servidor, '/x')).texto).toBe('app GET /x');
     gerente.salas = [falhou];
     expect(JSON.parse((await pedir(servidor, API)).texto).id).toBe('11111111');
+  });
+
+  it('uma sala órfã em criação não esconde a que está pronta', async () => {
+    const orfa = novaSala({ id: '11111111', estado: 'criando' });
+    const gerente = new GerenteFalso([orfa, novaSala()], await subirAplicacao());
+    const servidor = await subir(gerente);
+    expect(JSON.parse((await pedir(servidor, API)).texto).id).toBe('0a1b2c3d');
+    expect((await pedir(servidor, '/x')).texto).toBe('app GET /x');
+    expect(gerente.destruidas).toEqual([]);
   });
 
   it('POST cria e devolve 202; com sala existente devolve 409', async () => {
@@ -365,7 +379,8 @@ describe('API da sala', () => {
     const gerente = new GerenteFalso([novaSala()]);
     const falha = new Error('detalhe interno');
     const falhar = async () => { throw falha; };
-    gerente.criar = gerente.destruir = gerente.endereco = falhar;
+    gerente.criar = gerente.destruir = falhar;
+    const consulta = vi.spyOn(gerente, 'listarComEndereco').mockImplementation(falhar);
     const servidor = await subir(gerente);
     for (const [method, caminho] of [['POST', API], ['DELETE', API], ['GET', SAUDE]] as const) {
       const { status, texto } = await pedir(servidor, caminho, { method });
@@ -374,6 +389,7 @@ describe('API da sala', () => {
       expect(texto).not.toContain('detalhe interno');
       expect(registro.mock.lastCall).toContain(falha);
     }
+    consulta.mockRestore();
     expect((await pedir(servidor, API)).status).toBe(200);
   });
 });
@@ -412,7 +428,7 @@ describe('saude', () => {
 
   it('o limite de 1 s cobre também a consulta do destino', async () => {
     const gerente = new GerenteFalso([novaSala()]);
-    gerente.endereco = () => new Promise(() => {});
+    gerente.listarComEndereco = () => new Promise(() => {});
     const servidor = await subir(gerente);
     const inicio = performance.now();
     expect(await pronta(servidor)).toEqual({ pronta: false });
@@ -470,7 +486,7 @@ describe('entrega ao proxy', () => {
       expect(await trocarBytes(servidor, upgrade(caminho, `Authorization: ${CREDENCIAIS}\r\n`)))
         .toMatch(/^HTTP\/1\.1 404 /);
     }
-    expect(gerente.consultasDeEndereco).toEqual([]);
+    expect(gerente.consultasDeEndereco).toBe(0);
   });
 });
 
@@ -480,10 +496,10 @@ describe('destino memorizado', () => {
     const servidor = await subir(gerente);
     await Promise.all(Array.from({ length: 10 }, () => pedir(servidor, '/a.js')));
     await pedir(servidor, '/b.js');
-    expect(gerente.consultasDeEndereco).toHaveLength(1);
+    expect(gerente.consultasDeEndereco).toBe(1);
     await new Promise((resolver) => setTimeout(resolver, 1050));
     await pedir(servidor, '/c.js');
-    expect(gerente.consultasDeEndereco).toHaveLength(2);
+    expect(gerente.consultasDeEndereco).toBe(2);
   });
 
   it('é descartado no POST e no DELETE', async () => {
@@ -536,15 +552,91 @@ describe('destino memorizado', () => {
     const antiga = await subirAplicacao((_req, res) => res.end('antiga'));
     const gerente = new GerenteFalso([novaSala()], await subirAplicacao((_req, res) => res.end('nova')));
     const servidor = await subir(gerente);
-    const pendente = Promise.withResolvers<Endereco>();
-    const consulta = vi.spyOn(gerente, 'endereco').mockReturnValueOnce(pendente.promise);
+    const pendente = Promise.withResolvers<SalaComEndereco[]>();
+    const consulta = vi.spyOn(gerente, 'listarComEndereco').mockReturnValueOnce(pendente.promise);
     const pedidoAntigo = pedir(servidor, '/x');
     await vi.waitFor(() => expect(consulta).toHaveBeenCalledOnce());
     await pedir(servidor, API, { method: 'DELETE' });
     gerente.salas = [novaSala()];
     expect((await pedir(servidor, '/x')).texto).toBe('nova');
-    pendente.resolve(antiga);
+    pendente.resolve([{ sala: novaSala(), endereco: antiga }]);
     expect((await pedidoAntigo).texto).toBe('antiga');
     expect((await pedir(servidor, '/x')).texto).toBe('nova');
+  });
+
+  describe('com o endereço já conhecido', () => {
+    const vencer = () => new Promise((resolver) => setTimeout(resolver, 1050));
+
+    async function subirConhecendo(prazoDaConsultaMs?: number) {
+      const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const gerente = new GerenteFalso([novaSala()], await subirAplicacao());
+      const servidor = await subir(gerente, undefined, prazoDaConsultaMs);
+      expect((await pedir(servidor, '/x')).status).toBe(200);
+      return { gerente, servidor, registro };
+    }
+
+    async function esperarNoAr(servidor: Endereco) {
+      const inicio = performance.now();
+      expect(JSON.parse((await pedir(servidor, SAUDE)).texto)).toEqual({ pronta: true });
+      expect((await pedir(servidor, '/x')).texto).toBe('app GET /x');
+      expect(performance.now() - inicio).toBeLessThan(500);
+    }
+
+    it('listagem que não responde mantém a saúde e o proxy no ar, com uma só revalidação', async () => {
+      const { gerente, servidor } = await subirConhecendo();
+      const listar = vi.spyOn(gerente, 'listar').mockReturnValue(new Promise(() => {}));
+      await vencer();
+      await esperarNoAr(servidor);
+      await vencer();
+      await esperarNoAr(servidor);
+      expect(listar).toHaveBeenCalledOnce();
+    });
+
+    it('listagem que falha ou passa do prazo mantém a saúde e o proxy no ar', async () => {
+      const { gerente, servidor, registro } = await subirConhecendo(50);
+      const listar = vi.spyOn(gerente, 'listar').mockRejectedValueOnce(new Error('incus fora do ar'));
+      listar.mockReturnValue(new Promise(() => {}));
+      for (const falhas of [1, 2]) {
+        await vencer();
+        await esperarNoAr(servidor);
+        await vi.waitFor(() => expect(registro).toHaveBeenCalledTimes(falhas));
+        await esperarNoAr(servidor);
+        expect(listar).toHaveBeenCalledTimes(falhas);
+      }
+    });
+
+    it.each([
+      ['não existe mais', []],
+      ['não está pronta', [novaSala({ estado: 'pausada' })]],
+    ])('revalidação que conclui que a sala %s descarta o endereço', async (_caso, salas) => {
+      const { gerente, servidor } = await subirConhecendo();
+      gerente.salas = salas;
+      await vencer();
+      await pedir(servidor, '/x'); // dispara a revalidação
+      await vi.waitFor(async () => expect((await pedir(servidor, '/x')).status).toBe(404));
+      expect(JSON.parse((await pedir(servidor, SAUDE)).texto)).toEqual({ pronta: false });
+    });
+
+    it('revalidação iniciada antes do DELETE não ressuscita o endereço', async () => {
+      const { gerente, servidor } = await subirConhecendo();
+      const pendente = Promise.withResolvers<SalaComEndereco[]>();
+      const consulta = vi.spyOn(gerente, 'listarComEndereco').mockReturnValueOnce(pendente.promise);
+      await vencer();
+      await esperarNoAr(servidor);
+      expect(consulta).toHaveBeenCalledOnce();
+      await pedir(servidor, API, { method: 'DELETE' });
+      expect((await pedir(servidor, '/x')).status).toBe(404);
+      pendente.resolve([{ sala: novaSala(), endereco: gerente.destino }]);
+      await new Promise((resolver) => setImmediate(resolver));
+      expect((await pedir(servidor, '/x')).status).toBe(404);
+    });
+  });
+
+  it('a verificação da aplicação tem 1 s só dela, mesmo com a consulta do destino demorada', async () => {
+    const gerente = new GerenteFalso([novaSala()], await subirAplicacao());
+    const espera = (ms: number) => new Promise((resolver) => setTimeout(resolver, ms));
+    vi.spyOn(gerente, 'listar').mockImplementation(async () => (await espera(700), gerente.salas));
+    const servidor = await subir(gerente, async () => (await espera(700), 200));
+    expect(JSON.parse((await pedir(servidor, SAUDE)).texto)).toEqual({ pronta: true });
   });
 });

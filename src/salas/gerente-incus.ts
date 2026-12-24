@@ -13,6 +13,7 @@ import {
   type EtapaDaCriacao,
   type GerenteDeSalas,
   type Sala,
+  type SalaComEndereco,
 } from './gerente.js';
 import { nomeDaImagemBase, SNAPSHOT_PRONTO } from './imagem-base.js';
 import { USUARIO_DA_SALA, type ClienteIncus } from './incus.js';
@@ -99,13 +100,20 @@ export class GerenteIncus implements GerenteDeSalas {
   }
 
   async listar(): Promise<Sala[]> {
+    return (await this.listarComEndereco()).map(({ sala }) => sala);
+  }
+
+  async listarComEndereco(): Promise<SalaComEndereco[]> {
     const instancias = await this.incus.listar();
-    const salas = instancias
-      .map((instancia) => lerSala(instancia, this.d.projeto.id))
-      .filter((sala) => sala !== undefined);
+    const itens = instancias.flatMap((instancia): SalaComEndereco[] => {
+      const sala = lerSala(instancia, this.d.projeto.id);
+      if (!sala) return [];
+      return [{ sala, endereco: sala.estado === 'pronta' ? this.paraEndereco(instancia.ipv4) : undefined }];
+    });
+    // A sala em montagem ainda não está pronta; por isso, não tem endereço.
     const emMemoria = this.montagem?.sala;
-    if (!emMemoria) return salas;
-    return [...salas.filter((sala) => sala.id !== emMemoria.id), structuredClone(emMemoria)];
+    if (!emMemoria) return itens;
+    return [...itens.filter(({ sala }) => sala.id !== emMemoria.id), { sala: structuredClone(emMemoria) }];
   }
 
   async pausar(id: string): Promise<void> {
@@ -146,8 +154,7 @@ export class GerenteIncus implements GerenteDeSalas {
   }
 
   async endereco(id: string): Promise<Endereco | undefined> {
-    if ((await this.obter(id))?.estado !== 'pronta') return undefined;
-    return this.enderecoDaInstancia(this.nome(id));
+    return (await this.listarComEndereco()).find(({ sala }) => sala.id === id)?.endereco;
   }
 
   async recuperar(): Promise<void> {
@@ -279,7 +286,7 @@ export class GerenteIncus implements GerenteDeSalas {
   // Qualquer falha na consulta quer dizer "ainda não".
   private async consultarProntidao(nome: string): Promise<number | undefined> {
     try {
-      const endereco = await this.enderecoDaInstancia(nome);
+      const endereco = this.paraEndereco(await this.incus.ipv4(nome));
       return endereco && (await this.d.verificarProntidao(endereco, this.d.receita.prontidao.caminho));
     } catch {
       return undefined;
@@ -360,8 +367,7 @@ export class GerenteIncus implements GerenteDeSalas {
     }
   }
 
-  private async enderecoDaInstancia(nome: string): Promise<Endereco | undefined> {
-    const host = await this.incus.ipv4(nome);
+  private paraEndereco(host: string | undefined): Endereco | undefined {
     return host ? { host, porta: this.d.receita.porta } : undefined;
   }
 

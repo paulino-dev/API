@@ -649,6 +649,18 @@ describe('GerenteIncus: salas existentes', () => {
     expect(await gerente.endereco('99999999')).toBeUndefined();
   });
 
+  it('listarComEndereco traz salas e endereços numa listagem só, com endereço só na pronta', async () => {
+    const { gerente, instalar, chamadas } = montar();
+    instalar('sala-x-00000001', { ...configPronta, 'user.api.estado': 'criando' }, '10.77.0.8');
+    instalar(NOME, configPronta, '10.77.0.9');
+    const itens = await gerente.listarComEndereco();
+    expect(itens.map(({ sala, endereco }) => [sala.id, endereco])).toEqual([
+      ['00000001', undefined],
+      [ID, { host: '10.77.0.9', porta: 5133 }],
+    ]);
+    expect(chamadas).toEqual([['list', '--format', 'json']]);
+  });
+
   it('pausar grava pausada e chama pausar; retomar grava pronta e chama retomar', async () => {
     const { gerente, instalar, chamadas } = montar();
     instalar(NOME, { ...configPronta });

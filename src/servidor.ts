@@ -5,7 +5,7 @@ import { extname, join, sep } from 'node:path';
 import type { Duplex } from 'node:stream';
 import type { Configuracao } from './config.js';
 import { criarProxy } from './proxy/proxy.js';
-import { ErroDeSalaExistente, type Endereco, type GerenteDeSalas, type Sala } from './salas/gerente.js';
+import { ErroDeSalaExistente, type Endereco, type GerenteDeSalas, type Sala, type SalaComEndereco } from './salas/gerente.js';
 
 export interface DependenciasDoServidor {
   configuracao: Configuracao;
@@ -23,7 +23,7 @@ const DESAFIO = 'Basic realm="API"';
 
 const VALIDADE_DO_DESTINO_MS = 1000;
 const PRAZO_DA_CONSULTA_MS = 10_000;
-const LIMITE_DA_SAUDE_MS = 1000;
+const LIMITE_DA_SAUDE_MS = 1000; // vale para o destino, se ainda não for conhecido, e de novo para a aplicação
 
 const TIPOS: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -39,13 +39,18 @@ export function criarServidor(d: DependenciasDoServidor): Server {
   const { gerente, configuracao } = d;
   const autorizado = criarVerificadorDeLogin(configuracao.usuario, configuracao.senha);
   // A memória é uma só porque a sala ativa é a mesma para todos; com uma sala por sessão, será uma por sala.
-  const destino = memorizar(VALIDADE_DO_DESTINO_MS, consultarDestino);
+  const destino = memorizarDestino(VALIDADE_DO_DESTINO_MS, consultarDestino);
   const proxy = criarProxy(destino.obter);
 
   // Recebe a requisição porque a escolha passará a depender da sessão; por ora, só existe uma sala.
-  async function escolherSalaAtiva(_req: IncomingMessage): Promise<Sala | undefined> {
-    const salas = await gerente.listar();
-    return salas.find((sala) => sala.estado !== 'falhou') ?? salas[0];
+  async function consultarSalaAtiva(_req: IncomingMessage): Promise<SalaComEndereco | undefined> {
+    const itens = await gerente.listarComEndereco();
+    // A pronta vem antes: uma sala órfã em criação não pode escondê-la.
+    return (
+      itens.find(({ sala }) => sala.estado === 'pronta') ??
+      itens.find(({ sala }) => sala.estado !== 'falhou') ??
+      itens[0]
+    );
   }
 
   // Sem o prazo, uma consulta presa prenderia todos os pedidos que a compartilham.
@@ -54,14 +59,11 @@ export function criarServidor(d: DependenciasDoServidor): Server {
     try {
       return await comLimite(
         prazoMs,
-        async () => {
-          const sala = await escolherSalaAtiva(req);
-          return sala?.estado === 'pronta' ? gerente.endereco(sala.id) : undefined;
-        },
+        async () => (await consultarSalaAtiva(req))?.endereco,
         () => { throw new Error(`a consulta não terminou em ${prazoMs} ms`); },
       );
     } catch (erro) {
-      // O proxy trata a falha como aplicação fora do ar, sem registrá-la.
+      // Quem usa o destino não registra a falha: ou segue com o último, ou trata a aplicação como fora do ar.
       const mensagem = erro instanceof Error ? erro.message : String(erro);
       console.error('Falha ao consultar o destino da sala: %s', mensagem.replace(/\s+/g, ' '));
       throw erro;
@@ -81,17 +83,11 @@ export function criarServidor(d: DependenciasDoServidor): Server {
   }
 
   async function aplicacaoPronta(req: IncomingMessage): Promise<boolean> {
+    const endereco = await comLimite(LIMITE_DA_SAUDE_MS, () => destino.obter(req), () => undefined);
+    if (!endereco) return false;
     const status = await comLimite(
       LIMITE_DA_SAUDE_MS,
-      async () => {
-        const endereco = await destino.obter(req);
-        if (!endereco) return undefined;
-        try {
-          return await d.verificarProntidao(endereco, d.caminhoDeProntidao);
-        } catch {
-          return undefined;
-        }
-      },
+      () => d.verificarProntidao(endereco, d.caminhoDeProntidao).catch(() => undefined),
       () => undefined,
     );
     return status === d.statusDeProntidao;
@@ -104,14 +100,14 @@ export function criarServidor(d: DependenciasDoServidor): Server {
           const prazoMs = d.prazoDaConsultaMs ?? PRAZO_DA_CONSULTA_MS;
           const consulta = await comLimite(
             prazoMs,
-            async () => ({ sala: await escolherSalaAtiva(req) }),
+            async () => ({ ativa: await consultarSalaAtiva(req) }),
             () => undefined,
           );
           if (!consulta) {
             console.error('Falha ao consultar a sala: a consulta não terminou em %d ms', prazoMs);
             return responderJson(res, 503, { erro: 'A consulta da sala demorou demais. Tente de novo em instantes.' });
           }
-          responderJson(res, 200, consulta.sala ? paraTela(consulta.sala) : null);
+          responderJson(res, 200, consulta.ativa ? paraTela(consulta.ativa.sala) : null);
         },
         async POST() {
           try {
@@ -123,8 +119,8 @@ export function criarServidor(d: DependenciasDoServidor): Server {
         },
         async DELETE() {
           await mudandoASala(async () => {
-            const sala = await escolherSalaAtiva(req);
-            if (sala) await gerente.destruir(sala.id);
+            const ativa = await consultarSalaAtiva(req);
+            if (ativa) await gerente.destruir(ativa.sala.id);
           });
           res.writeHead(204).end();
         },
@@ -256,24 +252,40 @@ async function localizarArquivo(pasta: string, recurso: string): Promise<string 
 }
 
 /**
- * Guarda o resultado por `validadeMs` e compartilha a consulta em andamento. Cada consulta só altera o
- * próprio registro: uma que termine depois do descarte não volta a valer.
+ * Compartilha a consulta em andamento e guarda o resultado por `validadeMs`. Vencido o prazo, um
+ * endereço conhecido continua valendo enquanto é conferido em segundo plano, e só o resultado de uma
+ * consulta concluída o troca: com o Incus lento ou fora do ar, a aplicação da sala segue acessível.
  */
-function memorizar<A, T>(validadeMs: number, consultar: (argumento: A) => Promise<T>) {
-  let atual: { consulta: Promise<T>; venceEm: number } | undefined;
+function memorizarDestino(validadeMs: number, consultar: (req: IncomingMessage) => Promise<Endereco | undefined>) {
+  interface Registro { endereco?: Endereco; consulta?: Promise<Endereco | undefined>; venceEm: number }
+  let atual: Registro = { venceEm: 0 };
+
+  // Só altera o registro que recebeu: a que termina depois do descarte não volta a valer.
+  async function atualizar(registro: Registro, req: IncomingMessage): Promise<Endereco | undefined> {
+    try {
+      registro.endereco = await consultar(req);
+      registro.venceEm = performance.now() + validadeMs;
+      return registro.endereco;
+    } catch (erro) {
+      // Sem endereço conhecido, o próximo pedido já tenta de novo.
+      registro.venceEm = registro.endereco ? performance.now() + validadeMs : 0;
+      throw erro;
+    } finally {
+      registro.consulta = undefined;
+    }
+  }
+
   return {
-    obter(argumento: A): Promise<T> {
-      if (atual && performance.now() < atual.venceEm) return atual.consulta;
-      const nova = { consulta: consultar(argumento), venceEm: Infinity };
-      atual = nova;
-      nova.consulta.then(
-        () => { nova.venceEm = performance.now() + validadeMs; },
-        () => { nova.venceEm = 0; },
-      );
-      return nova.consulta;
+    async obter(req: IncomingMessage): Promise<Endereco | undefined> {
+      const registro = atual;
+      if (!registro.consulta && performance.now() >= registro.venceEm) {
+        registro.consulta = atualizar(registro, req);
+        registro.consulta.catch(() => {}); // em segundo plano, ninguém espera por ela
+      }
+      return registro.endereco ?? registro.consulta;
     },
     descartar(): void {
-      atual = undefined;
+      atual = { venceEm: 0 };
     },
   };
 }

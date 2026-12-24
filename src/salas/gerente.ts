@@ -15,10 +15,13 @@ export interface Sala {
 
 export interface Endereco { host: string; porta: number }
 
+export interface SalaComEndereco { sala: Sala; endereco?: Endereco } // endereço só em sala 'pronta'
+
 export interface GerenteDeSalas {
   criar(): Promise<Sala>;             // devolve logo, em 'criando'; a montagem segue em segundo plano
   obter(id: string): Promise<Sala | undefined>;
   listar(): Promise<Sala[]>;
+  listarComEndereco(): Promise<SalaComEndereco[]>; // numa consulta só
   pausar(id: string): Promise<void>;
   retomar(id: string): Promise<void>;
   destruir(id: string): Promise<void>; // não lança quando a sala já não existe
