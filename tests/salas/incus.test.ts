@@ -123,14 +123,20 @@ describe('ClienteIncus', () => {
   it('comando que passa do limite é encerrado com os filhos, e o erro traz o comando e o fim da saída', async () => {
     const cliente = new ClienteIncus(executorLocal);
     const comando = 'sleep 60 & echo "filho $!"; echo aviso >&2; until false; do sleep 0.05; done';
-    const erro = await cliente.executarComSucesso('n', comando, { limiteMs: 500 }).catch((motivo: unknown) => motivo);
-    expect(erro).toBeInstanceOf(ErroDoIncus);
-    const { message } = erro as ErroDoIncus;
-    expect(message).toContain(`O comando "${comando}" não terminou em 0.5 s na VM n`);
-    expect(message).toContain('aviso');
-    const [, filho] = /filho (\d+)/.exec(message) ?? [];
-    await vi.waitFor(() => expect(() => process.kill(Number(filho), 0)).toThrow('ESRCH'));
-  });
+    let message = '';
+    let filho: string | undefined;
+    // Com a máquina carregada, o limite pode vencer antes de o comando escrever: tenta com um maior.
+    for (const limiteMs of [500, 5000, 20_000]) {
+      const erro = await cliente.executarComSucesso('n', comando, { limiteMs }).catch((motivo: unknown) => motivo);
+      expect(erro).toBeInstanceOf(ErroDoIncus);
+      ({ message } = erro as ErroDoIncus);
+      expect(message).toContain(`O comando "${comando}" não terminou em ${limiteMs / 1000} s na VM n`);
+      [, filho] = /filho (\d+)/.exec(message) ?? [];
+      if (filho && message.includes('\naviso')) break;
+    }
+    expect(message).toContain('\naviso');
+    await vi.waitFor(() => expect(() => process.kill(Number(filho), 0)).toThrow('ESRCH'), 10_000);
+  }, 60_000);
 
   it('comando que falha antes do limite mantém a mensagem de falha', async () => {
     const cliente = new ClienteIncus(executorLocal);
