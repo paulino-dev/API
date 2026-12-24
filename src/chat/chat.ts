@@ -6,7 +6,10 @@ import { Historico } from './historico.js';
 export interface DependenciasDoChat {
   pastaDeDados: string;
   conectar: (sala: Sala, endereco: Endereco) => ClienteDoAgente;
+  limiteDoHistorico?: number; // por sala, em bytes
 }
+
+const PRAZO_DA_GRAVACAO_MS = 2000; // depois dele, a entrega não espera mais o disco
 
 /** O que a tela precisa saber além dos eventos. */
 export interface AvisosDaTela {
@@ -20,11 +23,18 @@ interface Tela {
   avisos: AvisosDaTela;
 }
 
+interface Entrega {
+  evento: Evento;
+  pronta: boolean;
+  guardar: boolean; // na memória, para as telas que entrarem depois
+}
+
 interface Conversa {
   endereco: Endereco;
   cliente: ClienteDoAgente;
   parar(): void;
   historico: Historico;
+  fila: Entrega[]; // o que chegou e ainda não foi entregue, na ordem
   telas: Set<Tela>;
   conectado: boolean;
   atividade?: EventoPassageiro;
@@ -79,6 +89,22 @@ export class Chat {
   /** A conversa continua gravada. */
   encerrar(salaId: string): void {
     this.encerradas.add(salaId);
+    this.fechar(salaId);
+  }
+
+  get salasAbertas(): string[] {
+    return [...this.conversas.keys()];
+  }
+
+  /**
+   * Fecha as conversas de salas que não existem mais. `abertas` é o que `salasAbertas` dizia antes de a listagem
+   * começar: uma sala aberta durante ela pode faltar sem ter sumido.
+   */
+  esquecerAusentes(abertas: string[], existentes: string[]): void {
+    for (const id of abertas) if (!existentes.includes(id)) this.fechar(id);
+  }
+
+  private fechar(salaId: string): void {
     const conversa = this.conversas.get(salaId);
     if (!conversa) return;
     this.conversas.delete(salaId);
@@ -100,7 +126,8 @@ export class Chat {
       Object.assign(conversa, { cliente, endereco });
     } else {
       conversa = {
-        endereco, cliente, parar: () => {}, historico: new Historico(this.d.pastaDeDados, sala.id),
+        endereco, cliente, parar: () => {}, fila: [],
+        historico: new Historico(this.d.pastaDeDados, sala.id, this.d.limiteDoHistorico),
         telas: new Set(), conectado: false,
       };
       this.conversas.set(sala.id, conversa);
@@ -121,24 +148,46 @@ export class Chat {
         this.mudarConexao(conversa, conectado);
       },
       receber: (evento) => {
-        if (evento.tipo === 'atividade') conversa.atividade = evento;
-        else if (evento.tipo === 'parcial') conversa.parcial = evento;
-        else {
-          if (evento.n <= historico.ultimo) {
-            // O serviço só manda o que vem depois do último: ele perdeu os dados e recomeçou a contagem.
-            if (!avisou) {
-              console.error('Sala %s: o agente repetiu o evento %d, e o último é o %d. Ignorado.', salaId, evento.n, historico.ultimo);
-            }
-            avisou = true;
-            return;
-          }
-          historico.acrescentar(evento);
-          if (evento.tipo !== 'publicada' && evento.tipo !== 'desfeita') conversa.parcial = undefined;
-          if (evento.tipo === 'pedido' || evento.tipo === 'fim') conversa.atividade = undefined;
+        if (!('n' in evento)) return this.enfileirar(conversa, evento);
+        if (evento.n > historico.ultimo) return this.enfileirar(conversa, evento, historico.gravar(evento));
+        // O serviço só manda o que vem depois do último: ele perdeu os dados e recomeçou a contagem.
+        if (!avisou) {
+          console.error('Sala %s: o agente repetiu o evento %d, e o último é o %d. Ignorado.', salaId, evento.n, historico.ultimo);
         }
-        for (const tela of conversa.telas) entregar(tela, evento);
+        avisou = true;
       },
     });
+  }
+
+  /** Entrega depois da gravação, sem passar à frente do que chegou antes. */
+  private enfileirar(conversa: Conversa, evento: Evento, gravacao?: Promise<void>): void {
+    const entrega: Entrega = { evento, pronta: !gravacao, guardar: gravacao !== undefined };
+    conversa.fila.push(entrega);
+    if (!gravacao) return this.entregarProntas(conversa);
+    const liberar = () => {
+      clearTimeout(prazo);
+      entrega.pronta = true;
+      this.entregarProntas(conversa);
+    };
+    // Conta da chegada: com o disco parado, as esperas de vários eventos não se somam.
+    const prazo = setTimeout(liberar, PRAZO_DA_GRAVACAO_MS).unref();
+    void gravacao.then(liberar);
+  }
+
+  // O estado da conversa muda junto com a entrega: a tela que entra agora vê o que as outras já viram, e o resto
+  // da fila chega a todas.
+  private entregarProntas(conversa: Conversa): void {
+    while (conversa.fila[0]?.pronta) {
+      const { evento, guardar } = conversa.fila.shift()!;
+      if (evento.tipo === 'atividade') conversa.atividade = evento;
+      else if (evento.tipo === 'parcial') conversa.parcial = evento;
+      else {
+        if (guardar) conversa.historico.eventos.push(evento);
+        if (evento.tipo !== 'publicada' && evento.tipo !== 'desfeita') conversa.parcial = undefined;
+        if (evento.tipo === 'pedido' || evento.tipo === 'fim') conversa.atividade = undefined;
+      }
+      for (const tela of conversa.telas) entregar(tela, evento);
+    }
   }
 
   private mudarConexao(conversa: Conversa, conectado: boolean): void {

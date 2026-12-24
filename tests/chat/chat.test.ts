@@ -8,6 +8,17 @@ import { ClienteDoAgente } from '../../src/chat/cliente-do-agente.js';
 import type { Endereco, Sala } from '../../src/salas/gerente.js';
 import { ConversaFalsa, pedido, subirServico, TOKEN } from '../apoio/servico-falso.js';
 
+// O disco: cada gravação espera `disco.livre`.
+const disco = vi.hoisted(() => ({ livre: Promise.resolve() }));
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  const appendFile: typeof fs.appendFile = async (...argumentos) => {
+    await disco.livre;
+    return fs.appendFile(...argumentos);
+  };
+  return { ...fs, appendFile };
+});
+
 const sala: Sala = {
   id: '1a2b3c4d', projetoId: 'x', branch: 'main', commit: 'abc', estado: 'pronta', criadaEm: '', temposMs: {},
 };
@@ -28,6 +39,7 @@ beforeEach(async () => {
   conversa = new ConversaFalsa();
   servico = await subirServico(conversa);
   chats = [];
+  disco.livre = Promise.resolve();
   registro = vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 afterEach(async () => {
@@ -37,10 +49,11 @@ afterEach(async () => {
   rmSync(dados, { recursive: true, force: true });
 });
 
-function novoChat() {
+function novoChat(limiteDoHistorico?: number) {
   const enderecos: Endereco[] = [];
   const chat = new Chat({
     pastaDeDados: dados,
+    limiteDoHistorico,
     conectar: (_sala, endereco) => {
       enderecos.push(endereco);
       return new ClienteDoAgente(endereco, TOKEN, { esperaInicialMs: 10, esperaMaximaMs: 40 });
@@ -205,5 +218,54 @@ describe('Chat', () => {
     expect(abrirTela(chat).encerrar).toHaveBeenCalledOnce();
     expect(await chat.pedir(sala, servico.endereco, 'x')).toBe('indisponivel');
     expect(conversa.desdes).toEqual([0]);
+  });
+
+  it('grava antes de entregar, na ordem, sem buraco nem repetição para a tela que entra no meio', async () => {
+    const { chat } = novoChat();
+    const primeira = abrirTela(chat);
+    await vi.waitFor(() => expect(conversa.assinantes.size).toBe(1));
+    conversa.emitir(pedido(1));
+    await vi.waitFor(() => expect(primeira.eventos).toHaveLength(1));
+    const trava = Promise.withResolvers<void>();
+    disco.livre = trava.promise;
+    conversa.emitir(pensando, fim(2), pedido(3), parcial('o'));
+    await vi.waitFor(() => expect(primeira.eventos).toEqual([pedido(1), pensando]));
+    await new Promise((resolver) => setTimeout(resolver, 200));
+    const segunda = abrirTela(chat);
+    expect(segunda.eventos).toEqual([pedido(1), pensando]);
+    trava.resolve();
+    await vi.waitFor(() => expect(segunda.eventos).toEqual([pedido(1), pensando, fim(2), pedido(3), parcial('o')]));
+    expect(primeira.eventos).toEqual(segunda.eventos);
+    expect(gravados()).toEqual([pedido(1), fim(2), pedido(3)]);
+  });
+
+  it('gravação que passa de 2 s: entrega assim mesmo, sem somar as esperas, e termina de gravar depois', async () => {
+    const { chat } = novoChat();
+    const tela = abrirTela(chat);
+    await vi.waitFor(() => expect(conversa.assinantes.size).toBe(1));
+    const trava = Promise.withResolvers<void>();
+    disco.livre = trava.promise;
+    const inicio = performance.now();
+    conversa.emitir(pedido(1), fim(2), pedido(3), pensando);
+    await vi.waitFor(() => expect(tela.eventos).toEqual([pedido(1), fim(2), pedido(3), pensando]), 4000);
+    const espera = performance.now() - inicio;
+    expect(espera).toBeGreaterThan(1900);
+    expect(espera).toBeLessThan(3500);
+    expect(abrirTela(chat).eventos).toEqual(tela.eventos);
+    trava.resolve();
+    await vi.waitFor(() => expect(gravados()).toEqual([pedido(1), fim(2), pedido(3)]));
+    expect(tela.eventos).toHaveLength(4);
+  }, 10_000);
+
+  it('acima do teto do histórico, entrega sem guardar', async () => {
+    const { chat } = novoChat(200);
+    const tela = abrirTela(chat);
+    await vi.waitFor(() => expect(conversa.assinantes.size).toBe(1));
+    const grande = pedido(2, 'x'.repeat(300));
+    conversa.emitir(pedido(1), grande, fim(3));
+    await vi.waitFor(() => expect(tela.eventos).toEqual([pedido(1), grande, fim(3)]));
+    expect(gravados()).toEqual([pedido(1)]);
+    expect(abrirTela(chat).eventos).toEqual([pedido(1)]);
+    expect(registro).toHaveBeenCalledOnce();
   });
 });

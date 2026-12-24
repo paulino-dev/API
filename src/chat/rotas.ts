@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { eObjeto } from '../json.js';
 import { responderJson } from '../resposta-json.js';
+import { eIdDeSala } from '../salas/configuracao-da-sala.js';
 import type { Endereco, Sala } from '../salas/gerente.js';
 import type { Chat } from './chat.js';
 import { CABECALHOS_DO_SSE, transmitir } from './sse.js';
@@ -14,26 +15,37 @@ const RECUSAS = {
   indisponivel: [503, 'O agente está indisponível. Tente de novo em instantes.'],
 } as const;
 
+export interface SalaPronta { sala: Sala; endereco: Endereco }
+
 export interface DependenciasDasRotas {
   chat: Chat;
-  salaPronta: () => Promise<{ sala: Sala; endereco: Endereco } | undefined>;
+  salaPronta: () => Promise<SalaPronta | undefined>; // pode vir da memória
+  consultarSalaPronta: () => Promise<SalaPronta | undefined>; // sempre consulta
   intervaloDoComentarioMs?: number;
 }
 
 export function rotasDoChat(d: DependenciasDasRotas, req: IncomingMessage, res: ServerResponse) {
   const recusar = (status: number, erro: string) => responderJson(res, status, { erro });
 
-  /** Sem sala pronta, responde e devolve `undefined`. */
-  async function exigirSala() {
+  /**
+   * A tela diz de que sala é: os números dos eventos recomeçam em cada uma. Se ela não for a que está pronta,
+   * responde e devolve `undefined`.
+   */
+  async function exigirSala(): Promise<SalaPronta | undefined> {
+    const id = lerConsulta(req).get('sala') ?? '';
+    if (!eIdDeSala(id)) return void recusar(400, 'Informe a sala em `sala`.');
     let pronta;
     try {
       pronta = await d.salaPronta();
+      // A memória pode ser de antes de a sala ficar pronta, e o navegador não tenta de novo depois de um 409.
+      if (pronta?.sala.id !== id) pronta = await d.consultarSalaPronta();
     } catch {
       // Quem consulta já registrou a falha.
       return void recusar(503, 'Não foi possível consultar a sala. Tente de novo em instantes.');
     }
-    if (!pronta) recusar(409, 'Não há sala pronta para conversar.');
-    return pronta;
+    if (pronta?.sala.id === id) return pronta;
+    recusar(409, pronta ? 'Esta conversa é de uma sala que já foi encerrada.' : 'Não há sala pronta para conversar.');
+    return undefined;
   }
 
   return {
@@ -82,10 +94,13 @@ export function rotasDoChat(d: DependenciasDasRotas, req: IncomingMessage, res: 
   };
 }
 
+function lerConsulta(req: IncomingMessage): URLSearchParams {
+  return new URLSearchParams(req.url!.split('?').slice(1).join('?'));
+}
+
 /** O navegador, ao reconectar, repete o endereço original; o cabeçalho é que diz onde ele parou. */
 function lerDesde(req: IncomingMessage): number | undefined {
-  const consulta = new URLSearchParams(req.url!.split('?').slice(1).join('?'));
-  const valor = req.headers['last-event-id'] || consulta.get('desde') || '0';
+  const valor = req.headers['last-event-id'] || lerConsulta(req).get('desde') || '0';
   const desde = Number(valor);
   return /^\d+$/.test(String(valor)) && Number.isSafeInteger(desde) ? desde : undefined;
 }

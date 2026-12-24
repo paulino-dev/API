@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { extname, join, sep } from 'node:path';
 import type { Duplex } from 'node:stream';
 import type { Chat } from './chat/chat.js';
-import { rotasDoChat } from './chat/rotas.js';
+import { rotasDoChat, type SalaPronta } from './chat/rotas.js';
 import type { Configuracao } from './config.js';
 import { LimiteDeTentativas } from './limite-de-tentativas.js';
 import { criarProxy } from './proxy/proxy.js';
@@ -24,7 +24,6 @@ export interface DependenciasDoServidor {
   limite?: LimiteDeTentativas; // de login
 }
 
-interface SalaPronta { sala: Sala; endereco: Endereco }
 interface Recusa { status: string; erro: string; cabecalhos: Record<string, string> }
 
 const PREFIXO = '/_plataforma/';
@@ -55,7 +54,9 @@ export function criarServidor(d: DependenciasDoServidor): Server {
 
   // Recebe a requisição porque a escolha passará a depender da sessão; por ora, só existe uma sala.
   async function consultarSalaAtiva(_req: IncomingMessage): Promise<SalaComEndereco | undefined> {
+    const abertas = d.chat.salasAbertas;
     const itens = await gerente.listarComEndereco();
+    d.chat.esquecerAusentes(abertas, itens.map(({ sala }) => sala.id)); // apagadas por fora da plataforma
     // A pronta vem antes: uma sala órfã em criação não pode escondê-la.
     return (
       itens.find(({ sala }) => sala.estado === 'pronta') ??
@@ -121,15 +122,21 @@ export function criarServidor(d: DependenciasDoServidor): Server {
       limite.acertou(origem);
       return undefined;
     }
-    // A primeira visita do navegador vem sem o cabeçalho, e não é uma tentativa.
-    if (req.headers.authorization) limite.falhou(origem);
+    // Só senha errada é tentativa: a primeira visita vem sem o cabeçalho, e a aplicação da sala pode usar outro
+    // esquema, como Bearer, nos pedidos dela.
+    if (/^basic(\s|$)/i.test(req.headers.authorization ?? '')) limite.falhou(origem);
     return { status: '401 Unauthorized', erro: 'Informe usuário e senha.', cabecalhos: { 'WWW-Authenticate': DESAFIO } };
   }
 
   function rotasDaApi(req: IncomingMessage, res: ServerResponse): Record<string, Metodos> {
     return {
       ...rotasDoChat(
-        { chat: d.chat, salaPronta: () => destino.obter(req), intervaloDoComentarioMs: d.intervaloDoComentarioMs },
+        {
+          chat: d.chat,
+          salaPronta: () => destino.obter(req),
+          consultarSalaPronta: () => destino.renovar(req),
+          intervaloDoComentarioMs: d.intervaloDoComentarioMs,
+        },
         req,
         res,
       ),
@@ -335,6 +342,12 @@ function memorizarDestino(validadeMs: number, consultar: (req: IncomingMessage) 
         registro.consulta.catch(() => {}); // em segundo plano, ninguém espera por ela
       }
       return registro.pronta ?? registro.consulta;
+    },
+    /** Consulta de novo. Enquanto isso, e se a consulta falhar, o que já se sabia continua valendo. */
+    renovar(req: IncomingMessage): Promise<SalaPronta | undefined> {
+      const registro: Registro = { pronta: atual.pronta, venceEm: 0 };
+      atual = registro;
+      return (registro.consulta = atualizar(registro, req));
     },
     descartar(): void {
       atual = { venceEm: 0 };

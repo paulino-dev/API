@@ -3,6 +3,7 @@ import type { Evento } from '../../agente/src/protocolo.ts';
 import type { AvisosDaTela } from './chat.js';
 
 const INTERVALO_DO_COMENTARIO_MS = 20_000; // mantém a conexão aberta no túnel
+const PRAZO_PARA_TERMINAR_MS = 5000;
 const LIMITE_DO_PENDENTE = 1024 * 1024;
 
 export const CABECALHOS_DO_SSE = {
@@ -20,6 +21,7 @@ export function transmitir(
   // A reposição sai de uma vez e pode passar do limite sem que a tela esteja atrasada.
   let repondo = true;
   let folga = 0;
+  let prazoParaTerminar: NodeJS.Timeout | undefined;
   const enviar = (bloco: string) => {
     if (res.destroyed || res.writableEnded) return;
     // Quem não acompanha é desligado; o navegador reconecta e recebe o que faltou.
@@ -34,7 +36,11 @@ export function transmitir(
     (evento) => enviar(`${'n' in evento ? `id: ${evento.n}\n` : ''}data: ${JSON.stringify(evento)}`),
     {
       conexao: (agente) => enviar(`event: conexao\ndata: ${JSON.stringify({ agente })}`),
-      encerrar: () => res.end(),
+      encerrar: () => {
+        res.end();
+        // Quem não lê nunca receberia o fim, e a conexão ficaria aberta.
+        prazoParaTerminar = setTimeout(() => res.destroy(), PRAZO_PARA_TERMINAR_MS).unref();
+      },
     },
   );
   repondo = false;
@@ -43,6 +49,7 @@ export function transmitir(
   const temporizador = setInterval(() => enviar(':'), intervaloMs).unref();
   res.on('close', () => {
     clearInterval(temporizador);
+    clearTimeout(prazoParaTerminar);
     cancelar();
   });
 }

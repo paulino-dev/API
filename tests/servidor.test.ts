@@ -710,6 +710,20 @@ describe('limite de tentativas de login', () => {
     expect((await pedir(servidor, '/_plataforma/')).status).toBe(200);
   });
 
+  it('só senha errada conta: outro esquema de Authorization é da aplicação da sala', async () => {
+    const servidor = await subir();
+    for (const authorization of ['Bearer abc', 'Negotiate xyz', 'Basica abc']) {
+      for (let i = 0; i < 5; i++) {
+        expect((await pedir(servidor, '/api/x', { headers: { authorization } })).status).toBe(401);
+        await trocarBytes(servidor, upgrade('/ws', `Authorization: ${authorization}\r\n`));
+      }
+    }
+    expect((await pedir(servidor, '/_plataforma/')).status).toBe(200);
+    const errada = ERRADA.replace('Basic', 'bASIC');
+    for (let i = 0; i < 10; i++) await pedir(servidor, '/', { headers: { authorization: errada } });
+    expect((await pedir(servidor, '/_plataforma/')).status).toBe(429);
+  });
+
   it('a visita sem Authorization não conta como falha', async () => {
     const servidor = await subir();
     for (let i = 0; i < 12; i++) expect((await pedir(servidor, '/_plataforma/', { headers: {} })).status).toBe(401);
@@ -718,8 +732,10 @@ describe('limite de tentativas de login', () => {
 });
 
 describe('chat', () => {
-  const CHAT = `${API}/chat`;
-  const EVENTOS = `${CHAT}/eventos`;
+  const SALA = `?sala=${novaSala().id}`;
+  const CHAT = `${API}/chat${SALA}`;
+  const INTERROMPER = `${API}/chat/interromper${SALA}`;
+  const EVENTOS = `${API}/chat/eventos${SALA}`;
   const fim: EventoGuardado = {
     n: 2, quando: 'q', tipo: 'fim', situacao: 'concluido', custoUsd: 0, custoDaSalaUsd: 0, duracaoMs: 1,
   };
@@ -776,14 +792,14 @@ describe('chat', () => {
     chat.acompanhar(novaSala(), gerente.destino!);
     const completa = await abrir(servidor);
     await vi.waitFor(() => expect(completa.texto).toContain(bloco(eventoDePedido(1)) + bloco(fim)));
-    const porConsulta = await abrir(servidor, `${EVENTOS}?desde=1`);
+    const porConsulta = await abrir(servidor, `${EVENTOS}&desde=1`);
     await vi.waitFor(() => expect(porConsulta.texto).toContain(bloco(fim)));
     expect(porConsulta.texto).not.toContain('id: 1\n');
-    const porCabecalho = await abrir(servidor, `${EVENTOS}?desde=0`, { 'last-event-id': '1' });
+    const porCabecalho = await abrir(servidor, `${EVENTOS}&desde=0`, { 'last-event-id': '1' });
     await vi.waitFor(() => expect(porCabecalho.texto).toContain(bloco(fim)));
     expect(porCabecalho.texto).not.toContain('id: 1\n');
     for (const desde of ['-1', 'x', '1.5', '9'.repeat(20)]) {
-      expect((await pedir(servidor, `${EVENTOS}?desde=${desde}`)).status, desde).toBe(400);
+      expect((await pedir(servidor, `${EVENTOS}&desde=${desde}`)).status, desde).toBe(400);
     }
   });
 
@@ -851,11 +867,11 @@ describe('chat', () => {
       if (status !== 202) expect(JSON.parse(texto)).toEqual({ erro: expect.any(String) });
     }
     expect(conversa.pedidos).toEqual(Array(3).fill('mude — já'));
-    expect(await pedir(servidor, `${CHAT}/interromper`, { method: 'POST' })).toMatchObject({ status: 204, texto: '' });
+    expect(await pedir(servidor, INTERROMPER, { method: 'POST' })).toMatchObject({ status: 204, texto: '' });
     expect(conversa.interrupcoes).toBe(1);
     await servico.parar();
     expect((await postar(servidor, '{"texto":"oi"}')).status).toBe(503);
-    expect((await pedir(servidor, `${CHAT}/interromper`, { method: 'POST' })).status).toBe(503);
+    expect((await pedir(servidor, INTERROMPER, { method: 'POST' })).status).toBe(503);
   });
 
   it('POST inválido, grande demais ou de outra origem não chega ao serviço', async () => {
@@ -867,7 +883,7 @@ describe('chat', () => {
     }
     expect((await postar(servidor, JSON.stringify({ texto: 'x'.repeat(70_000) }))).status).toBe(413);
     expect((await postar(servidor, '{"texto":"oi"}', { 'sec-fetch-site': 'cross-site' })).status).toBe(403);
-    const interromper = await pedir(servidor, `${CHAT}/interromper`, {
+    const interromper = await pedir(servidor, INTERROMPER, {
       method: 'POST', headers: { authorization: CREDENCIAIS, 'sec-fetch-site': 'cross-site' },
     });
     expect(interromper.status).toBe(403);
@@ -880,7 +896,7 @@ describe('chat', () => {
       for (const resposta of [
         await pedir(servidor, EVENTOS),
         await postar(servidor, '{"texto":"oi"}'),
-        await pedir(servidor, `${CHAT}/interromper`, { method: 'POST' }),
+        await pedir(servidor, INTERROMPER, { method: 'POST' }),
       ]) {
         expect(resposta.status).toBe(409);
         expect(JSON.parse(resposta.texto)).toEqual({ erro: expect.any(String) });
@@ -899,5 +915,70 @@ describe('chat', () => {
     const { status, texto } = await pedir(outro, EVENTOS);
     expect(status).toBe(503);
     expect(texto).not.toContain('incus');
+  });
+
+  it('as três rotas exigem a sala, e a que não é a ativa recebe 409', async () => {
+    const { conversa, servidor } = await montar();
+    const [chat, interromper, eventos] = [CHAT, INTERROMPER, EVENTOS].map((rota) => rota.replace(SALA, ''));
+    const responder = async (consulta: string) => {
+      const respostas = [
+        await pedir(servidor, `${eventos}${consulta}`, { headers: { authorization: CREDENCIAIS, 'last-event-id': '57' } }),
+        await pedir(servidor, `${chat}${consulta}`, { method: 'POST' }, '{"texto":"oi"}'),
+        await pedir(servidor, `${interromper}${consulta}`, { method: 'POST' }),
+      ];
+      for (const { texto } of respostas) expect(JSON.parse(texto)).toEqual({ erro: expect.any(String) });
+      return respostas.map(({ status }) => status);
+    };
+    for (const consulta of ['', '?sala=', '?sala=../x', '?sala=0A1B2C3D']) {
+      expect(await responder(consulta), consulta).toEqual([400, 400, 400]);
+    }
+    expect(await responder('?sala=11111111')).toEqual([409, 409, 409]);
+    expect(conversa).toMatchObject({ pedidos: [], interrupcoes: 0, desdes: [] });
+  });
+
+  it('a sala que acabou de ficar pronta é atendida, mesmo com a falta dela ainda na memória', async () => {
+    const { gerente, servidor } = await montar();
+    gerente.salas = [novaSala({ estado: 'criando' })];
+    expect(JSON.parse((await pedir(servidor, SAUDE)).texto)).toEqual({ pronta: false });
+    gerente.salas = [novaSala()];
+    expect(JSON.parse((await pedir(servidor, API)).texto).estado).toBe('pronta');
+    expect((await abrir(servidor)).resposta.statusCode).toBe(200);
+  });
+
+  it('sala trocada por fora: a nova é atendida mesmo com a antiga na memória, que segue valendo se a consulta falha', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { gerente, servidor } = await montar();
+    gerente.destino = await subirAplicacao();
+    expect((await pedir(servidor, '/x')).status).toBe(200);
+    const listar = vi.spyOn(gerente, 'listar').mockRejectedValueOnce(new Error('incus fora do ar'));
+    const outra = EVENTOS.replace(novaSala().id, '22222222');
+    expect((await pedir(servidor, outra)).status).toBe(503);
+    expect((await pedir(servidor, '/x')).status).toBe(200);
+    listar.mockRestore();
+    gerente.salas = [novaSala({ id: '22222222' })];
+    expect((await abrir(servidor, outra)).resposta.statusCode).toBe(200);
+  });
+
+  it('esquece a sala que sumiu da listagem, mas não por uma listagem que falhou ou que é mais antiga que ela', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { conversa, chat, gerente, servidor } = await montar();
+    const antiga = Promise.withResolvers<SalaComEndereco[]>();
+    const consulta = vi.spyOn(gerente, 'listarComEndereco').mockReturnValueOnce(antiga.promise);
+    const resposta = pedir(servidor, API);
+    await vi.waitFor(() => expect(consulta).toHaveBeenCalledOnce());
+    chat.acompanhar(novaSala(), gerente.destino!);
+    await vi.waitFor(() => expect(conversa.assinantes.size).toBe(1));
+    antiga.resolve([]);
+    await resposta;
+    consulta.mockRejectedValueOnce(new Error('incus fora do ar'));
+    expect((await pedir(servidor, API)).status).toBe(500);
+    await new Promise((resolver) => setTimeout(resolver, 100));
+    expect(conversa.assinantes.size).toBe(1);
+
+    gerente.salas = [];
+    expect((await pedir(servidor, API)).texto).toBe('null');
+    await vi.waitFor(() => expect(conversa.assinantes.size).toBe(0));
+    await new Promise((resolver) => setTimeout(resolver, 100));
+    expect(conversa.desdes).toHaveLength(1); // não tenta de novo
   });
 });
