@@ -193,6 +193,19 @@ describe('login', () => {
 });
 
 describe('arquivos da plataforma', () => {
+  it('/_plataforma sem a barra redireciona, depois do login, preservando a consulta', async () => {
+    const servidor = await subir(new GerenteFalso([novaSala()], await subirAplicacao()));
+    for (const [caminho, destino] of [
+      ['/_plataforma', '/_plataforma/'],
+      ['/_plataforma?a=1&b=%2F', '/_plataforma/?a=1&b=%2F'],
+    ] as const) {
+      const { status, cabecalhos } = await pedir(servidor, caminho);
+      expect({ status, destino: cabecalhos.location }).toEqual({ status: 302, destino });
+      expect((await pedir(servidor, caminho, { headers: {} })).status).toBe(401);
+    }
+    expect((await pedir(servidor, '/_plataforma%2F')).texto).toBe('app GET /_plataforma%2F');
+  });
+
   it('GET /_plataforma/ devolve sala.html', async () => {
     const { status, cabecalhos, texto } = await pedir(await subir(), '/_plataforma/?a=1');
     expect({ status, texto }).toEqual({ status: 200, texto: '<h1>Sala</h1>' });

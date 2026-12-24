@@ -159,6 +159,10 @@ export function criarServidor(d: DependenciasDoServidor): Server {
       if (caminho.startsWith(PREFIXO)) {
         return await atenderPlataforma(req, res, caminho.slice(PREFIXO.length).replace(/[?#].*$/s, ''));
       }
+      if (/^\/_plataforma(\?|$)/.test(caminho)) {
+        const consulta = caminho.slice(PREFIXO.length - 1);
+        return void res.writeHead(302, { Location: PREFIXO + consulta, 'Content-Length': 0 }).end();
+      }
       req.url = caminho;
       await proxy.tratarRequisicao(req, res);
     } catch (erro) {
