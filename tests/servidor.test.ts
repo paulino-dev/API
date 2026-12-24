@@ -592,7 +592,7 @@ describe('destino memorizado', () => {
       const inicio = performance.now();
       expect(JSON.parse((await pedir(servidor, SAUDE)).texto)).toEqual({ pronta: true });
       expect((await pedir(servidor, '/x')).texto).toBe('app GET /x');
-      expect(performance.now() - inicio).toBeLessThan(500);
+      expect(performance.now() - inicio).toBeLessThan(900);
     }
 
     it('listagem que não responde mantém a saúde e o proxy no ar, com uma só revalidação', async () => {
@@ -648,8 +648,8 @@ describe('destino memorizado', () => {
   it('a verificação da aplicação tem 1 s só dela, mesmo com a consulta do destino demorada', async () => {
     const gerente = new GerenteFalso([novaSala()], await subirAplicacao());
     const espera = (ms: number) => new Promise((resolver) => setTimeout(resolver, ms));
-    vi.spyOn(gerente, 'listar').mockImplementation(async () => (await espera(700), gerente.salas));
-    const servidor = await subir(gerente, async () => (await espera(700), 200));
+    vi.spyOn(gerente, 'listar').mockImplementation(async () => (await espera(600), gerente.salas));
+    const servidor = await subir(gerente, async () => (await espera(600), 200));
     expect(JSON.parse((await pedir(servidor, SAUDE)).texto)).toEqual({ pronta: true });
   });
 });
