@@ -6,3 +6,7 @@ dados/
 # Cópias temporárias do editor: a do .env contém as senhas
 *.sw?
 *~
+
+# Revelam o banco e os usuários do projeto do cliente.
+config/dados-ficticios.sql
+config/demonstracao.json
