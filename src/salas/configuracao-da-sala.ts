@@ -37,12 +37,14 @@ export function paraConfiguracao(campos: Partial<Sala>): [chave: string, valor: 
   return valores.filter((par): par is [string, string] => Boolean(par[1]));
 }
 
-// Devolve undefined quando a instância não é uma sala do projeto.
+// Devolve undefined quando a instância não é uma sala do projeto, ou está sem configuração.
 export function lerSala({ nome, config }: InstanciaIncus, projetoId: string): Sala | undefined {
   const prefixo = nomeDaInstancia(projetoId, '');
   // Conferir o resto do nome evita confundir com projetos cujo id começa igual, como "x" e "x-y".
   const id = nome.slice(prefixo.length);
   if (!nome.startsWith(prefixo) || !eIdDeSala(id)) return undefined;
+  // Em criação ou remoção: sem a marcação, não é sala que se possa mostrar, mudar ou apagar.
+  if (!config) return undefined;
 
   const estado = lerEstado(config['user.api.estado']);
   const etapa = ETAPAS.find((e) => e === config['user.api.etapa']);

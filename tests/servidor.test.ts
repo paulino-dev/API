@@ -249,6 +249,20 @@ describe('API da sala', () => {
     expect(JSON.parse(texto)).toEqual({ ...novaSala(), projetoNome: 'Projeto Demonstração' });
   });
 
+  it('GET /_plataforma/api/sala responde 503 em português se o Incus não responde no prazo', async () => {
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const gerente = new GerenteFalso([novaSala()]);
+    const listar = vi.spyOn(gerente, 'listar').mockReturnValue(new Promise(() => {}));
+    const servidor = await subir(gerente, undefined, 50);
+    const resposta = await pedir(servidor, API);
+    expect(resposta.status).toBe(503);
+    expect(JSON.parse(resposta.texto)).toEqual({ erro: 'A consulta da sala demorou demais. Tente de novo em instantes.' });
+    expect(registro).toHaveBeenCalledOnce();
+    listar.mockRestore();
+    expect((await pedir(servidor, API)).status).toBe(200);
+    registro.mockRestore();
+  });
+
   it('havendo mais de uma sala, prefere a que não falhou', async () => {
     const falhou = novaSala({ id: '11111111', estado: 'falhou' });
     const gerente = new GerenteFalso([falhou, novaSala()], await subirAplicacao());

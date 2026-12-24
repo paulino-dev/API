@@ -14,7 +14,7 @@ export interface DependenciasDoServidor {
   caminhoDeProntidao: string;
   statusDeProntidao: number;
   pastaPublica: string;
-  prazoDaConsultaMs?: number; // da consulta que descobre o endereço da sala
+  prazoDaConsultaMs?: number; // das consultas ao Incus: a do endereço da sala e a do GET da sala
 }
 
 const PREFIXO = '/_plataforma/';
@@ -101,8 +101,17 @@ export function criarServidor(d: DependenciasDoServidor): Server {
     return {
       'api/sala': {
         async GET() {
-          const sala = await escolherSalaAtiva(req);
-          responderJson(res, 200, sala ? paraTela(sala) : null);
+          const prazoMs = d.prazoDaConsultaMs ?? PRAZO_DA_CONSULTA_MS;
+          const consulta = await comLimite(
+            prazoMs,
+            async () => ({ sala: await escolherSalaAtiva(req) }),
+            () => undefined,
+          );
+          if (!consulta) {
+            console.error('Falha ao consultar a sala: a consulta não terminou em %d ms', prazoMs);
+            return responderJson(res, 503, { erro: 'A consulta da sala demorou demais. Tente de novo em instantes.' });
+          }
+          responderJson(res, 200, consulta.sala ? paraTela(consulta.sala) : null);
         },
         async POST() {
           try {

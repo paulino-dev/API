@@ -7,7 +7,8 @@ export const PERFIL_DA_SALA = 'api-sala';
 const INTERVALO_DO_AGENTE_MS = 1000;
 const LINHAS_DA_SAIDA_NO_ERRO = 20;
 
-export interface InstanciaIncus { nome: string; status: string; config: Record<string, string> }
+// `config` é nulo enquanto o Incus cria ou remove a instância.
+export interface InstanciaIncus { nome: string; status: string; config: Record<string, string> | null }
 export interface OpcoesDeExecucao { comoSala?: boolean; pasta?: string; ambiente?: Record<string, string> }
 
 export class ErroDoIncus extends Error {
@@ -21,7 +22,7 @@ export class ErroDoIncus extends Error {
 interface InstanciaDaCli {
   name: string;
   status: string;
-  config: Record<string, string>;
+  config: Record<string, string> | null;
   state: {
     network: Record<string, { addresses: { family: string; address: string }[] }> | null;
   } | null;

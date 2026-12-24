@@ -98,7 +98,7 @@ function montar(opcoes: Opcoes = {}) {
     await ate(async () => (sala = await gerente.obter(id))?.estado !== 'criando');
     return sala!;
   };
-  const instalar = (nome: string, config: Record<string, string>, ipv4?: string) =>
+  const instalar = (nome: string, config: Record<string, string> | null, ipv4?: string) =>
     incus.instancias.set(nome, { status: 'Running', config, ipv4 });
   return { ...incus, gerente, pacote, terminar, instalar };
 }
@@ -368,7 +368,7 @@ describe('GerenteIncus: falhas na montagem', () => {
     const { id } = await gerente.criar();
     const sala = await terminar(id);
     expect(sala).toMatchObject({ estado: 'falhou', motivoDaFalha: expect.stringContaining('esperar-banco') });
-    expect(instancias.get(`sala-x-${id}`)?.config['user.api.estado']).toBe('criando');
+    expect(instancias.get(`sala-x-${id}`)?.config?.['user.api.estado']).toBe('criando');
     expect(await gerente.listar()).toEqual([sala]);
     await gerente.destruir(id);
     expect(await gerente.listar()).toEqual([]);
@@ -595,6 +595,18 @@ describe('GerenteIncus: salas existentes', () => {
     await gerente.recuperar();
     const { id } = await gerente.criar();
     expect((await terminar(id)).estado).toBe('pronta');
+  });
+
+  it('instância com config nula, em criação ou remoção no Incus, é ignorada e nunca apagada', async () => {
+    const { gerente, instalar, terminar, instancias, chamadas } = montar();
+    instalar(NOME, null);
+    expect(await gerente.listar()).toEqual([]);
+    expect(await gerente.endereco(ID)).toBeUndefined();
+    await gerente.recuperar();
+    const { id } = await gerente.criar();
+    expect((await terminar(id)).estado).toBe('pronta');
+    expect(instancias.has(NOME)).toBe(true);
+    expect(chamadas.filter(([operacao]) => operacao === 'delete')).toEqual([]);
   });
 
   it('instância sem user.api.estado conta como criando', async () => {

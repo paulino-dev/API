@@ -3,7 +3,7 @@ import type { Executor, Resultado } from '../../src/comando.js';
 import { ClienteIncus } from '../../src/salas/incus.js';
 import { sucesso } from './executor-falso.js';
 
-export interface InstanciaFalsa { status: string; config: Record<string, string>; ipv4?: string }
+export interface InstanciaFalsa { status: string; config: Record<string, string> | null; ipv4?: string }
 type Resposta = Resultado | undefined;
 
 // Um Incus em memória: guarda as instâncias e a configuração delas, e grava as chamadas.
@@ -41,7 +41,7 @@ export function incusFalso(interceptar: (argumentos: string[]) => Resposta | Pro
     if (!instancia) return inexistente;
     if (operacao === 'config') {
       const [chave = '', ...valor] = argumentos[3]!.split('=');
-      instancia.config[chave] = valor.join('=');
+      (instancia.config ??= {})[chave] = valor.join('=');
     }
     if (operacao === 'delete') instancias.delete(nome);
     return sucesso;
