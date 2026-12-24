@@ -12,6 +12,7 @@ type Local =
   | { tipo: 'enviar'; id: number }
   | { tipo: 'aceito'; id: number }
   | { tipo: 'recusado'; id: number; erro: string; status?: number }
+  | { tipo: 'esperar' }
   | { tipo: 'parar' }
   | { tipo: 'pararFalhou'; erro: string };
 
@@ -181,6 +182,24 @@ describe('reduzir: envio', () => {
   it('a resposta de um envio anterior não afeta o atual', () => {
     const estado = aplicar([...enviado(), pedido(1), fim(2), { tipo: 'digitar', texto: 'outro' }, { tipo: 'enviar', id: 2 }]);
     expect(reduzir(estado, { tipo: 'recusado', id: 1, erro: 'x' })).toEqual(estado);
+  });
+});
+
+describe('reduzir: Enter durante um pedido', () => {
+  const ESPERE = 'Espere este pedido terminar ou toque em Parar.';
+  const comTexto: Local = { tipo: 'digitar', texto: 'e o tamanho' };
+
+  it('avisa sem apagar o texto, também enquanto a pessoa digita, até o pedido terminar', () => {
+    const estado = aplicar([pedido(1), comTexto, { tipo: 'esperar' }]);
+    expect(estado).toMatchObject({ ocupado: true, campo: 'e o tamanho', aviso: ESPERE });
+    const digitando = aplicar([{ tipo: 'digitar', texto: 'e o tamanho dele' }, resposta(2)], estado);
+    expect(digitando.aviso).toBe(ESPERE);
+    expect(reduzir(digitando, fim(3))).toMatchObject({ campo: 'e o tamanho dele', aviso: '' });
+  });
+
+  it('sem texto ou sem pedido em andamento, não há o que avisar', () => {
+    expect(aplicar([pedido(1), { tipo: 'esperar' }]).aviso).toBe('');
+    expect(aplicar([comTexto, { tipo: 'esperar' }]).aviso).toBe('');
   });
 });
 

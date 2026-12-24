@@ -90,6 +90,8 @@ export function reduzir(estado, evento) {
   return { ...estado, ...MUDANCAS[evento.tipo](estado, evento) };
 }
 
+const ESPERE = 'Espere este pedido terminar ou toque em Parar.';
+
 /** Cada uma devolve só o que muda. */
 const MUDANCAS = {
   // Do servidor
@@ -134,6 +136,7 @@ const MUDANCAS = {
       devolvido: recusaCerta ? '' : enviando.texto, aviso: erro, origemDoAviso: status === 409 ? 'conflito' : undefined,
     };
   },
+  esperar: ({ ocupado, campo }) => (ocupado && campo.trim() ? { aviso: ESPERE, origemDoAviso: undefined } : {}),
   parar: () => ({ parando: true, aviso: '', origemDoAviso: undefined }),
   pararFalhou: ({ parando }, { erro }) => (parando ? { parando: false, aviso: erro } : {}),
   trocarDeSala: (estado) => ({ ...estadoInicial(), ...oQueFicaNaTroca(estado) }),

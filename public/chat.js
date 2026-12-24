@@ -59,7 +59,8 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminar }) {
     // `isComposing`: o Enter que confirma um acento ou uma sugestão não envia.
     if (evento.key !== 'Enter' || evento.shiftKey || evento.isComposing || noCelular()) return;
     evento.preventDefault();
-    enviar();
+    if (estado.ocupado) aplicar({ tipo: 'esperar' });
+    else enviar();
   });
   for (const exemplo of document.querySelectorAll('.exemplo')) {
     exemplo.addEventListener('click', () => {
