@@ -553,6 +553,44 @@ describe('aviso ao modelo depois de um descarte', () => {
   });
 });
 
+describe('descarte que falha', () => {
+  /** Os primeiros `falhas` descartes falham; os outros, não. */
+  const falharDescartes = (falhas: number) => {
+    const descartar = publicador.descartarRascunho;
+    let tentativas = 0;
+    publicador.descartarRascunho = () => (++tentativas <= falhas ? Promise.reject(new Error('git')) : descartar());
+    return () => tentativas;
+  };
+
+  it('é refeito antes de o pedido seguinte chamar o modelo, também depois de um reinício', async () => {
+    const tentativas = falharDescartes(1);
+    roteiros = [async function* () { yield inicio(); throw new Error('caiu'); }, async function* () {
+      expect(publicador.descartes).toBe(1);
+      yield inicio();
+      yield sucesso(0.1);
+    }];
+    expect(await pedir(await abrir(), 'um')).toMatchObject({ situacao: 'falhou' });
+    expect(publicador.descartes).toBe(0);
+    expect(await pedir(await abrir(), 'dois')).toMatchObject({ situacao: 'concluido' });
+    expect(tentativas()).toBe(2);
+    expect(consultas[1]!.prompt).toBe(`${AVISO_AO_MODELO}\n\ndois`);
+  });
+
+  it('se falha de novo, o pedido falha sem chamar o modelo, e o seguinte tenta outra vez', async () => {
+    const tentativas = falharDescartes(2);
+    roteiros = [async function* () { yield inicio(); throw new Error('caiu'); }, simples(0.1), simples(0.2)];
+    const conversa = await abrir();
+    await pedir(conversa, 'um');
+    expect(await pedir(conversa, 'dois')).toMatchObject({ situacao: 'falhou', aviso: AVISO_DE_FALHA, custoUsd: 0 });
+    expect(consultas).toHaveLength(1);
+    expect(tentativas()).toBe(2);
+    expect(await pedir(conversa, 'três')).toMatchObject({ situacao: 'concluido' });
+    await pedir(conversa, 'quatro');
+    expect(tentativas()).toBe(3);
+    expect(consultas.map((c) => c.prompt)).toEqual(['um', `${AVISO_AO_MODELO}\n\ntrês`, 'quatro']);
+  });
+});
+
 describe('textos parciais', () => {
   it('leva o texto acumulado do trecho, no máximo um a cada 100 ms, e sempre o último', async () => {
     roteiros = [async function* () {

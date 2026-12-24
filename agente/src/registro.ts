@@ -10,7 +10,8 @@ export interface Estado {
   totalDaSessaoUsd: number; // o último total que o SDK informou para ela
   custoDaSalaUsd: number;
   n: number;
-  descarte?: 'feito'; // o rascunho voltou ao publicado, e o modelo ainda não sabe
+  // `feito`: o rascunho voltou ao publicado, e o modelo ainda não sabe. `pendente`: precisa voltar.
+  descarte?: 'pendente' | 'feito';
 }
 
 /**

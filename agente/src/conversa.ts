@@ -137,15 +137,12 @@ export class Conversa implements ConversaDoServico {
     const custoAntes = this.registro.estado.custoDaSalaUsd;
     this.mudarAtividade('pensando');
 
-    let desfecho = await this.consultar(pedido, texto);
-    let sobrou = desfecho.situacao === 'concluido' && (await this.haMudancaNaoPublicada());
-    if (sobrou && !pedido.interrompido && this.saldo() >= MENOR_ORCAMENTO_USD) {
-      desfecho = await this.consultar(pedido, PEDIDO_DE_PUBLICACAO);
-      sobrou = desfecho.situacao === 'concluido' && (await this.haMudancaNaoPublicada());
-    }
-    if (sobrou) desfecho = pedido.interrompido ? { situacao: 'interrompido' } : { ...desfecho, aviso: AVISO_DE_DESCARTE };
-    // Uma publicação em andamento termina antes: o publicador faz uma coisa por vez.
-    if (sobrou || desfecho.situacao !== 'concluido') await this.descartarRascunho();
+    // Sobre o rascunho de um pedido que não terminou, o modelo publicaria o que foi interrompido.
+    if (this.registro.estado.descarte === 'pendente') await this.descartarRascunho();
+    const desfecho: Desfecho =
+      this.registro.estado.descarte === 'pendente'
+        ? { situacao: 'falhou', aviso: AVISO_DE_FALHA }
+        : await this.consultarEPublicar(pedido, texto);
 
     await pedido.parciais.terminar();
     if (desfecho.resposta?.trim()) this.guardar({ tipo: 'resposta', texto: this.limpar(desfecho.resposta) });
@@ -161,6 +158,20 @@ export class Conversa implements ConversaDoServico {
       custoDaSalaUsd,
       duracaoMs: Math.round(performance.now() - inicio),
     });
+  }
+
+  /** Volta com o rascunho igual ao publicado, ou com o descarte pendente. */
+  private async consultarEPublicar(pedido: Pedido, texto: string): Promise<Desfecho> {
+    let desfecho = await this.consultar(pedido, texto);
+    let sobrou = desfecho.situacao === 'concluido' && (await this.haMudancaNaoPublicada());
+    if (sobrou && !pedido.interrompido && this.saldo() >= MENOR_ORCAMENTO_USD) {
+      desfecho = await this.consultar(pedido, PEDIDO_DE_PUBLICACAO);
+      sobrou = desfecho.situacao === 'concluido' && (await this.haMudancaNaoPublicada());
+    }
+    if (sobrou) desfecho = pedido.interrompido ? { situacao: 'interrompido' } : { ...desfecho, aviso: AVISO_DE_DESCARTE };
+    // Uma publicação em andamento termina antes: o publicador faz uma coisa por vez.
+    if (sobrou || desfecho.situacao !== 'concluido') await this.descartarRascunho();
+    return desfecho;
   }
 
   private async consultar(pedido: Pedido, texto: string): Promise<Desfecho> {
@@ -252,11 +263,15 @@ export class Conversa implements ConversaDoServico {
     });
   }
 
-  private descartarRascunho(): Promise<void> {
-    this.registro.salvar({ descarte: 'feito' });
-    return this.opcoes.publicador.descartarRascunho().catch((erro: unknown) => {
+  /** Se falhar, continua pendente, e o próximo pedido tenta de novo. */
+  private async descartarRascunho(): Promise<void> {
+    this.registro.salvar({ descarte: 'pendente' });
+    try {
+      await this.opcoes.publicador.descartarRascunho();
+      this.registro.salvar({ descarte: 'feito' });
+    } catch (erro) {
       this.registrarFalha('Falha ao descartar o rascunho', erro);
-    });
+    }
   }
 
   /** O serviço caiu no meio de um pedido: sem um `fim`, a tela ficaria ocupada para sempre. */
