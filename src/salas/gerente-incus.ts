@@ -337,6 +337,8 @@ export class GerenteIncus implements GerenteDeSalas {
   private async montarAgente(montagem: Montagem, { host }: Endereco): Promise<void> {
     const { id } = montagem.sala;
     try {
+      await this.gravar(montagem, { etapa: 'agente' });
+      const inicio = this.agora();
       await this.instalarAgente(montagem);
       await this.passo(montagem, () => this.incus.executarComSucesso(this.nome(id), INICIO_DO_AGENTE));
       const prazo = this.agora() + PRAZO_DO_AGENTE_MS;
@@ -346,6 +348,7 @@ export class GerenteIncus implements GerenteDeSalas {
         }
         await new Promise((resolver) => setTimeout(resolver, INTERVALO_DO_AGENTE_MS));
       }
+      await this.gravarTempo(montagem, 'agente', inicio);
     } catch (erro) {
       if (montagem.cancelada) throw erro;
       console.error('O agente da sala %s não iniciou: %s', id, resumirFalha(erro));

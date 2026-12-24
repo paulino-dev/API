@@ -241,6 +241,7 @@ describe('GerenteIncus: criar', () => {
         if (comando === 'esperar-banco') relogio += 4000;
         if (comando.endsWith('/srv/iniciar-aplicacao.sh') && argumentos[0] === 'file') relogio += 99;
         if (comando === SUBIR) relogio += 7;
+        if (comando === INICIAR_AGENTE) relogio += 900;
         return undefined;
       },
       obterCodigo: async () => {
@@ -254,7 +255,7 @@ describe('GerenteIncus: criar', () => {
     });
     const { id, criadaEm } = await gerente.criar();
     expect(criadaEm).toBe('2026-12-24T10:00:00.000Z');
-    expect((await terminar(id)).temposMs).toEqual({ vm: 1500, codigo: 230, servicos: 4000, aplicacao: 67 });
+    expect((await terminar(id)).temposMs).toEqual({ vm: 1500, codigo: 230, servicos: 4000, aplicacao: 67, agente: 900 });
     const gravadas = chamadas.filter(([o]) => o === 'config').map((c) => c[3]!);
     expect(gravadas.filter((g) => /etapa|tempos/.test(g))).toEqual([
       'user.api.etapa=vm',
@@ -266,6 +267,8 @@ describe('GerenteIncus: criar', () => {
       'user.api.tempos={"vm":1500,"codigo":230,"servicos":4000}',
       'user.api.etapa=aplicacao',
       'user.api.tempos={"vm":1500,"codigo":230,"servicos":4000,"aplicacao":67}',
+      'user.api.etapa=agente',
+      'user.api.tempos={"vm":1500,"codigo":230,"servicos":4000,"aplicacao":67,"agente":900}',
     ]);
   });
 
@@ -357,6 +360,17 @@ describe('GerenteIncus: agente', () => {
     expect(mensagem).toContain('quebrou');
     for (const segredo of [CHAVE, TOKEN_DO_AGENTE]) expect(mensagem).not.toContain(segredo);
     expect(origens.filter((origem) => existsSync(origem))).toEqual([]);
+  });
+
+  it('a etapa fica visível durante a instalação e sobrevive a ser lida de volta', async () => {
+    const etapas: unknown[] = [];
+    const { gerente, terminar, instalar } = montar({
+      agenteResponde: async (_host, salaId) => (etapas.push((await gerente.obter(salaId))?.etapa), true),
+    });
+    await terminar((await gerente.criar()).id);
+    expect(etapas).toEqual(['agente']);
+    instalar(NOME, { ...configPronta, 'user.api.estado': 'criando', 'user.api.etapa': 'agente', 'user.api.tempos': '{"agente":5}' });
+    expect(await gerente.obter(ID)).toMatchObject({ etapa: 'agente', temposMs: { agente: 5 } });
   });
 
   it('espera o serviço responder por até 20 s, e segue sem ele', async () => {
@@ -451,7 +465,7 @@ describe('GerenteIncus: dados fictícios', () => {
     expect(JSON.stringify(chamadas)).not.toContain('linha inventada');
     expect(existsSync(script)).toBe(true); // o original fica
     const gravadas = chamadas.filter(([o]) => o === 'config').map((c) => c[3]!);
-    expect(gravadas).toContain('user.api.etapa=dados');
+    expect(gravadas.filter((g) => g.includes('etapa')).slice(-2)).toEqual(['user.api.etapa=dados', 'user.api.etapa=agente']);
   });
 
   it('a etapa dados sobrevive a ser lida de volta da instância', async () => {

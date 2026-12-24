@@ -9,7 +9,10 @@ export function nomeDaTela(sala, aviso) {
   return sala === null ? 'semSala' : sala.estado;
 }
 
-/** A etapa dos dados fictícios só existe no projeto que os tem. */
+/** Nem todo projeto passa por todas: a marca diz se a sala tem o que a etapa prepara. */
+const OPCIONAIS = { dados: 'comDadosFicticios', agente: 'comAgente' };
+
 export function etapaAparece(sala, etapa) {
-  return etapa !== 'dados' || Boolean(sala.comDadosFicticios) || sala.etapa === etapa || sala.temposMs[etapa] !== undefined;
+  const marca = OPCIONAIS[etapa];
+  return !marca || Boolean(sala[marca]) || sala.etapa === etapa || sala.temposMs[etapa] !== undefined;
 }

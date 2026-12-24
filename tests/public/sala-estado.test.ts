@@ -45,4 +45,11 @@ describe('etapaAparece', () => {
     expect(etapaAparece({ temposMs: {}, etapa: 'dados' }, 'dados')).toBe(true);
     expect(etapaAparece({ temposMs: { dados: 1 } }, 'dados')).toBe(true);
   });
+
+  it('a do agente só aparece com um agente configurado', () => {
+    expect(etapaAparece({ temposMs: {}, comDadosFicticios: true }, 'agente')).toBe(false);
+    expect(etapaAparece({ temposMs: {}, comAgente: true }, 'agente')).toBe(true);
+    expect(etapaAparece({ temposMs: {}, etapa: 'agente' }, 'agente')).toBe(true);
+    expect(etapaAparece({ temposMs: { agente: 1 } }, 'agente')).toBe(true);
+  });
 });

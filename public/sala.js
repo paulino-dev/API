@@ -16,6 +16,7 @@ const ETAPAS = [
   ['servicos', 'Iniciando os serviços'],
   ['aplicacao', 'Subindo a aplicação'],
   ['dados', 'Preenchendo com dados fictícios'],
+  ['agente', 'Preparando o agente'],
 ];
 
 const TELAS = {

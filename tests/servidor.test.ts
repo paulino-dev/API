@@ -276,7 +276,7 @@ describe('API da sala', () => {
     gerente.salas = [novaSala()];
     const { status, texto } = await pedir(servidor, `${API}?t=1`);
     expect(status).toBe(200);
-    expect(JSON.parse(texto)).toEqual({ ...novaSala(), projetoNome: 'Projeto Demonstração' });
+    expect(JSON.parse(texto)).toEqual({ ...novaSala(), projetoNome: 'Projeto Demonstração', comAgente: true });
   });
 
   it('GET /_plataforma/api/sala responde 503 em português se o Incus não responde no prazo', async () => {
@@ -317,7 +317,7 @@ describe('API da sala', () => {
     const criada = await pedir(servidor, API, { method: 'POST' });
     expect(criada.status).toBe(202);
     expect(JSON.parse(criada.texto)).toMatchObject({
-      id: '0a1b2c3d', estado: 'criando', etapa: 'vm', projetoNome: 'Projeto Demonstração',
+      id: '0a1b2c3d', estado: 'criando', etapa: 'vm', projetoNome: 'Projeto Demonstração', comAgente: true,
     });
     const repetida = await pedir(servidor, API, { method: 'POST' });
     expect(repetida.status).toBe(409);
@@ -1020,10 +1020,11 @@ describe('dados fictícios e usuários de demonstração', () => {
   });
 
   it('sem nada configurado, não há rota nem marcas', async () => {
-    const servidor = await montar([novaSala()], configuracao);
+    const servidor = await montar([novaSala()], { ...configuracao, chaveDaAnthropic: '' });
     expect((await pedir(servidor, ROTA)).status).toBe(404);
     const sala = JSON.parse((await pedir(servidor, API)).texto);
     expect(sala).not.toHaveProperty('comDadosFicticios');
     expect(sala).not.toHaveProperty('comDemonstracao');
+    expect(sala).not.toHaveProperty('comAgente');
   });
 });

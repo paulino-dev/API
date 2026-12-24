@@ -92,6 +92,7 @@ export function criarServidor(d: DependenciasDoServidor): Server {
     projetoNome: configuracao.projeto.nome,
     ...(configuracao.projeto.dadosFicticios && { comDadosFicticios: true }),
     ...(usuarios && { comDemonstracao: true }),
+    ...(configuracao.chaveDaAnthropic && { comAgente: true }),
   });
 
   // O descarte no fim alcança as consultas feitas enquanto a operação ainda mudava a sala.
