@@ -7,3 +7,9 @@ it('as instruções cobrem as regras e terminam com as específicas do projeto',
     'commit', 'testes', 'credenciais', 'simul', 'equipe', 'Leia e altere só o que está em /srv/rascunho', 'Se não der certo depois de algumas tentativas']) expect(texto).toContain(trecho);
   expect(texto.endsWith('REGRA DO PROJETO')).toBe(true);
 });
+
+it('explicam o aviso de que o pedido anterior não terminou, que a pessoa não vê', () => {
+  const linha = montarInstrucoes('').split('\n').find((l) => l.includes('[Aviso do sistema: '));
+  expect(linha).toMatch(/confira/i);
+  expect(linha).toMatch(/não (o )?(cite|mencione)/i);
+});

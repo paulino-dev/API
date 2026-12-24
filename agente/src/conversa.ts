@@ -39,6 +39,11 @@ const PEDIDO_DE_PUBLICACAO =
   '`publicar` agora. Se não faz, volte os arquivos ao que estavam. Depois, escreva de novo a resposta final ' +
   'ao cliente, completa, sem mencionar esta mensagem: ele não a viu.';
 
+/** Na sessão retomada, o modelo ainda se lembra das edições que foram descartadas. Explicado em instrucoes.ts. */
+const AVISO_AO_MODELO =
+  '[Aviso do sistema: o pedido anterior não terminou. O que não foi publicado foi descartado do rascunho. ' +
+  'Confira os arquivos antes de continuar.]';
+
 const MENOR_ORCAMENTO_USD = 0.01; // abaixo disto, o teto conta como atingido
 const PRAZO_DA_INTERRUPCAO_MS = 10_000;
 
@@ -159,7 +164,8 @@ export class Conversa implements ConversaDoServico {
   }
 
   private async consultar(pedido: Pedido, texto: string): Promise<Desfecho> {
-    const { sessao } = this.registro.estado;
+    const { sessao, descarte } = this.registro.estado;
+    if (descarte) texto = `${AVISO_AO_MODELO}\n\n${texto}`;
     const desfecho = await this.consultarUmaVez(pedido, texto, sessao);
     if (desfecho !== 'sessao-perdida') return desfecho;
     console.error('A sessão guardada não existe mais: a conversa com o modelo recomeça.');
@@ -182,7 +188,7 @@ export class Conversa implements ConversaDoServico {
       pedido.consulta = this.opcoes.consultar({ prompt: texto, options });
       for await (const mensagem of pedido.consulta) {
         if (mensagem.type === 'system' && mensagem.subtype === 'init') {
-          this.registro.salvar({ sessao: mensagem.session_id });
+          this.registro.salvar({ sessao: mensagem.session_id, descarte: undefined }); // começou: o aviso foi entregue
         } else if (mensagem.type === 'system' && mensagem.subtype === 'api_retry') {
           if (!naoAdiantaInsistir(mensagem)) continue;
           erroDaApi = mensagem.error;
@@ -247,6 +253,7 @@ export class Conversa implements ConversaDoServico {
   }
 
   private descartarRascunho(): Promise<void> {
+    this.registro.salvar({ descarte: 'feito' });
     return this.opcoes.publicador.descartarRascunho().catch((erro: unknown) => {
       this.registrarFalha('Falha ao descartar o rascunho', erro);
     });

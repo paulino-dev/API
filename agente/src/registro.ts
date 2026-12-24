@@ -10,6 +10,7 @@ export interface Estado {
   totalDaSessaoUsd: number; // o último total que o SDK informou para ela
   custoDaSalaUsd: number;
   n: number;
+  descarte?: 'feito'; // o rascunho voltou ao publicado, e o modelo ainda não sabe
 }
 
 /**
@@ -35,6 +36,7 @@ export class RegistroDaConversa {
       totalDaSessaoUsd: estado.totalDaSessaoUsd ?? 0,
       custoDaSalaUsd: Math.max(estado.custoDaSalaUsd ?? 0, custoDosEventos), // o estado pode ter ficado para trás
       n: Math.max(estado.n ?? 0, this.eventos.at(-1)?.n ?? 0),
+      descarte: estado.descarte,
     };
   }
 

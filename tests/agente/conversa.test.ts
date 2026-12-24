@@ -12,6 +12,9 @@ const AVISO_DO_TETO = 'Esta sala chegou ao limite de gasto. Fale com a equipe pa
 const AVISO_DE_CONFIGURACAO = 'O agente está indisponível. A equipe precisa conferir a configuração.';
 const AVISO_DE_FALHA = 'Não consegui terminar este pedido. Tente de novo.';
 const AVISO_DE_DESCARTE = 'Parte da mudança não ficou pronta e foi descartada.';
+const AVISO_AO_MODELO =
+  '[Aviso do sistema: o pedido anterior não terminou. O que não foi publicado foi descartado do rascunho. ' +
+  'Confira os arquivos antes de continuar.]';
 
 type Consulta = Parameters<OpcoesDaConversa['consultar']>[0];
 type Roteiro = (consulta: Consulta & { interrompida: Promise<void> }) => AsyncGenerator<unknown>;
@@ -488,6 +491,65 @@ describe('mudança sem publicar', () => {
     conversa.pedir('um');
     conversa.interromper();
     expect(await terminar(conversa)).toMatchObject({ situacao: 'interrompido' });
+  });
+});
+
+describe('aviso ao modelo depois de um descarte', () => {
+  const semComecar: Roteiro = async function* () { throw new Error('o processo não abriu'); };
+  const avisado = (texto: string) => `${AVISO_AO_MODELO}\n\n${texto}`;
+  const prompts = () => consultas.map((c) => c.prompt);
+
+  it('vai uma vez no pedido seguinte, e nunca no evento que a pessoa vê', async () => {
+    roteiros = [ateInterromper(0.1), simples(0.2), simples(0.3)];
+    const conversa = await abrir();
+    conversa.pedir('um');
+    await esperar(5);
+    conversa.interromper();
+    await terminar(conversa);
+    await pedir(conversa, 'dois');
+    await pedir(conversa, 'três');
+    expect(prompts()).toEqual(['um', avisado('dois'), 'três']);
+    expect(doTipo(historico(conversa), 'pedido').map((e) => e.texto)).toEqual(['um', 'dois', 'três']);
+    expect(readFileSync(join(pasta, 'eventos.jsonl'), 'utf8')).not.toContain('Aviso do sistema');
+  });
+
+  it('sobrevive ao reinício e só sai quando uma consulta começa de fato', async () => {
+    roteiros = [semComecar, semComecar, simples(0.1), simples(0.2)];
+    await pedir(await abrir(), 'um');
+    const conversa = await abrir();
+    await pedir(conversa, 'dois');
+    await pedir(conversa, 'três');
+    await pedir(conversa, 'quatro');
+    expect(prompts()).toEqual(['um', avisado('dois'), avisado('três'), 'quatro']);
+  });
+
+  it('interrompido antes de a consulta começar, o pedido não gasta o aviso', async () => {
+    roteiros = [semComecar, async function* ({ interrompida }) { await interrompida; throw new Error('x'); }, simples(0.1)];
+    const conversa = await abrir();
+    await pedir(conversa, 'um');
+    conversa.pedir('dois');
+    conversa.interromper();
+    await terminar(conversa, 1);
+    await pedir(conversa, 'três');
+    expect(prompts().at(-1)).toBe(avisado('três'));
+  });
+
+  it('vale para o pedido que ficou pela metade quando o serviço caiu', async () => {
+    roteiros = [simples(0.25), simples(0.5)];
+    await pedir(await abrir(), 'um');
+    appendFileSync(join(pasta, 'eventos.jsonl'),
+      `${JSON.stringify({ n: 4, quando: new Date().toISOString(), tipo: 'pedido', texto: 'x' })}\n`);
+    await pedir(await abrir(), 'dois');
+    expect(prompts()).toEqual(['um', avisado('dois')]);
+  });
+
+  it('vale também quando o pedido termina, mas a sobra é descartada', async () => {
+    roteiros = [async function* () { yield inicio(); publicador.sobra = true; yield sucesso(0.9999); }, simples(1)];
+    const conversa = await abrir();
+    expect(await pedir(conversa, 'um')).toMatchObject({ situacao: 'concluido', aviso: AVISO_DE_DESCARTE });
+    const outra = await abrir({ tetoUsd: 2 });
+    await pedir(outra, 'dois');
+    expect(prompts()).toEqual(['um', avisado('dois')]);
   });
 });
 
