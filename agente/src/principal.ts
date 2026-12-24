@@ -5,8 +5,8 @@
 //   API_AGENTE_TOKEN      token que a plataforma apresenta em cada chamada; também sai do ambiente
 //   API_AGENTE_MODELO     modelo, como `claude-opus-5-6`
 //   API_AGENTE_TETO_USD   teto de gasto da sala, em dólares
-//   API_AGENTE_RECEITA    JSON num objeto só: compilar, reiniciarQuando, desfazerBanco e instrucoes (a parte `agente`
-//                         da receita), mais porta e prontidao { caminho, status } da aplicação
+//   API_AGENTE_RECEITA    JSON num objeto só: compilar, reiniciarQuando, desfazerBanco, instrucoes e sinais (a
+//                         parte `agente` da receita), mais porta e prontidao { caminho, status } da aplicação
 //   API_AGENTE_DADOS      opcional; pasta do estado e do demonstracao.json (padrão: /srv/agente-dados)
 // PLAYWRIGHT_BROWSERS_PATH, lida pelo playwright, diz onde está o Chromium.
 import { once } from 'node:events';

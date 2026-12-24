@@ -32,6 +32,7 @@ interface Pedido {
 }
 
 const AVISO_DE_DESCARTE = 'Parte da mudança não ficou pronta e foi descartada.';
+const AVISO_SEM_RESPOSTA = 'O agente terminou sem escrever uma resposta. Confira a tela ou pergunte de novo.';
 
 const PEDIDO_DE_PUBLICACAO =
   'O rascunho tem mudança que não foi publicada, e o cliente não a vê. Se ela faz parte do pedido, termine e use ' +
@@ -66,7 +67,8 @@ export class Conversa implements ConversaDoServico {
   pedir(texto: string): 'aceito' | 'ocupado' | 'teto' {
     if (this.atual || this.encerrando) return 'ocupado';
     if (this.saldo() < MENOR_ORCAMENTO_USD) return 'teto';
-    this.guardar({ tipo: 'pedido', texto: this.limpar(texto) });
+    // Sem conseguir gravar, lança: melhor recusar agora do que perder o pedido numa queda.
+    this.emitir(this.registro.acrescentar({ tipo: 'pedido', texto: this.limpar(texto) }, { obrigatorio: true }));
     const pedido: Pedido = {
       interrompido: false,
       parciais: new TextoParcial((parcial) => {
@@ -76,7 +78,7 @@ export class Conversa implements ConversaDoServico {
     };
     this.atual = pedido;
     this.trabalho = this.atender(pedido, texto)
-      .catch((erro: unknown) => this.registrarFalha('Falha ao guardar o fim do pedido', erro))
+      .catch((erro: unknown) => this.registrarFalha('Falha ao terminar o pedido', erro))
       .finally(() => {
         if (this.atual === pedido) this.atual = undefined; // já pode ser o pedido seguinte
       });
@@ -142,6 +144,7 @@ export class Conversa implements ConversaDoServico {
 
     await pedido.parciais.terminar();
     if (desfecho.resposta?.trim()) this.guardar({ tipo: 'resposta', texto: this.limpar(desfecho.resposta) });
+    else if (desfecho.situacao === 'concluido') desfecho.aviso ??= AVISO_SEM_RESPOSTA;
     const { custoDaSalaUsd } = this.registro.estado;
     // Antes do evento: quem o recebe já pode fazer outro pedido.
     this.atual = undefined;

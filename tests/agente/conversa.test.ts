@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as esperar } from 'node:timers/promises';
@@ -35,6 +35,8 @@ let publicador: PublicadorFalso;
 let consultas: Consulta[];
 let roteiros: Roteiro[];
 let interrupcoes: number;
+let fechamentos: number;
+let aoInterromper: ((parar: () => void) => Promise<void>) | undefined;
 let registro: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
@@ -43,6 +45,8 @@ beforeEach(() => {
   consultas = [];
   roteiros = [];
   interrupcoes = 0;
+  fechamentos = 0;
+  aoInterromper = undefined;
   registro = vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
@@ -57,8 +61,8 @@ const consultar = ((consulta: Consulta) => {
   if (!roteiro) throw new Error('consulta inesperada');
   const { promise, resolve } = Promise.withResolvers<void>();
   return Object.assign(roteiro({ ...consulta, interrompida: promise }), {
-    interrupt: async () => { interrupcoes++; resolve(); },
-    close: () => resolve(),
+    interrupt: async () => { interrupcoes++; await (aoInterromper ?? (async (parar) => parar()))(resolve); },
+    close: () => { fechamentos++; resolve(); },
   });
 }) as unknown as OpcoesDaConversa['consultar'];
 
@@ -251,6 +255,36 @@ describe('interrupção', () => {
     expect(publicador.descartes).toBe(1);
   });
 
+  it('se a interrupção falha, fecha o agente na hora', async () => {
+    aoInterromper = () => Promise.reject(new Error('sem conexão'));
+    roteiros = [ateInterromper()];
+    const conversa = await abrir();
+    conversa.pedir('um');
+    conversa.interromper();
+    expect(await terminar(conversa)).toMatchObject({ situacao: 'interrompido' });
+    expect(fechamentos).toBe(1);
+  });
+
+  it('se o agente não para, fecha depois de 10 s', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      aoInterromper = async () => {}; // responde, mas não para
+      roteiros = [ateInterromper()];
+      const conversa = await abrir();
+      conversa.pedir('um');
+      conversa.interromper();
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(fechamentos).toBe(0);
+      expect(historico(conversa)).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fechamentos).toBe(1);
+      await conversa.encerrar();
+      expect(historico(conversa).at(-1)).toMatchObject({ tipo: 'fim', situacao: 'interrompido' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('sem pedido em andamento, não faz nada', async () => {
     const conversa = await abrir();
     conversa.interromper();
@@ -336,6 +370,83 @@ describe('teto e falhas', () => {
     roteiros = [async function* () { yield inicio(); yield mensagem('max_output_tokens'); yield mensagem(); yield sucesso(0.1); }];
     expect(await pedir(await abrir())).toMatchObject({ situacao: 'concluido' });
   });
+});
+
+describe('falha de gravação', () => {
+  // Falhas de verdade do sistema de arquivos: uma pasta no lugar do temporário, e um arquivo só de leitura.
+  const impedirEstado = () => mkdirSync(join(pasta, 'estado.json.tmp'));
+  const impedirEventos = (modo = 0o444) => chmodSync(join(pasta, 'eventos.jsonl'), modo);
+  const doDisco = () => readFileSync(join(pasta, 'eventos.jsonl'), 'utf8').trimEnd().split('\n').map((l) => JSON.parse(l).n);
+
+  it('em estado.json: o pedido segue até o fim, e reabrir recupera `n` e custo', async () => {
+    roteiros = [simples(0.25), async function* () { yield inicio(); conversa.avisar('publicada'); yield sucesso(0.75); }];
+    const conversa = await abrir();
+    await pedir(conversa);
+    impedirEstado();
+    const { eventos } = acompanhar(conversa, 3);
+    expect(await pedir(conversa)).toMatchObject({ situacao: 'concluido', custoUsd: 0.5, custoDaSalaUsd: 0.75 });
+    expect(guardados(eventos).map((e) => e.tipo)).toEqual(['pedido', 'publicada', 'resposta', 'fim']);
+    expect(registro).toHaveBeenCalled();
+
+    const reaberta = await abrir({ tetoUsd: 0.75 });
+    expect(historico(reaberta).map((e) => e.n)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(reaberta.pedir('mais')).toBe('teto'); // o custo mais novo está nos eventos
+  });
+
+  it('em eventos.jsonl durante o pedido: tudo é emitido, e o que faltou é gravado depois, na ordem', async () => {
+    roteiros = [async function* () {
+      yield inicio();
+      impedirEventos();
+      expect(() => conversa.avisar('publicada')).not.toThrow();
+      yield sucesso(0.25);
+    }, simples(0.5)];
+    const conversa = await abrir();
+    const { eventos } = acompanhar(conversa);
+    await pedir(conversa);
+    expect(guardados(eventos).map((e) => [e.n, e.tipo])).toEqual([[1, 'pedido'], [2, 'publicada'], [3, 'resposta'], [4, 'fim']]);
+    expect(doDisco()).toEqual([1]);
+
+    impedirEventos(0o644);
+    appendFileSync(join(pasta, 'eventos.jsonl'), '{"n":2,"ti'); // o que uma gravação pela metade deixaria
+    await pedir(conversa);
+    expect(doDisco()).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(historico(await abrir()).map((e) => e.n)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it('em eventos.jsonl ao pedir: recusa sem deixar rastro', async () => {
+    roteiros = [simples(0.25), simples(0.5)];
+    const conversa = await abrir();
+    await pedir(conversa);
+    const { eventos } = acompanhar(conversa, 3);
+    impedirEventos();
+    expect(() => conversa.pedir('perdido')).toThrow();
+    expect(eventos).toEqual([]);
+    expect(historico(conversa)).toHaveLength(3);
+    expect(consultas).toHaveLength(1);
+    impedirEventos(0o644);
+    await pedir(conversa, 'dois');
+    expect(doDisco()).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(doTipo(historico(await abrir()), 'pedido').map((e) => e.texto)).toEqual(['mude o título', 'dois']);
+  });
+});
+
+it('volta a gravar mesmo se nem criar eventos.jsonl tinha sido possível', async () => {
+  roteiros = [simples(0.25)];
+  const conversa = await abrir();
+  chmodSync(pasta, 0o555);
+  expect(() => conversa.pedir('perdido')).toThrow();
+  chmodSync(pasta, 0o755);
+  expect(await pedir(conversa)).toMatchObject({ n: 3 });
+  expect(historico(await abrir())).toHaveLength(3);
+});
+
+it('resposta vazia termina com um aviso', async () => {
+  roteiros = [simples(0.1, ' ')];
+  const conversa = await abrir();
+  expect(await pedir(conversa)).toMatchObject({
+    situacao: 'concluido', aviso: 'O agente terminou sem escrever uma resposta. Confira a tela ou pergunte de novo.',
+  });
+  expect(doTipo(historico(conversa), 'resposta')).toEqual([]);
 });
 
 describe('mudança sem publicar', () => {

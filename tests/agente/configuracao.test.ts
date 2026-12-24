@@ -3,6 +3,7 @@ import { lerConfiguracao } from '../../agente/src/configuracao.ts';
 
 const RECEITA = {
   compilar: 'dotnet build', reiniciarQuando: '/Migrations/', desfazerBanco: 'voltar', instrucoes: 'Siga.',
+  sinais: { percebida: 'mudou', aplicada: 'aplicou', caiu: 'caiu' },
   porta: 5133, prontidao: { caminho: '/conta/entrar', status: 200, limiteSegundos: 600 },
 };
 const completo = () => ({
@@ -33,6 +34,9 @@ describe('configuração do serviço', () => {
     ['API_AGENTE_RECEITA', 'valor-ruim'], ['API_AGENTE_RECEITA', JSON.stringify({ ...RECEITA, porta: 'valor-ruim' })],
     ['API_AGENTE_RECEITA', JSON.stringify({ ...RECEITA, reiniciarQuando: '(valor-ruim' })],
     ['API_AGENTE_RECEITA', JSON.stringify({ ...RECEITA, prontidao: null })],
+    ['API_AGENTE_RECEITA', JSON.stringify({ ...RECEITA, sinais: undefined })],
+    ['API_AGENTE_RECEITA', JSON.stringify({ ...RECEITA, sinais: { ...RECEITA.sinais, caiu: '(valor-ruim' } })],
+    ['API_AGENTE_RECEITA', JSON.stringify({ ...RECEITA, sinais: { ...RECEITA.sinais, aplicada: '' } })],
   ])('%s = %j falha citando só o nome', (nome, valor) => {
     const ler = () => lerConfiguracao({ ...completo(), [nome]: valor });
     expect(ler).toThrow(nome);

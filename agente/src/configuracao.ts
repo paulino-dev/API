@@ -5,6 +5,7 @@ export interface ReceitaDoAgente {
   reiniciarQuando: string;
   desfazerBanco: string;
   instrucoes: string;
+  sinais: { percebida: string; aplicada: string; caiu: string };
   porta: number;
   prontidao: { caminho: string; status: number };
 }
@@ -63,16 +64,20 @@ function lerReceita(json: string): ReceitaDoAgente {
   try {
     const receita = JSON.parse(json) as Record<string, unknown>;
     const prontidao = receita.prontidao as Record<string, unknown>;
-    const lida: ReceitaDoAgente = {
+    const sinais = receita.sinais as Record<string, unknown>;
+    return {
       compilar: texto(receita.compilar),
-      reiniciarQuando: texto(receita.reiniciarQuando),
+      reiniciarQuando: expressao(receita.reiniciarQuando),
       desfazerBanco: texto(receita.desfazerBanco),
       instrucoes: texto(receita.instrucoes),
+      sinais: {
+        percebida: expressao(sinais.percebida),
+        aplicada: expressao(sinais.aplicada),
+        caiu: expressao(sinais.caiu),
+      },
       porta: inteiro(receita.porta),
       prontidao: { caminho: texto(prontidao.caminho), status: inteiro(prontidao.status) },
     };
-    new RegExp(lida.reiniciarQuando);
-    return lida;
   } catch {
     // A mensagem original do JSON.parse mostraria um pedaço do valor.
     throw invalida('API_AGENTE_RECEITA');
@@ -82,6 +87,12 @@ function lerReceita(json: string): ReceitaDoAgente {
 function texto(valor: unknown): string {
   if (typeof valor !== 'string' || !valor) throw new Error('texto esperado');
   return valor;
+}
+
+function expressao(valor: unknown): string {
+  const padrao = texto(valor);
+  new RegExp(padrao); // lança se for inválida
+  return padrao;
 }
 
 function inteiro(valor: unknown): number {

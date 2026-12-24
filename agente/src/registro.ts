@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { EventoGuardado } from './protocolo.ts';
 
@@ -12,11 +12,17 @@ export interface Estado {
   n: number;
 }
 
-/** O que sobrevive a uma queda do serviço: eventos.jsonl e estado.json. */
+/**
+ * O que sobrevive a uma queda do serviço: eventos.jsonl e estado.json. Se a gravação falhar, como num disco cheio,
+ * a conversa segue na memória, e o que faltou em eventos.jsonl vai com o evento seguinte.
+ */
 export class RegistroDaConversa {
   readonly eventos: EventoGuardado[];
   private readonly pasta: string;
   private atual: Estado;
+  private tamanho = 0; // até onde eventos.jsonl está inteiro, em bytes
+  private cortado = false; // há uma linha pela metade depois disso
+  private porGravar = '';
 
   constructor(pasta: string) {
     this.pasta = pasta;
@@ -27,7 +33,7 @@ export class RegistroDaConversa {
     this.atual = {
       sessao: estado.sessao,
       totalDaSessaoUsd: estado.totalDaSessaoUsd ?? 0,
-      custoDaSalaUsd: estado.custoDaSalaUsd ?? custoDosEventos,
+      custoDaSalaUsd: Math.max(estado.custoDaSalaUsd ?? 0, custoDosEventos), // o estado pode ter ficado para trás
       n: Math.max(estado.n ?? 0, this.eventos.at(-1)?.n ?? 0),
     };
   }
@@ -36,24 +42,52 @@ export class RegistroDaConversa {
     return this.atual;
   }
 
-  acrescentar(novo: NovoEvento): EventoGuardado {
+  /** Só lança se `obrigatorio`, e então é como se o evento não tivesse existido. */
+  acrescentar(novo: NovoEvento, { obrigatorio = false } = {}): EventoGuardado {
     const evento = { n: this.atual.n + 1, quando: new Date().toISOString(), ...novo } as EventoGuardado;
-    appendFileSync(this.caminho('eventos.jsonl'), `${JSON.stringify(evento)}\n`);
+    const linha = `${JSON.stringify(evento)}\n`;
+    try {
+      this.gravarEventos(this.porGravar + linha);
+      this.porGravar = '';
+    } catch (erro) {
+      if (obrigatorio) throw erro;
+      this.porGravar += linha;
+      avisarDaFalha('eventos.jsonl', erro);
+    }
     this.eventos.push(evento);
     this.salvar({ n: evento.n });
     return evento;
   }
 
+  /** Nunca lança: `n` e custo também saem dos eventos. */
   salvar(mudanca: Partial<Estado>): void {
     this.atual = { ...this.atual, ...mudanca };
-    this.gravar('estado.json', JSON.stringify(this.atual));
+    try {
+      // Troca o arquivo de uma vez: uma queda deixa o antigo ou o novo, nunca metade.
+      const temporario = this.caminho('estado.json.tmp');
+      writeFileSync(temporario, JSON.stringify(this.atual));
+      renameSync(temporario, this.caminho('estado.json'));
+    } catch (erro) {
+      avisarDaFalha('estado.json', erro);
+    }
+  }
+
+  private gravarEventos(linhas: string): void {
+    const caminho = this.caminho('eventos.jsonl');
+    if (this.cortado && existsSync(caminho)) truncateSync(caminho, this.tamanho);
+    this.cortado = true;
+    appendFileSync(caminho, linhas);
+    this.cortado = false;
+    this.tamanho += Buffer.byteLength(linhas);
   }
 
   private lerEventos(): EventoGuardado[] {
     const caminho = this.caminho('eventos.jsonl');
     if (!existsSync(caminho)) return [];
-    const conteudo = readFileSync(caminho, 'utf8');
-    const eventos = conteudo.split('\n').flatMap((linha) => {
+    const conteudo = readFileSync(caminho);
+    this.tamanho = conteudo.lastIndexOf('\n') + 1;
+    this.cortado = conteudo.length > this.tamanho;
+    return conteudo.toString('utf8', 0, this.tamanho).split('\n').flatMap((linha) => {
       if (!linha) return [];
       try {
         return [JSON.parse(linha) as EventoGuardado];
@@ -62,10 +96,6 @@ export class RegistroDaConversa {
         return [];
       }
     });
-    // Uma linha cortada se misturaria com a próxima a ser gravada.
-    const inteiro = eventos.map((evento) => `${JSON.stringify(evento)}\n`).join('');
-    if (inteiro !== conteudo) this.gravar('eventos.jsonl', inteiro);
-    return eventos;
   }
 
   private lerEstado(): Partial<Estado> {
@@ -79,14 +109,11 @@ export class RegistroDaConversa {
     }
   }
 
-  /** Troca o arquivo de uma vez: uma queda deixa o antigo ou o novo, nunca metade. */
-  private gravar(nome: string, conteudo: string): void {
-    const temporario = this.caminho(`${nome}.tmp`);
-    writeFileSync(temporario, conteudo);
-    renameSync(temporario, this.caminho(nome));
-  }
-
   private caminho(nome: string): string {
     return join(this.pasta, nome);
   }
+}
+
+function avisarDaFalha(arquivo: string, erro: unknown): void {
+  console.error(`Falha ao gravar ${arquivo}: ${erro instanceof Error ? erro.message : String(erro)}`);
 }
