@@ -234,9 +234,36 @@ textarea:focus-visible { outline-offset: 0; }
 textarea::placeholder { color: var(--texto-suave); opacity: 1; }
 .formulario button { min-width: 6.25rem; }
 
-.preview { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; background: var(--fundo-do-preview); }
-.preview > :is(iframe, #sem-preview) { grid-row: 2; }
-.pergunta { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.25rem 1rem; padding: 0.5rem 1rem; background: var(--fundo); border-bottom: 1px solid var(--linha); }
+.preview { position: relative; display: grid; grid-template-rows: auto auto minmax(0, 1fr); min-width: 0; min-height: 0; background: var(--fundo-do-preview); }
+.preview > :is(iframe, #sem-preview) { grid-row: 3; }
+/* Uma linha fina sobre a aplicação; a lista abre por cima dela, sem empurrá-la. */
+.demonstracao { justify-self: stretch; font-size: 0.875rem; background: var(--fundo); border-bottom: 1px solid var(--linha); }
+.demonstracao summary { width: fit-content; min-height: 2.25rem; margin-left: auto; padding: 0.4375rem 1rem; font-weight: 600; color: var(--destaque); cursor: pointer; }
+.demonstracao summary:focus-visible { outline-offset: -3px; }
+.demonstracao .lista {
+  position: absolute;
+  z-index: 2;
+  right: 0.5rem;
+  width: min(24rem, calc(100% - 1rem));
+  max-height: calc(100% - 4rem);
+  padding: 0.25rem 1rem 0.75rem;
+  overflow-y: auto;
+  background: var(--fundo);
+  border: 1px solid var(--linha);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 25%);
+}
+.demonstracao ul { padding: 0; list-style: none; }
+.demonstracao li { padding: 0.5rem 0; }
+.demonstracao li + li { border-top: 1px solid var(--linha); }
+.demonstracao li > p { font-weight: 650; }
+.credencial { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 0.75rem; }
+.credencial + .credencial { margin-top: 0.375rem; }
+.credencial span { font-size: 0.75rem; color: var(--texto-suave); }
+.credencial code { grid-column: 1; font-size: 0.8125rem; overflow-wrap: anywhere; user-select: all; }
+.credencial button { grid-area: 1 / 2 / 3; min-width: 5.5rem; min-height: 2.25rem; padding: 0.25rem 0.75rem; }
+#copiado:not(:empty) { padding-top: 0.25rem; color: var(--texto-suave); }
+.pergunta { grid-row: 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.25rem 1rem; padding: 0.5rem 1rem; background: var(--fundo); border-bottom: 1px solid var(--linha); }
 #sem-preview { place-self: center; padding: 1.5rem; text-align: center; color: var(--texto-suave); }
 /* A página da aplicação pode não definir o próprio fundo, contando com o branco do navegador. */
 iframe { width: 100%; height: 100%; border: 0; color-scheme: light; background: #fff; }
@@ -267,6 +294,8 @@ dialog form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.
     border-bottom: 1px solid var(--linha);
   }
   .projeto { font-size: 1.125rem; }
+  .demonstracao summary { min-height: 2.75rem; padding-block: 0.6875rem; }
+  .credencial button { min-height: 2.75rem; }
   .etapas li { padding: 0.375rem 0; }
   /* Uma vista por vez. A aplicação só fica invisível: sem caixa, ela perderia o tamanho e a rolagem. */
   [data-estado='pronta'] .painel { max-height: none; border-bottom: 0; }
@@ -324,6 +353,13 @@ dialog form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.
   <p class="so-leitor" id="anuncio" role="status"></p>
 </main>
 <section class="preview" id="preview" aria-label="Aplicação">
+  <details class="demonstracao" id="demonstracao" hidden>
+    <summary>Entrar como</summary>
+    <div class="lista">
+      <ul id="usuarios" aria-label="Usuários de demonstração"></ul>
+      <p id="copiado" role="status"></p>
+    </div>
+  </details>
   <div class="pergunta" id="pergunta" role="status" hidden>
     <p>A aplicação mudou. Recarregar agora?</p>
     <button type="button" id="recarregar">Recarregar</button>

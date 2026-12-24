@@ -101,6 +101,8 @@ interface Opcoes {
   prazoDoServicoMs?: number;
   agenteResponde?: (host: string, salaId: string) => Promise<boolean>;
   aoFicarPronta?: (sala: Sala, endereco: Endereco) => void;
+  projeto?: Partial<Projeto>;
+  receita?: Partial<Receita>;
 }
 
 function novoPacote(): string {
@@ -114,8 +116,8 @@ function montar(opcoes: Opcoes = {}) {
   const pacote = novoPacote();
   const gerente = new GerenteIncus({
     incus: incus.cliente,
-    projeto,
-    receita,
+    projeto: { ...projeto, ...opcoes.projeto },
+    receita: { ...receita, ...opcoes.receita },
     obterCodigo: opcoes.obterCodigo ?? (async () => ({ arquivoTar: pacote, commit: COMMIT })),
     verificarProntidao: opcoes.verificarProntidao ?? (async () => 200),
     agora: opcoes.agora,
@@ -397,6 +399,101 @@ describe('GerenteIncus: agente', () => {
     await ate(() => avisos.length);
     expect(avisos).toEqual([[expect.objectContaining({ id, estado: 'pronta' }), { host: '10.77.0.23', porta: 5133 }]]);
     expect((await gerente.obter(id))?.estado).toBe('pronta');
+  });
+});
+
+describe('GerenteIncus: dados fictícios', () => {
+  const APLICAR = 'aplicar < /srv/dados-ficticios.sql';
+  const PREPARAR = 'rm -rf /srv/envio-de-dados && install -d -m 700 -o root -g root /srv/envio-de-dados';
+  const ENTREGAR =
+    'install -m 600 -o sala -g sala /srv/envio-de-dados/dados-ficticios.sql /srv/dados-ficticios.sql && ' +
+    'rm -rf /srv/envio-de-dados';
+  let script: string;
+  let demonstracao: string;
+  let registro: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    script = join(pasta, 'dados.sql');
+    demonstracao = join(pasta, 'demonstracao.json');
+    writeFileSync(script, "insert into inventada values ('linha inventada');");
+    writeFileSync(demonstracao, '{"usuarios":[]}');
+    registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const comDados = (opcoes: Opcoes = {}) =>
+    montar({ projeto: { dadosFicticios: script }, receita: { aplicarDados: APLICAR }, ...opcoes });
+
+  it('aplica depois da aplicação e antes do agente, com o tempo medido, e apaga o script da VM', async () => {
+    let relogio = Date.parse('2026-12-24T10:00:00Z');
+    const { gerente, terminar, chamadas, enviados } = comDados({
+      agora: () => relogio,
+      interceptar: (a) => {
+        if (a.at(-1) === APLICAR) relogio += 800;
+        return undefined;
+      },
+    });
+    const { id } = await gerente.criar();
+    const sala = await terminar(id);
+    expect(sala).toMatchObject({ estado: 'pronta', temposMs: { dados: 800 } });
+
+    const nome = `sala-x-${id}`;
+    const montagem = chamadas.filter(([o]) => o !== 'list' && o !== 'config');
+    const inicio = montagem.findIndex((c) => c.at(-1) === SUBIR) + 1;
+    expect(montagem.slice(inicio, inicio + 6)).toEqual([
+      comoRoot(nome, PREPARAR),
+      ['file', 'push', script, `${nome}/srv/envio-de-dados/dados-ficticios.sql`],
+      comoRoot(nome, ENTREGAR),
+      comoSala(nome, APLICAR).map((parte) => (parte === '300' ? '120' : parte)),
+      comoRoot(nome, 'rm /srv/dados-ficticios.sql'),
+      comoRoot(nome, PASTA_DE_ENVIO),
+    ]);
+    expect(enviados.find((e) => e.origem === script)?.conteudo).toContain('linha inventada');
+    expect(JSON.stringify(chamadas)).not.toContain('linha inventada');
+    expect(existsSync(script)).toBe(true); // o original fica
+    const gravadas = chamadas.filter(([o]) => o === 'config').map((c) => c[3]!);
+    expect(gravadas).toContain('user.api.etapa=dados');
+  });
+
+  it('a etapa dados sobrevive a ser lida de volta da instância', async () => {
+    const { gerente, instalar } = comDados();
+    instalar(NOME, { ...configPronta, 'user.api.estado': 'falhou', 'user.api.etapa': 'dados', 'user.api.tempos': '{"dados":5}' });
+    expect(await gerente.obter(ID)).toMatchObject({ etapa: 'dados', temposMs: { dados: 5 } });
+  });
+
+  it.each([
+    ['sem script', { receita: { aplicarDados: APLICAR } }],
+    ['sem comando na receita', { projeto: { dadosFicticios: '/nao/usado.sql' } }],
+  ])('%s, a etapa é pulada', async (_caso, opcoes) => {
+    const { gerente, terminar, chamadas } = montar(opcoes);
+    const sala = await terminar((await gerente.criar()).id);
+    expect(sala.estado).toBe('pronta');
+    expect(sala.temposMs).not.toHaveProperty('dados');
+    expect(JSON.stringify(chamadas)).not.toContain('dados-ficticios');
+  });
+
+  it('script que falha deixa a sala em falhou, sem linhas de dados no motivo; o detalhe vai para o log', async () => {
+    const { gerente, terminar, chamadas, instancias } = comDados({
+      interceptar: (a) => (a.at(-1) === APLICAR ? falha('ERROR: chave repetida\nDETAIL: (linha inventada)') : undefined),
+    });
+    const { id } = await gerente.criar();
+    const sala = await terminar(id);
+    expect(sala).toMatchObject({ estado: 'falhou', etapa: 'dados' });
+    expect(sala.motivoDaFalha).toBe('Não foi possível aplicar os dados fictícios.');
+    expect(JSON.stringify(instancias.get(`sala-x-${id}`))).not.toContain('linha inventada');
+    expect(JSON.stringify(registro.mock.calls)).toContain('DETAIL: (linha inventada)');
+    expect(chamadas.some((c) => c.at(-1) === INICIAR_AGENTE)).toBe(false);
+  });
+
+  it('os usuários de demonstração vão com o agente, por arquivo, sem passar por argumento', async () => {
+    const { gerente, terminar, chamadas, enviados } = montar({ projeto: { demonstracao } });
+    const { id } = await gerente.criar();
+    expect((await terminar(id)).estado).toBe('pronta');
+    expect(chamadas).toContainEqual(['file', 'push', demonstracao, `sala-x-${id}/srv/envio-do-agente/demonstracao.json`]);
+    expect(enviados.find((e) => e.origem === demonstracao)?.conteudo).toBe('{"usuarios":[]}');
+    expect(INSTALACAO_DO_AGENTE).toContain(
+      '[ ! -f demonstracao.json ] || install -m 600 -o sala -g sala demonstracao.json /srv/agente-dados/demonstracao.json',
+    );
+    expect(existsSync(demonstracao)).toBe(true);
   });
 });
 

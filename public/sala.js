@@ -1,5 +1,5 @@
 import { criarChat } from './chat.js';
-import { avisoDaConsulta, nomeDaTela } from './sala-estado.js';
+import { avisoDaConsulta, etapaAparece, nomeDaTela } from './sala-estado.js';
 import { formatarTempo, tempoDaEtapaCorrente } from './sala-tempo.js';
 
 // Absoluto porque o fetch recusa endereços com credenciais, que a página pode ter recebido na URL.
@@ -14,6 +14,7 @@ const ETAPAS = [
   ['codigo', 'Copiando o projeto'],
   ['servicos', 'Iniciando os serviços'],
   ['aplicacao', 'Subindo a aplicação'],
+  ['dados', 'Preenchendo com dados fictícios'],
 ];
 
 const TELAS = {
@@ -38,6 +39,7 @@ let consultaCorrente = 0;
 let consultaPendente = false;
 let proximaConsulta;
 let chat;
+let salaDaDemonstracao; // o id da sala cujos usuários estão na tela, ou sendo buscados
 let carregadoEm = Infinity; // hora do servidor em que o preview carregou: o que mudou antes já está nele
 let camposMexidos = new Set(); // pela pessoa, na página que está no preview
 
@@ -58,6 +60,11 @@ if (window.parent !== window) {
   elementos['ver-conversa'].addEventListener('click', () => mostrarVista('conversa'));
   elementos['ver-aplicacao'].addEventListener('click', () => mostrarVista('aplicacao'));
   elementos.recarregar.addEventListener('click', recarregarPreview);
+  elementos.demonstracao.addEventListener('keydown', (evento) => {
+    if (evento.key !== 'Escape') return;
+    elementos.demonstracao.open = false;
+    elementos.demonstracao.querySelector('summary').focus();
+  });
   chat = criarChat({ agora, conferirSala: acompanharVisibilidade, aoPublicar: sinalizarMudanca, aoTerminarMudanca: atualizarPreview });
   setInterval(desenharEtapas, 1000);
   document.addEventListener('visibilitychange', acompanharVisibilidade);
@@ -160,6 +167,7 @@ function desenhar() {
 
   desenharEtapas();
   desenharPreview(tela);
+  desenharDemonstracao();
   const pronta = sala?.estado === 'pronta';
   elementos.vistas.hidden = elementos.chat.hidden = !pronta;
   chat.acompanhar(pronta ? sala.id : undefined);
@@ -176,6 +184,7 @@ function desenharEtapas() {
   elementos.etapas.hidden = !['criando', 'falhou'].includes(sala?.estado);
   if (elementos.etapas.hidden) return;
   for (const { etapa, linha, situacao } of linhasDasEtapas) {
+    linha.hidden = !etapaAparece(sala, etapa);
     const { classe, texto } = situacaoDaEtapa(etapa);
     linha.className = classe;
     if (classe === 'corrente') linha.setAttribute('aria-current', 'step');
@@ -213,6 +222,70 @@ function desenharPreview(tela) {
   }
   elementos['sem-preview'].hidden = Boolean(salaDoPreview);
   escrever(elementos['sem-preview'], tela.semPreview);
+}
+
+/** Os usuários são buscados uma vez por sala; se falhar, a próxima consulta tenta de novo. */
+function desenharDemonstracao() {
+  const id = sala?.estado === 'pronta' && sala.comDemonstracao ? sala.id : undefined;
+  if (id === salaDaDemonstracao) return;
+  salaDaDemonstracao = id;
+  elementos.demonstracao.hidden = true;
+  elementos.demonstracao.open = false;
+  elementos.usuarios.replaceChildren();
+  if (id) buscarUsuarios(id);
+}
+
+async function buscarUsuarios(id) {
+  try {
+    const resposta = await fetch(`${API}/demonstracao?sala=${id}`, {
+      cache: 'no-store', signal: AbortSignal.timeout(LIMITE_DA_CONSULTA_MS),
+    });
+    if (!resposta.ok) throw new Error();
+    const { usuarios } = await resposta.json();
+    if (id !== salaDaDemonstracao) return;
+    elementos.usuarios.replaceChildren(...usuarios.map(criarUsuario));
+    elementos.demonstracao.hidden = false;
+  } catch {
+    if (id === salaDaDemonstracao) salaDaDemonstracao = undefined;
+  }
+}
+
+function criarUsuario({ perfil, usuario, senha }) {
+  const item = document.createElement('li');
+  const titulo = document.createElement('p');
+  titulo.textContent = perfil;
+  item.append(titulo, criarCredencial('Usuário', usuario, perfil), criarCredencial('Senha', senha, perfil));
+  return item;
+}
+
+function criarCredencial(nome, valor, perfil) {
+  const linha = document.createElement('div');
+  const rotulo = document.createElement('span');
+  const texto = document.createElement('code');
+  const botao = document.createElement('button');
+  linha.className = 'credencial';
+  rotulo.textContent = nome;
+  texto.textContent = valor;
+  botao.type = 'button';
+  botao.textContent = 'Copiar';
+  botao.setAttribute('aria-label', `Copiar ${nome.toLowerCase()} de ${perfil}`);
+  botao.addEventListener('click', () => copiar(texto, botao));
+  linha.append(rotulo, texto, botao);
+  return linha;
+}
+
+/** A área de transferência só existe em contexto seguro (HTTPS ou a própria máquina): sem ela, seleciona. */
+async function copiar(texto, botao) {
+  escrever(elementos.copiado, '');
+  try {
+    await navigator.clipboard.writeText(texto.textContent);
+    botao.textContent = 'Copiado';
+    setTimeout(() => (botao.textContent = 'Copiar'), 2000);
+    escrever(elementos.copiado, 'Copiado');
+  } catch {
+    getSelection().selectAllChildren(texto);
+    escrever(elementos.copiado, 'Texto selecionado: use o copiar do aparelho.');
+  }
 }
 
 /** No celular, só uma das duas aparece; no computador, as duas, e isto não muda nada. */
@@ -265,11 +338,13 @@ function recarregarPreview() {
 
 function textoDoAnuncio(tela) {
   if (acaoEmAndamento) return acaoEmAndamento;
-  const posicao = ETAPAS.findIndex(([etapa]) => etapa === sala?.etapa);
-  if (posicao === -1 || !['criando', 'falhou'].includes(sala.estado)) return tela.estado;
-  const etapa = ETAPAS[posicao][1];
+  if (!['criando', 'falhou'].includes(sala?.estado)) return tela.estado;
+  const etapas = ETAPAS.filter(([etapa]) => etapaAparece(sala, etapa));
+  const posicao = etapas.findIndex(([etapa]) => etapa === sala.etapa);
+  if (posicao === -1) return tela.estado;
+  const etapa = etapas[posicao][1];
   if (sala.estado === 'falhou') return `${tela.estado} Parou na etapa: ${etapa}.`;
-  return `${tela.estado}, etapa ${posicao + 1} de ${ETAPAS.length}: ${etapa}`;
+  return `${tela.estado}, etapa ${posicao + 1} de ${etapas.length}: ${etapa}`;
 }
 
 /** Só mexe no texto que mudou: a troca seria anunciada de novo e desfaria a seleção da pessoa. */

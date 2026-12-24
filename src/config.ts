@@ -1,4 +1,7 @@
+import { statSync } from 'node:fs';
+import { lerDemonstracao, type Demonstracao } from './demonstracao.js';
 import { lerObjetoJson } from './json.js';
+import type { Receita } from './receita.js';
 
 export interface Projeto {
   id: string;
@@ -8,6 +11,8 @@ export interface Projeto {
   receita: string;
   modelo: string;
   tetoPorSalaUsd: number;
+  dadosFicticios?: string;            // caminho do .sql aplicado em toda sala nova
+  demonstracao?: string;              // caminho do demonstracao.json
 }
 
 export interface Configuracao {
@@ -18,6 +23,7 @@ export interface Configuracao {
   chaveDaAnthropic: string;
   pastaDeDados: string;
   projeto: Projeto;
+  demonstracao?: Demonstracao;        // o conteúdo de `projeto.demonstracao`
 }
 
 const PORTA_PADRAO = 8080;
@@ -28,7 +34,7 @@ const TETO_PADRAO_USD = 10;
 const FORMATO_DO_ID = /^[a-z0-9-]{1,20}$/;
 
 export function carregarConfiguracao(ambiente: NodeJS.ProcessEnv, caminhoDoProjeto: string): Configuracao {
-  return {
+  const configuracao: Configuracao = {
     porta: lerPorta(ambiente.API_PORTA),
     usuario: exigirVariavel(ambiente, 'API_USUARIO'),
     senha: exigirVariavel(ambiente, 'API_SENHA'),
@@ -37,6 +43,25 @@ export function carregarConfiguracao(ambiente: NodeJS.ProcessEnv, caminhoDoProje
     pastaDeDados: ambiente.API_DADOS || PASTA_DE_DADOS_PADRAO,
     projeto: lerProjeto(caminhoDoProjeto),
   };
+  const { demonstracao } = configuracao.projeto;
+  if (demonstracao) configuracao.demonstracao = lerDemonstracao(demonstracao);
+  return configuracao;
+}
+
+/**
+ * O script sem o comando seria ignorado em silêncio: é erro. O comando sem o script só avisa, porque a receita
+ * é versionada e os dados fictícios são de cada máquina.
+ */
+export function conferirDadosFicticios(
+  { dadosFicticios, receita }: Pick<Projeto, 'dadosFicticios' | 'receita'>,
+  { aplicarDados }: Pick<Receita, 'aplicarDados'>,
+): void {
+  if (dadosFicticios && !aplicarDados) {
+    throw new Error(`O projeto informa "dadosFicticios", mas a receita não tem "aplicarDados": ${receita}`);
+  }
+  if (!dadosFicticios && aplicarDados) {
+    console.warn('Aviso: as salas vão abrir sem dados: falta "dadosFicticios" no arquivo do projeto.');
+  }
 }
 
 function exigirVariavel(ambiente: NodeJS.ProcessEnv, nome: string): string {
@@ -73,6 +98,17 @@ function lerProjeto(caminho: string): Projeto {
     return valor;
   }
 
+  function arquivoOpcional(nome: 'dadosFicticios' | 'demonstracao'): string | undefined {
+    if (campos[nome] === undefined) return undefined;
+    const arquivo = exigirCampo(nome);
+    if (!statSync(arquivo, { throwIfNoEntry: false })?.isFile()) {
+      throw new Error(`O arquivo informado em "${nome}" não existe: ${arquivo}`);
+    }
+    return arquivo;
+  }
+
+  const dadosFicticios = arquivoOpcional('dadosFicticios');
+  const demonstracao = arquivoOpcional('demonstracao');
   const projeto: Projeto = {
     id: exigirCampo('id'),
     nome: exigirCampo('nome'),
@@ -81,6 +117,8 @@ function lerProjeto(caminho: string): Projeto {
     receita: exigirCampo('receita'),
     modelo: campos.modelo === undefined ? MODELO_PADRAO : exigirCampo('modelo'),
     tetoPorSalaUsd: lerTeto(),
+    ...(dadosFicticios && { dadosFicticios }),
+    ...(demonstracao && { demonstracao }),
   };
   if (!FORMATO_DO_ID.test(projeto.id)) {
     throw new Error(

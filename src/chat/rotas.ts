@@ -22,6 +22,7 @@ export interface DependenciasDasRotas {
   salaPronta: () => Promise<SalaPronta | undefined>; // pode vir da memória
   consultarSalaPronta: () => Promise<SalaPronta | undefined>; // sempre consulta
   intervaloDoComentarioMs?: number;
+  usuarios?: { perfil: string; usuario: string; senha: string }[]; // de demonstração
 }
 
 export function rotasDoChat(d: DependenciasDasRotas, req: IncomingMessage, res: ServerResponse) {
@@ -48,7 +49,16 @@ export function rotasDoChat(d: DependenciasDasRotas, req: IncomingMessage, res: 
     return undefined;
   }
 
+  const { usuarios } = d;
   return {
+    // Fica aqui pela conferência de sala, que é a mesma da conversa.
+    ...(usuarios && {
+      'api/sala/demonstracao': {
+        async GET() {
+          if (await exigirSala()) responderJson(res, 200, { usuarios });
+        },
+      },
+    }),
     'api/sala/chat': {
       async POST() {
         const corpo = await lerCorpo(req);

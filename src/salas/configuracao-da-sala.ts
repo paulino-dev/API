@@ -5,7 +5,7 @@ import type { InstanciaIncus } from './incus.js';
 // Traduz entre `Sala` e a instância do Incus: o nome e as chaves `user.api.*`.
 
 const ESTADOS: readonly string[] = ['criando', 'pronta', 'pausada', 'falhou'] satisfies EstadoDaSala[];
-const ETAPAS: readonly EtapaDaCriacao[] = ['vm', 'codigo', 'servicos', 'aplicacao'];
+const ETAPAS: readonly EtapaDaCriacao[] = ['vm', 'codigo', 'servicos', 'aplicacao', 'dados'];
 const FORMATO_DO_ID = /^[0-9a-f]{8}$/;
 
 const LINHAS_DO_MOTIVO = 40;

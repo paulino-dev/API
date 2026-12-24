@@ -982,3 +982,48 @@ describe('chat', () => {
     expect(conversa.desdes).toHaveLength(1); // não tenta de novo
   });
 });
+
+describe('dados fictícios e usuários de demonstração', () => {
+  const ROTA = `${API}/demonstracao?sala=${novaSala().id}`;
+  const comDemonstracao: Configuracao = {
+    ...configuracao,
+    projeto: { ...configuracao.projeto, dadosFicticios: 'x.sql' },
+    demonstracao: {
+      entrar: { caminho: '/entrar', campoUsuario: '#u', campoSenha: '#s', botao: 'button' },
+      usuarios: [{ perfil: 'Perfil', usuario: 'fulano', senha: 'senha-inventada', extra: 'não vai' } as never],
+    },
+  };
+  const montar = async (salas: Sala[], config = comDemonstracao) =>
+    subir(new GerenteFalso(salas, await subirAplicacao()), undefined, undefined, { configuracao: config });
+
+  it('devolve só perfil, usuário e senha, sem guardar em cache', async () => {
+    const { status, cabecalhos, texto } = await pedir(await montar([novaSala()]), ROTA);
+    expect(status).toBe(200);
+    expect(cabecalhos['cache-control']).toBe('no-store');
+    expect(JSON.parse(texto)).toEqual({ usuarios: [{ perfil: 'Perfil', usuario: 'fulano', senha: 'senha-inventada' }] });
+  });
+
+  it('exige o login e a sala pronta que a tela informa', async () => {
+    const pronta = await montar([novaSala()]);
+    expect((await pedir(pronta, ROTA, { headers: {} })).status).toBe(401);
+    expect((await pedir(pronta, `${API}/demonstracao`)).status).toBe(400);
+    expect((await pedir(pronta, `${API}/demonstracao?sala=ffffffff`)).status).toBe(409);
+    const criando = await pedir(await montar([novaSala({ estado: 'criando' })]), ROTA);
+    expect(criando.status).toBe(409);
+    expect(criando.texto).not.toContain('senha-inventada');
+  });
+
+  it('GET api/sala diz o que há, sem as senhas', async () => {
+    const { texto } = await pedir(await montar([novaSala()]), API);
+    expect(JSON.parse(texto)).toMatchObject({ comDadosFicticios: true, comDemonstracao: true });
+    expect(texto).not.toContain('senha-inventada');
+  });
+
+  it('sem nada configurado, não há rota nem marcas', async () => {
+    const servidor = await montar([novaSala()], configuracao);
+    expect((await pedir(servidor, ROTA)).status).toBe(404);
+    const sala = JSON.parse((await pedir(servidor, API)).texto);
+    expect(sala).not.toHaveProperty('comDadosFicticios');
+    expect(sala).not.toHaveProperty('comDemonstracao');
+  });
+});

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { avisoDaConsulta, nomeDaTela } from '../../public/sala-estado.js';
+import { avisoDaConsulta, etapaAparece, nomeDaTela } from '../../public/sala-estado.js';
 
 const SEM_CONEXAO = 'Sem conexão com a plataforma. Tentando de novo…';
 
@@ -34,5 +34,15 @@ describe('nomeDaTela', () => {
 
   it('com sala, uma falha na consulta mantém o último estado conhecido', () => {
     expect(nomeDaTela({ estado: 'pronta' }, 'Erro interno.')).toBe('pronta');
+  });
+});
+
+describe('etapaAparece', () => {
+  it('a de dados só aparece na sala que passa por ela', () => {
+    expect(etapaAparece({ temposMs: {} }, 'vm')).toBe(true);
+    expect(etapaAparece({ temposMs: {} }, 'dados')).toBe(false);
+    expect(etapaAparece({ temposMs: {}, comDadosFicticios: true }, 'dados')).toBe(true);
+    expect(etapaAparece({ temposMs: {}, etapa: 'dados' }, 'dados')).toBe(true);
+    expect(etapaAparece({ temposMs: { dados: 1 } }, 'dados')).toBe(true);
   });
 });

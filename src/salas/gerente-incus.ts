@@ -44,6 +44,11 @@ const INTERVALO_DO_AGENTE_MS = 500;
 const ROTEIRO_NA_VM = '/srv/iniciar-aplicacao.sh';
 const UNIDADE_DA_APLICACAO = 'api-app';
 
+const SCRIPT_NA_VM = '/srv/dados-ficticios.sql';
+// Só o root entra: o arquivo chega com outro dono, e passa a `sala` já com o modo certo.
+const ENVIO_DOS_DADOS = '/srv/envio-de-dados';
+const PRAZO_DOS_DADOS_MS = 120_000;
+
 export interface ServicoDoAgente {
   empacotar: (destino: string) => Promise<void>;
   montarAmbiente: (salaId: string) => string; // conteúdo do EnvironmentFile, com a chave e o token
@@ -198,6 +203,7 @@ export class GerenteIncus implements GerenteDeSalas {
       await this.montarCodigo(montagem);
       await this.montarServicos(montagem);
       const endereco = await this.montarAplicacao(montagem);
+      await this.montarDados(montagem);
       await this.montarAgente(montagem, endereco);
       await this.gravar(montagem, { estado: 'pronta' });
       this.entregarAInstancia(montagem);
@@ -289,6 +295,44 @@ export class GerenteIncus implements GerenteDeSalas {
     return endereco;
   }
 
+  // Depois da aplicação, que é quem cria as tabelas ao subir.
+  private async montarDados(montagem: Montagem): Promise<void> {
+    const script = this.d.projeto.dadosFicticios;
+    const comando = this.d.receita.aplicarDados;
+    if (!script || !comando) return;
+    const { id } = montagem.sala;
+    const nome = this.nome(id);
+    await this.gravar(montagem, { etapa: 'dados' });
+    const inicio = this.agora();
+    const enviado = `${ENVIO_DOS_DADOS}/dados-ficticios.sql`;
+    const { nome: usuario } = USUARIO_DA_SALA;
+    try {
+      await this.passo(montagem, () =>
+        this.incus.executarComSucesso(
+          nome,
+          `rm -rf ${ENVIO_DOS_DADOS} && install -d -m 700 -o root -g root ${ENVIO_DOS_DADOS}`,
+        ),
+      );
+      await this.passo(montagem, () => this.incus.enviarArquivo(nome, script, enviado));
+      await this.passo(montagem, () =>
+        this.incus.executarComSucesso(
+          nome,
+          `install -m 600 -o ${usuario} -g ${usuario} ${enviado} ${SCRIPT_NA_VM} && rm -rf ${ENVIO_DOS_DADOS}`,
+        ),
+      );
+      await this.passo(montagem, () =>
+        this.incus.executarComSucesso(nome, comando, { comoSala: true, pasta: PASTA_DO_PROJETO, limiteMs: PRAZO_DOS_DADOS_MS }),
+      );
+      await this.passo(montagem, () => this.incus.executarComSucesso(nome, `rm ${SCRIPT_NA_VM}`));
+    } catch (erro) {
+      if (montagem.cancelada) throw erro;
+      // A saída do psql pode citar linhas de dados: fica no log, e a tela recebe só a frase.
+      console.error('Falha ao aplicar os dados fictícios na sala %s: %s', id, resumirFalha(erro));
+      throw new Error('Não foi possível aplicar os dados fictícios.');
+    }
+    await this.gravarTempo(montagem, 'dados', inicio);
+  }
+
   // Uma falha aqui não derruba a sala: a aplicação funciona, e o chat mostra que o agente está indisponível.
   private async montarAgente(montagem: Montagem, { host }: Endereco): Promise<void> {
     const { id } = montagem.sala;
@@ -320,6 +364,10 @@ export class GerenteIncus implements GerenteDeSalas {
       await writeFile(ambiente, this.d.agente.montarAmbiente(id), { mode: 0o600 });
       await this.passo(montagem, () => this.incus.enviarArquivo(nome, pacote, ENVIOS.pacote));
       await this.passo(montagem, () => this.incus.enviarArquivo(nome, ambiente, ENVIOS.ambiente));
+      const { demonstracao } = this.d.projeto;
+      if (demonstracao) {
+        await this.passo(montagem, () => this.incus.enviarArquivo(nome, demonstracao, ENVIOS.demonstracao));
+      }
     });
     const saida = await this.passo(montagem, () => this.incus.executarComSucesso(nome, INSTALACAO_DO_AGENTE));
     if (saida.includes(DEPENDENCIAS_DIFERENTES)) {

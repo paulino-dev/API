@@ -1,5 +1,5 @@
 export type EstadoDaSala = 'criando' | 'pronta' | 'pausada' | 'falhou';
-export type EtapaDaCriacao = 'vm' | 'codigo' | 'servicos' | 'aplicacao';
+export type EtapaDaCriacao = 'vm' | 'codigo' | 'servicos' | 'aplicacao' | 'dados';
 
 export interface Sala {
   id: string;

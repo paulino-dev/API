@@ -85,7 +85,14 @@ export function criarServidor(d: DependenciasDoServidor): Server {
     }
   }
 
-  const paraTela = (sala: Sala) => ({ ...sala, projetoNome: configuracao.projeto.nome });
+  // Só o que a tela mostra: nem o resto de cada usuário nem como a captura entra.
+  const usuarios = configuracao.demonstracao?.usuarios.map(({ perfil, usuario, senha }) => ({ perfil, usuario, senha }));
+  const paraTela = (sala: Sala) => ({
+    ...sala,
+    projetoNome: configuracao.projeto.nome,
+    ...(configuracao.projeto.dadosFicticios && { comDadosFicticios: true }),
+    ...(usuarios && { comDemonstracao: true }),
+  });
 
   // O descarte no fim alcança as consultas feitas enquanto a operação ainda mudava a sala.
   async function mudandoASala<T>(operacao: () => Promise<T>): Promise<T> {
@@ -136,6 +143,7 @@ export function criarServidor(d: DependenciasDoServidor): Server {
           salaPronta: () => destino.obter(req),
           consultarSalaPronta: () => destino.renovar(req),
           intervaloDoComentarioMs: d.intervaloDoComentarioMs,
+          usuarios,
         },
         req,
         res,

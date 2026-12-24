@@ -203,3 +203,18 @@ describe('lerReceita', () => {
     expect(() => lerReceita(lista)).toThrow(`O arquivo da receita deve conter um objeto JSON: ${lista}`);
   });
 });
+
+describe('aplicarDados', () => {
+  it('é opcional', () => {
+    expect(lerReceita(arquivo(receita))).not.toHaveProperty('aplicarDados');
+    expect(lerReceita(arquivo({ ...receita, aplicarDados: 'aplicar' })).aplicarDados).toBe('aplicar');
+  });
+
+  it.each(['', 4, null])('recusa %j', (valor) => recusa({ ...receita, aplicarDados: valor }, 'aplicarDados'));
+
+  it('a receita do projeto aplica o script em /srv/dados-ficticios.sql, parando no primeiro erro', () => {
+    const { aplicarDados } = lerReceita('receitas/atividades-juridicas.json');
+    expect(aplicarDados).toContain('ON_ERROR_STOP=1');
+    expect(aplicarDados).toContain('< /srv/dados-ficticios.sql');
+  });
+});

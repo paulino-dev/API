@@ -4,7 +4,7 @@ import { PORTA_DO_AGENTE } from '../agente/src/servidor.ts';
 import { Chat } from './chat/chat.js';
 import { ClienteDoAgente, tokenDoAgente } from './chat/cliente-do-agente.js';
 import { executarProcesso } from './comando.js';
-import { carregarConfiguracao } from './config.js';
+import { carregarConfiguracao, conferirDadosFicticios } from './config.js';
 import { verificarProntidao } from './prontidao.js';
 import { lerReceita } from './receita.js';
 import { empacotarAgente, montarAmbienteDoAgente } from './salas/agente.js';
@@ -24,6 +24,7 @@ try {
   const configuracao = carregarConfiguracao(process.env, CAMINHO_DO_PROJETO);
   const { porta, senha, projeto, tokenDoGitHub, chaveDaAnthropic, pastaDeDados } = configuracao;
   const receita = lerReceita(projeto.receita);
+  conferirDadosFicticios(projeto, receita);
   const clienteDoAgente = (host: string, salaId: string) =>
     new ClienteDoAgente({ host, porta: PORTA_DO_AGENTE }, tokenDoAgente(senha, salaId));
   const chat = new Chat({ pastaDeDados, conectar: (sala, { host }) => clienteDoAgente(host, sala.id) });

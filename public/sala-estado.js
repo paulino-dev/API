@@ -8,3 +8,8 @@ export function nomeDaTela(sala, aviso) {
   if (sala === undefined) return aviso ? 'indisponivel' : 'consultando';
   return sala === null ? 'semSala' : sala.estado;
 }
+
+/** A etapa dos dados fictícios só existe no projeto que os tem. */
+export function etapaAparece(sala, etapa) {
+  return etapa !== 'dados' || Boolean(sala.comDadosFicticios) || sala.etapa === etapa || sala.temposMs[etapa] !== undefined;
+}

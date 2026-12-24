@@ -5,5 +5,7 @@
   "branch": "main",
   "receita": "receitas/atividades-juridicas.json",
   "modelo": "claude-opus-5-6",
-  "tetoPorSalaUsd": 10
+  "tetoPorSalaUsd": 10,
+  "dadosFicticios": "config/dados-ficticios.sql",
+  "demonstracao": "config/demonstracao.json"
 }

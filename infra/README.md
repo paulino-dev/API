@@ -58,6 +58,8 @@ cp -n config/projeto.exemplo.json config/projeto.json
 
 Preencha os dois arquivos; nenhum deles é versionado. No `.env`, `ANTHROPIC_API_KEY` é a chave da API da Anthropic, usada pelo agente das salas; sem ela, a plataforma e a imagem base não iniciam. No `config/projeto.json`, `modelo` e `tetoPorSalaUsd` (gasto máximo de cada sala, em dólares) são opcionais. Nesta máquina a porta 8080 já é de outro serviço, por isso use `API_PORTA=8480` no `.env`.
 
+**Dados fictícios.** Dois arquivos, apontados no `config/projeto.json`, fazem toda sala abrir preenchida: `dadosFicticios`, um script SQL aplicado depois que a aplicação cria as tabelas (com o `aplicarDados` da receita; use uma transação só), e `demonstracao`, os usuários que a tela mostra em "Entrar como" e com que o agente fotografa a aplicação. Eles não são versionados porque revelam o banco e os usuários do projeto: crie o `.sql` a partir das tabelas do projeto, só com dados inventados, e copie `config/demonstracao.exemplo.json` para `config/demonstracao.json`, ajustando a tela de entrada (seletores CSS) e os usuários que o script cria. Sem eles, apague as duas linhas do `config/projeto.json`, e a sala abre com o banco vazio. Uma mudança no `demonstracao.json` vale depois de reiniciar a plataforma.
+
 ```bash
 npm run imagem-base
 ```

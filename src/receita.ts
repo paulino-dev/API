@@ -9,6 +9,7 @@ export interface Receita {
   porta: number;
   prontidao: { caminho: string; status: number; limiteSegundos: number };
   aquecimento: string[];              // comandos do usuário sala, em /srv/projeto, na imagem base, depois do código
+  aplicarDados?: string;              // do usuário sala, em /srv/projeto, com o script em /srv/dados-ficticios.sql
   agente: {
     compilar: string;                 // roda em /srv/rascunho; código diferente de 0 = não compila
     reiniciarQuando: string;          // expressão regular sobre os caminhos alterados
@@ -88,6 +89,7 @@ export function lerReceita(caminho: string): Receita {
       limiteSegundos: inteiro(prontidao.limiteSegundos, 'prontidao.limiteSegundos', 1, Number.MAX_SAFE_INTEGER),
     },
     aquecimento: comandos(campos.aquecimento, 'aquecimento'),
+    ...(campos.aplicarDados !== undefined && { aplicarDados: texto(campos.aplicarDados, 'aplicarDados') }),
     agente: {
       compilar: texto(agente.compilar, 'agente.compilar'),
       reiniciarQuando: expressao(agente.reiniciarQuando, 'agente.reiniciarQuando'),

@@ -1,8 +1,8 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { carregarConfiguracao } from '../src/config.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { carregarConfiguracao, conferirDadosFicticios } from '../src/config.js';
 
 const ambienteMinimo = { API_USUARIO: 'equipe', API_SENHA: 'segredo', GITHUB_TOKEN: 't', ANTHROPIC_API_KEY: 'chave' };
 
@@ -108,5 +108,73 @@ describe('carregarConfiguracao', () => {
   ])('recusa %s com o valor %j, citando o campo', (campo, valor) => {
     const caminho = arquivo({ ...projeto, [campo]: valor });
     expect(() => carregarConfiguracao(ambienteMinimo, caminho)).toThrow(`"${campo}"`);
+  });
+});
+
+describe('dados fictícios e usuários de demonstração', () => {
+  const demonstracao = {
+    entrar: { caminho: '/entrar', campoUsuario: '#u', campoSenha: '#s', botao: 'button' },
+    usuarios: [{ perfil: 'Perfil Inventado', usuario: 'fulano', senha: 'senha-inventada' }],
+  };
+  const carregar = (extra: object) => carregarConfiguracao(ambienteMinimo, arquivo({ ...projeto, ...extra }));
+
+  it('lê os dois caminhos e o conteúdo da demonstração', () => {
+    const dadosFicticios = arquivo('select 1;');
+    const caminho = arquivo(demonstracao);
+    const c = carregar({ dadosFicticios, demonstracao: caminho });
+    expect(c.projeto).toMatchObject({ dadosFicticios, demonstracao: caminho });
+    expect(c.demonstracao).toEqual(demonstracao);
+  });
+
+  it.each(['dadosFicticios', 'demonstracao'])('recusa %s apontando para um arquivo que não existe', (campo) => {
+    const caminho = join(tmpdir(), 'nao-existe', 'x');
+    expect(() => carregar({ [campo]: caminho })).toThrow(caminho);
+  });
+
+  it.each(['dadosFicticios', 'demonstracao'])('recusa %s vazio, citando o campo', (campo) => {
+    expect(() => carregar({ [campo]: '' })).toThrow(`"${campo}"`);
+  });
+
+  const { entrar, usuarios } = demonstracao;
+  it.each([
+    ['entrar', { usuarios }],
+    ['entrar.caminho', { entrar: { ...entrar, caminho: 'segredo-inventado' }, usuarios }],
+    ['entrar.caminho', { entrar: { ...entrar, caminho: '//segredo-inventado' }, usuarios }],
+    ['entrar.caminho', { entrar: { ...entrar, caminho: '/\\segredo-inventado' }, usuarios }],
+    ['entrar.botao', { entrar: { ...entrar, botao: '' }, usuarios }],
+    ['usuarios', { entrar, usuarios: [] }],
+    ['usuarios', { entrar }],
+    ['usuarios[0]', { entrar, usuarios: ['segredo-inventado'] }],
+    ['usuarios[0].perfil', { entrar, usuarios: [{ usuario: 'u', senha: 'segredo-inventado' }] }],
+    ['usuarios[0].senha', { entrar, usuarios: [{ perfil: 'p', usuario: 'segredo-inventado', senha: 4 }] }],
+  ])('recusa a demonstração com "%s" inválido, sem mostrar valores', (campo, conteudo) => {
+    const caminho = arquivo(conteudo);
+    expect(() => carregar({ demonstracao: caminho })).toThrow(`"${campo}"`);
+    expect(() => carregar({ demonstracao: caminho })).toThrow(caminho);
+    expect(() => carregar({ demonstracao: caminho })).toThrow(/^(?!.*segredo-inventado)/);
+  });
+
+  it('JSON inválido na demonstração não leva o conteúdo nem para a causa do erro', () => {
+    const caminho = arquivo('{"senha": segredo-inventado');
+    let erro: Error | undefined;
+    try { carregar({ demonstracao: caminho }); } catch (e) { erro = e as Error; }
+    expect(erro?.message).toContain('não é um JSON válido');
+    expect(erro?.cause).toBeUndefined();
+  });
+
+  it('o exemplo versionado é aceito', () => {
+    expect(carregar({ demonstracao: 'config/demonstracao.exemplo.json' }).demonstracao?.usuarios.length).toBeGreaterThan(0);
+  });
+
+  it('script sem aplicarDados na receita é recusado; o contrário só avisa, e a etapa fica de fora', () => {
+    const aviso = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(() => conferirDadosFicticios({ dadosFicticios: 'x.sql', receita: 'r.json' }, {})).toThrow(/aplicarDados.*r\.json/);
+    conferirDadosFicticios({ receita: 'r.json' }, {});
+    conferirDadosFicticios({ dadosFicticios: 'x.sql', receita: 'r.json' }, { aplicarDados: 'a' });
+    expect(aviso).not.toHaveBeenCalled();
+    conferirDadosFicticios({ receita: 'r.json' }, { aplicarDados: 'a' });
+    expect(aviso).toHaveBeenCalledOnce();
+    expect(aviso.mock.calls[0]![0]).toContain('"dadosFicticios"');
+    aviso.mockRestore();
   });
 });

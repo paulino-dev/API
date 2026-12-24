@@ -30,6 +30,7 @@
     "cd /srv/rascunho && dotnet build src/AtividadesJuridicas.Web -v q",
     "dotnet tool restore"
   ],
+  "aplicarDados": "docker compose exec -T banco psql -h 127.0.0.1 -U atividades -v ON_ERROR_STOP=1 -q < /srv/dados-ficticios.sql",
   "agente": {
     "compilar": "dotnet build src/AtividadesJuridicas.Web -v q",
     "reiniciarQuando": "/Migrations/|\\.razor\\.css$",

@@ -1,0 +1,60 @@
+import { readFileSync } from 'node:fs';
+import { eObjeto } from './json.js';
+
+/** Os usuários fictícios de toda sala e como entrar com eles. O formato é o que a captura do agente lê. */
+export interface Demonstracao {
+  entrar: { caminho: string; campoUsuario: string; campoSenha: string; botao: string };
+  usuarios: { perfil: string; usuario: string; senha: string }[];
+}
+
+// O arquivo tem senhas: as mensagens citam o campo, nunca o conteúdo.
+export function lerDemonstracao(caminho: string): Demonstracao {
+  let dados: unknown;
+  try {
+    dados = JSON.parse(readFileSync(caminho, 'utf8'));
+  } catch (erro) {
+    // Sem `cause`: o erro do JSON.parse traz um trecho do texto.
+    const motivo = erro instanceof SyntaxError ? 'O arquivo de demonstração não é um JSON válido'
+      : 'Não foi possível ler o arquivo de demonstração';
+    throw new Error(`${motivo}: ${caminho}`);
+  }
+
+  function invalido(campo: string): Error {
+    return new Error(`Campo "${campo}" ausente ou inválido no arquivo de demonstração: ${caminho}`);
+  }
+
+  function objeto(valor: unknown, campo: string): Record<string, unknown> {
+    if (!eObjeto(valor)) throw invalido(campo);
+    return valor;
+  }
+
+  function texto(valor: unknown, campo: string): string {
+    if (typeof valor !== 'string' || !valor) throw invalido(campo);
+    return valor;
+  }
+
+  const raiz = objeto(dados, 'entrar');
+  const entrar = objeto(raiz.entrar, 'entrar');
+  const destino = texto(entrar.caminho, 'entrar.caminho');
+  // O navegador lê `\` como `/`.
+  if (!/^\/(?![/\\])/.test(destino)) throw invalido('entrar.caminho');
+  const { usuarios } = raiz;
+  if (!Array.isArray(usuarios) || usuarios.length === 0) throw invalido('usuarios');
+
+  return {
+    entrar: {
+      caminho: destino,
+      campoUsuario: texto(entrar.campoUsuario, 'entrar.campoUsuario'),
+      campoSenha: texto(entrar.campoSenha, 'entrar.campoSenha'),
+      botao: texto(entrar.botao, 'entrar.botao'),
+    },
+    usuarios: usuarios.map((item, i) => {
+      const usuario = objeto(item, `usuarios[${i}]`);
+      return {
+        perfil: texto(usuario.perfil, `usuarios[${i}].perfil`),
+        usuario: texto(usuario.usuario, `usuarios[${i}].usuario`),
+        senha: texto(usuario.senha, `usuarios[${i}].senha`),
+      };
+    }),
+  };
+}

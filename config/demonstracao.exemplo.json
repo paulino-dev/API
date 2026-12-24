@@ -1,0 +1,12 @@
+{
+  "entrar": {
+    "caminho": "/entrar",
+    "campoUsuario": "#usuario",
+    "campoSenha": "#senha",
+    "botao": "button[type=submit]"
+  },
+  "usuarios": [
+    { "perfil": "Administrador", "usuario": "admin@exemplo.invalid", "senha": "senha-inventada" },
+    { "perfil": "Consulta", "usuario": "consulta@exemplo.invalid", "senha": "senha-inventada" }
+  ]
+}
