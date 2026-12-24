@@ -28,8 +28,8 @@ const SUBIR =
 
 const comoRoot = (n: string, comando: string) => ['exec', n, '--', 'bash', '-lc', comando];
 const comoSala = (n: string, comando: string) => [
-  'exec', n, '--user', '1500', '--group', '1500', '--cwd', '/srv/projeto',
-  '--env', 'HOME=/home/sala', '--', 'bash', '-lc', comando,
+  'exec', n, '--cwd', '/srv/projeto', '--env', 'HOME=/home/sala', '--',
+  'setpriv', '--reuid', '1500', '--regid', '1500', '--init-groups', 'bash', '-lc', comando,
 ];
 const falha = (erro: string): Resultado => ({ codigo: 1, saida: '', erro });
 

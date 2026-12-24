@@ -95,16 +95,18 @@ export class ClienteIncus {
   executar(nome: string, comando: string, opcoes: OpcoesDeExecucao = {}): Promise<Resultado> {
     const argumentos = ['exec', nome];
     const ambiente: [string, string][] = [];
+    const comandoNaVm = ['bash', '-lc', comando];
     if (opcoes.comoSala) {
       const uid = String(USUARIO_DA_SALA.uid);
-      argumentos.push('--user', uid, '--group', uid);
+      // O `--user` do `incus exec` não carrega os grupos suplementares (como o `docker`); o `setpriv` carrega.
+      comandoNaVm.unshift('setpriv', '--reuid', uid, '--regid', uid, '--init-groups');
       // O `incus exec` não define o HOME do usuário escolhido.
       ambiente.push(['HOME', `/home/${USUARIO_DA_SALA.nome}`]);
     }
     if (opcoes.pasta) argumentos.push('--cwd', opcoes.pasta);
     ambiente.push(...Object.entries(opcoes.ambiente ?? {}));
     for (const [variavel, valor] of ambiente) argumentos.push('--env', `${variavel}=${valor}`);
-    return this.incus([...argumentos, '--', 'bash', '-lc', comando]);
+    return this.incus([...argumentos, '--', ...comandoNaVm]);
   }
 
   // Como `executar`, mas lança quando o comando termina com código diferente de 0.

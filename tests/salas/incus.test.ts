@@ -74,8 +74,9 @@ describe('ClienteIncus', () => {
       ambiente: { A: '1' },
     });
     expect(chamadas[0]?.argumentos).toEqual([
-      'exec', 'n', '--user', '1500', '--group', '1500', '--cwd', '/srv/projeto',
-      '--env', 'HOME=/home/sala', '--env', 'A=1', '--', 'bash', '-lc', 'docker compose up -d',
+      'exec', 'n', '--cwd', '/srv/projeto', '--env', 'HOME=/home/sala', '--env', 'A=1', '--',
+      'setpriv', '--reuid', '1500', '--regid', '1500', '--init-groups',
+      'bash', '-lc', 'docker compose up -d',
     ]);
   });
 
