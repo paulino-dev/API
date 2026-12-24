@@ -182,6 +182,12 @@ describe('lerReceita', () => {
       'ef', 'database', 'update', '20260202000000_Segunda',
       '--project', infra, '--startup-project', infra, '--connection', 'Host=x;Password=y z',
     ]);
+    // Sem migration nova desde o commit, o banco não é tocado.
+    writeFileSync(join(web, 'Tela.razor.css'), 'a {}');
+    await git('add', '.');
+    await git('commit', '-qm', 'estilo');
+    expect(await executar(await git('rev-parse', 'HEAD^'))).toEqual({ codigo: 0, saida: '', erro: '' });
+    expect((await executar(anterior)).saida).toContain('20260202000000_Segunda');
     // Sem achar a migration, nada é executado: sem alvo, o `ef` aplicaria todas.
     const perdido = await executar('0'.repeat(40));
     expect(perdido.codigo).not.toBe(0);
