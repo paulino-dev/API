@@ -1,0 +1,68 @@
+// Ponto de entrada do serviço do agente, que roda na VM da sala como o usuário `sala`.
+//
+// Variáveis, em /etc/api-agente.env:
+//   ANTHROPIC_API_KEY     chave da API; sai do ambiente e só o processo do SDK a recebe
+//   API_AGENTE_TOKEN      token que a plataforma apresenta em cada chamada; também sai do ambiente
+//   API_AGENTE_MODELO     modelo, como `claude-opus-5-6`
+//   API_AGENTE_TETO_USD   teto de gasto da sala, em dólares
+//   API_AGENTE_RECEITA    JSON num objeto só: compilar, reiniciarQuando, desfazerBanco e instrucoes (a parte `agente`
+//                         da receita), mais porta e prontidao { caminho, status } da aplicação
+//   API_AGENTE_DADOS      opcional; pasta do estado e do demonstracao.json (padrão: /srv/agente-dados)
+// PLAYWRIGHT_BROWSERS_PATH, lida pelo playwright, diz onde está o Chromium.
+import { once } from 'node:events';
+import { join } from 'node:path';
+import { setTimeout as esperar } from 'node:timers/promises';
+import { query } from '@anthropic-ai/claude-agent-sdk';
+import { executar, responde } from './aplicacao.ts';
+import { CapturaDoNavegador } from './captura.ts';
+import { lerConfiguracao } from './configuracao.ts';
+import { Conversa } from './conversa.ts';
+import { criarFerramentas } from './ferramentas.ts';
+import { montarInstrucoes } from './instrucoes.ts';
+import { Publicador } from './publicacao.ts';
+import { criarServidorDoAgente, PORTA_DO_AGENTE } from './servidor.ts';
+
+const PRAZO_PARA_ENCERRAR_MS = 8000;
+
+try {
+  const { chave, token, modelo, tetoUsd, pastaDeDados, receita, ambienteDoAgente } = lerConfiguracao(process.env);
+
+  const publicador = new Publicador({
+    projeto: '/srv/projeto',
+    rascunho: '/srv/rascunho',
+    receita,
+    executar,
+    responde: () => responde(receita.porta, receita.prontidao),
+  });
+  const captura = new CapturaDoNavegador({ porta: receita.porta, demonstracao: join(pastaDeDados, 'demonstracao.json') });
+  const conversa: Conversa = await Conversa.abrir({
+    consultar: query,
+    publicador,
+    ferramentas: criarFerramentas(publicador, captura, (aviso) => conversa.avisar(aviso)),
+    modelo,
+    tetoUsd,
+    pastaDeEstado: pastaDeDados,
+    instrucoes: montarInstrucoes(receita.instrucoes),
+    ambiente: ambienteDoAgente,
+    segredos: [chave, token],
+  });
+
+  const servidor = criarServidorDoAgente(conversa, token);
+  servidor.listen(PORTA_DO_AGENTE, '0.0.0.0');
+  await once(servidor, 'listening');
+  servidor.on('error', (erro) => console.error('Falha no servidor:', erro));
+  console.log(`serviço do agente ouvindo na porta ${PORTA_DO_AGENTE}`);
+
+  const encerrar = async () => {
+    // Se o prazo não bastar, o pedido é dado como falho quando o serviço voltar.
+    await Promise.race([Promise.allSettled([conversa.encerrar(), captura.fechar()]), esperar(PRAZO_PARA_ENCERRAR_MS)]);
+    servidor.close();
+    servidor.closeAllConnections();
+    process.exit(0);
+  };
+  process.once('SIGTERM', () => void encerrar());
+  process.once('SIGINT', () => void encerrar());
+} catch (erro) {
+  console.error(erro instanceof Error ? erro.message : String(erro));
+  process.exit(1);
+}

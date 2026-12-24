@@ -1,0 +1,499 @@
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as esperar } from 'node:timers/promises';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Conversa, type OpcoesDaConversa } from '../../agente/src/conversa.ts';
+import type { Evento, EventoGuardado } from '../../agente/src/protocolo.ts';
+
+const CHAVE = 'sk-ant-api03-chave-secreta-0123456789';
+const TOKEN = 'f00dfeed'.repeat(8);
+const AVISO_DO_TETO = 'Esta sala chegou ao limite de gasto. Fale com a equipe para continuar.';
+const AVISO_DE_CONFIGURACAO = 'O agente está indisponível. A equipe precisa conferir a configuração.';
+const AVISO_DE_FALHA = 'Não consegui terminar este pedido. Tente de novo.';
+const AVISO_DE_DESCARTE = 'Parte da mudança não ficou pronta e foi descartada.';
+
+type Consulta = Parameters<OpcoesDaConversa['consultar']>[0];
+type Roteiro = (consulta: Consulta & { interrompida: Promise<void> }) => AsyncGenerator<unknown>;
+
+/** Como o de verdade: uma operação por vez, na ordem em que foi pedida. */
+class PublicadorFalso {
+  sobra = false;
+  descartes = 0;
+  fila: Promise<unknown> = Promise.resolve();
+  emFila<T>(tarefa: () => T | Promise<T>): Promise<T> {
+    const resultado = this.fila.then(tarefa);
+    this.fila = resultado.catch(() => {});
+    return resultado;
+  }
+  haMudancaNaoPublicada = () => this.emFila(() => this.sobra);
+  descartarRascunho = () => this.emFila(() => { this.descartes++; this.sobra = false; });
+}
+
+let pasta: string;
+let publicador: PublicadorFalso;
+let consultas: Consulta[];
+let roteiros: Roteiro[];
+let interrupcoes: number;
+let registro: ReturnType<typeof vi.spyOn>;
+
+beforeEach(() => {
+  pasta = mkdtempSync(join(tmpdir(), 'conversa-'));
+  publicador = new PublicadorFalso();
+  consultas = [];
+  roteiros = [];
+  interrupcoes = 0;
+  registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  rmSync(pasta, { recursive: true, force: true });
+});
+
+const consultar = ((consulta: Consulta) => {
+  consultas.push(consulta);
+  const roteiro = roteiros.shift();
+  if (!roteiro) throw new Error('consulta inesperada');
+  const { promise, resolve } = Promise.withResolvers<void>();
+  return Object.assign(roteiro({ ...consulta, interrompida: promise }), {
+    interrupt: async () => { interrupcoes++; resolve(); },
+    close: () => resolve(),
+  });
+}) as unknown as OpcoesDaConversa['consultar'];
+
+const abrir = (opcoes: Partial<OpcoesDaConversa> = {}) =>
+  Conversa.abrir({
+    consultar,
+    publicador: publicador as unknown as OpcoesDaConversa['publicador'],
+    ferramentas: { type: 'sdk', name: 'sala' } as OpcoesDaConversa['ferramentas'],
+    modelo: 'modelo-x', tetoUsd: 1, pastaDeEstado: pasta, instrucoes: 'INSTRUÇÕES',
+    ambiente: { ANTHROPIC_API_KEY: CHAVE, PATH: '/bin' }, segredos: [CHAVE, TOKEN],
+    ...opcoes,
+  });
+
+const inicio = (sessao = 's1') => ({ type: 'system', subtype: 'init', session_id: sessao });
+const sucesso = (total: number, result = 'Pronto, mudei o título.') =>
+  ({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: total, result });
+const erro = (subtype: string, total: number, extras = {}) =>
+  ({ type: 'result', subtype, is_error: true, total_cost_usd: total, errors: ['detalhe técnico'], ...extras });
+const fluxo = (event: unknown) => ({ type: 'stream_event', parent_tool_use_id: null, event });
+const comecarTexto = fluxo({ type: 'content_block_start', content_block: { type: 'text', text: '' } });
+const pedaco = (text: string) => fluxo({ type: 'content_block_delta', delta: { type: 'text_delta', text } });
+const usar = (name: string) => fluxo({ type: 'content_block_start', content_block: { type: 'tool_use', name } });
+const novaMensagem = fluxo({ type: 'message_start' });
+
+const simples = (total: number, texto?: string, sessao?: string): Roteiro =>
+  async function* () { yield inicio(sessao); yield sucesso(total, texto); };
+const ateInterromper = (total?: number): Roteiro => async function* ({ interrompida }) {
+  yield inicio();
+  await interrompida;
+  if (total !== undefined) yield erro('error_during_execution', total);
+  throw new Error('Claude Code returned an error result');
+};
+
+function acompanhar(conversa: Conversa, desde = 0) {
+  const eventos: Evento[] = [];
+  const cancelar = conversa.assinar(desde, (evento) => eventos.push(evento));
+  return { eventos, cancelar };
+}
+const doTipo = <T extends Evento['tipo']>(eventos: Evento[], tipo: T) =>
+  eventos.filter((e): e is Extract<Evento, { tipo: T }> => e.tipo === tipo);
+const guardados = (eventos: Evento[]) => eventos.filter((e): e is EventoGuardado => 'n' in e);
+const historico = (conversa: Conversa) => guardados(acompanhar(conversa).eventos);
+
+/** Faz o pedido e devolve o `fim` dele. */
+async function pedir(conversa: Conversa, texto = 'mude o título') {
+  const antes = doTipo(historico(conversa), 'fim').length;
+  expect(conversa.pedir(texto)).toBe('aceito');
+  return terminar(conversa, antes);
+}
+async function terminar(conversa: Conversa, antes = 0) {
+  await vi.waitFor(() => expect(doTipo(historico(conversa), 'fim').length).toBe(antes + 1), { timeout: 3000, interval: 5 });
+  return doTipo(historico(conversa), 'fim').at(-1)!;
+}
+
+describe('pedido', () => {
+  it('guarda pedido, resposta e fim, com `n` sem buracos, e só entrega o que é passageiro', async () => {
+    roteiros = [async function* () {
+      yield inicio();
+      yield novaMensagem;
+      yield comecarTexto;
+      yield pedaco('Vou mudar');
+      yield usar('Read');
+      yield usar('Edit');
+      yield novaMensagem;
+      yield sucesso(0.25);
+    }];
+    const conversa = await abrir();
+    const { eventos } = acompanhar(conversa);
+    const fim = await pedir(conversa);
+
+    expect(eventos.map((e) => (e.tipo === 'atividade' ? e.atividade : e.tipo))).toEqual(
+      ['pedido', 'pensando', 'parcial', 'alterando', 'pensando', 'resposta', 'fim']);
+    expect(guardados(eventos).map((e) => e.n)).toEqual([1, 2, 3]);
+    expect(eventos.at(-2)).toMatchObject({ tipo: 'resposta', texto: 'Pronto, mudei o título.' });
+    expect(fim).toMatchObject({ situacao: 'concluido', custoUsd: 0.25, custoDaSalaUsd: 0.25 });
+    expect(fim).not.toHaveProperty('aviso');
+    expect(fim.duracaoMs).toBeGreaterThanOrEqual(0);
+    expect(Date.parse(fim.quando)).toBeGreaterThan(0);
+
+    const linhas = readFileSync(join(pasta, 'eventos.jsonl'), 'utf8').trimEnd().split('\n').map((l) => JSON.parse(l));
+    expect(linhas).toEqual(guardados(eventos));
+    expect(publicador.descartes).toBe(0);
+  });
+
+  it('configura o SDK como o desenho pede', async () => {
+    roteiros = [simples(0.1)];
+    await pedir(await abrir(), '/clientes está feio');
+    expect(consultas[0]!.prompt).toBe('/clientes está feio');
+    expect(consultas[0]!.options).toMatchObject({
+      model: 'modelo-x', cwd: '/srv/rascunho', permissionMode: 'bypassPermissions', allowDangerouslySkipPermissions: true,
+      settingSources: [], strictMcpConfig: true, includePartialMessages: true, verbatimPrompts: true, maxBudgetUsd: 1,
+      systemPrompt: { type: 'preset', preset: 'claude_code', append: 'INSTRUÇÕES' },
+      tools: ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash'],
+      env: { ANTHROPIC_API_KEY: CHAVE, PATH: '/bin' }, mcpServers: { sala: { name: 'sala' } },
+    });
+    expect(consultas[0]!.options?.resume).toBeUndefined();
+  });
+
+  it('recusa o segundo pedido durante o primeiro', async () => {
+    roteiros = [ateInterromper(0.1)];
+    const conversa = await abrir();
+    expect(conversa.pedir('um')).toBe('aceito');
+    expect(conversa.pedir('dois')).toBe('ocupado');
+    conversa.interromper();
+    await terminar(conversa);
+    expect(doTipo(historico(conversa), 'pedido').map((e) => e.texto)).toEqual(['um']);
+  });
+
+  it('retoma a sessão e cobra só a diferença do total', async () => {
+    roteiros = [simples(0.25), simples(0.75), simples(0.5)];
+    const conversa = await abrir({ tetoUsd: 10 });
+    expect(await pedir(conversa)).toMatchObject({ custoUsd: 0.25, custoDaSalaUsd: 0.25 });
+    expect(await pedir(conversa)).toMatchObject({ custoUsd: 0.5, custoDaSalaUsd: 0.75 });
+    // Total menor que o anterior: a contagem recomeçou.
+    expect(await pedir(conversa)).toMatchObject({ custoUsd: 0.5, custoDaSalaUsd: 1.25 });
+    expect(consultas.map((c) => c.options?.resume)).toEqual([undefined, 's1', 's1']);
+    expect(consultas.map((c) => c.options?.maxBudgetUsd)).toEqual([10, 9.75, 9.25]);
+  });
+
+  it('o total zerado de uma falha não faz cobrar a sessão inteira de novo', async () => {
+    roteiros = [simples(0.25), async function* () { yield erro('error_during_execution', 0); }, simples(0.5)];
+    const conversa = await abrir();
+    await pedir(conversa);
+    expect(await pedir(conversa)).toMatchObject({ situacao: 'falhou', custoUsd: 0 });
+    expect(await pedir(conversa)).toMatchObject({ custoUsd: 0.25, custoDaSalaUsd: 0.5 });
+  });
+
+  it('se a sessão não existe mais, recomeça sem ela uma única vez', async () => {
+    const perdida: Roteiro = async function* () {
+      yield erro('error_during_execution', 0, { startup_failure_reason: 'resume_target_not_found' });
+      throw new Error('No conversation found with session ID: s1');
+    };
+    roteiros = [simples(0.25), perdida, simples(0.125, 'De novo.', 's2'), simples(0.25, 'Ok.', 's2')];
+    const conversa = await abrir();
+    await pedir(conversa);
+    expect(await pedir(conversa)).toMatchObject({ situacao: 'concluido', custoUsd: 0.125, custoDaSalaUsd: 0.375 });
+    expect(await pedir(conversa)).toMatchObject({ custoUsd: 0.125, custoDaSalaUsd: 0.5 });
+    expect(consultas.map((c) => c.options?.resume)).toEqual([undefined, 's1', undefined, 's2']);
+  });
+});
+
+describe('interrupção', () => {
+  it.each([['com resultado', 0.1], ['sem resultado', undefined]])(
+    '%s: termina como interrompido, descarta o rascunho e o próximo pedido retoma', async (_caso, total) => {
+      roteiros = [ateInterromper(total), simples(0.3)];
+      const conversa = await abrir();
+      conversa.pedir('um');
+      publicador.sobra = true;
+      await esperar(5);
+      conversa.interromper();
+      conversa.interromper();
+      const fim = await terminar(conversa);
+      expect(fim).toMatchObject({ situacao: 'interrompido', custoUsd: total ?? 0 });
+      expect(fim).not.toHaveProperty('aviso');
+      expect(doTipo(historico(conversa), 'resposta')).toEqual([]);
+      expect(interrupcoes).toBe(1);
+      expect(publicador.descartes).toBe(1);
+      expect(consultas).toHaveLength(1);
+
+      await pedir(conversa);
+      expect(consultas[1]!.options?.resume).toBe('s1');
+    });
+
+  it('antes de receber a sessão, mantém a que estava guardada', async () => {
+    roteiros = [simples(0.1), async function* ({ interrompida }) { await interrompida; throw new Error('x'); }, simples(0.2)];
+    const conversa = await abrir();
+    await pedir(conversa);
+    conversa.pedir('dois');
+    conversa.interromper();
+    await terminar(conversa, 1);
+    await pedir(conversa);
+    expect(consultas[2]!.options?.resume).toBe('s1');
+  });
+
+  it('durante uma publicação, espera por ela antes de descartar e de terminar', async () => {
+    roteiros = [ateInterromper(0.1)];
+    const conversa = await abrir();
+    const { eventos } = acompanhar(conversa);
+    conversa.pedir('um');
+    const publicacao = Promise.withResolvers<void>();
+    void publicador.emFila(() => publicacao.promise).then(() => conversa.avisar('publicada'));
+    conversa.interromper();
+    await esperar(30);
+    expect(doTipo(eventos, 'fim')).toEqual([]);
+    expect(publicador.descartes).toBe(0);
+    expect(conversa.pedir('dois')).toBe('ocupado');
+    publicacao.resolve();
+    await terminar(conversa);
+    expect(guardados(eventos).map((e) => e.tipo)).toEqual(['pedido', 'publicada', 'fim']);
+    expect(publicador.descartes).toBe(1);
+  });
+
+  it('sem pedido em andamento, não faz nada', async () => {
+    const conversa = await abrir();
+    conversa.interromper();
+    expect(historico(conversa)).toEqual([]);
+  });
+
+  it('encerrar interrompe o pedido, espera por ele e não aceita outros', async () => {
+    roteiros = [ateInterromper(0.1)];
+    const conversa = await abrir();
+    conversa.pedir('um');
+    await conversa.encerrar();
+    expect(doTipo(historico(conversa), 'fim')[0]).toMatchObject({ situacao: 'interrompido' });
+    expect(conversa.pedir('dois')).toBe('ocupado');
+  });
+});
+
+describe('teto e falhas', () => {
+  it('com o teto atingido, recusa sem chamar o SDK', async () => {
+    roteiros = [simples(1)];
+    const conversa = await abrir();
+    await pedir(conversa);
+    expect(conversa.pedir('mais um')).toBe('teto');
+    expect(consultas).toHaveLength(1);
+    expect(historico(conversa)).toHaveLength(3);
+  });
+
+  it('teto atingido no meio do pedido termina com o aviso e descarta', async () => {
+    roteiros = [async function* () {
+      yield inicio();
+      yield erro('error_max_budget_usd', 1.01);
+      throw new Error('Reached maximum budget');
+    }];
+    const conversa = await abrir();
+    expect(await pedir(conversa)).toMatchObject({ situacao: 'teto', aviso: AVISO_DO_TETO, custoDaSalaUsd: 1.01 });
+    expect(publicador.descartes).toBe(1);
+  });
+
+  it.each([
+    ['authentication_failed', AVISO_DE_CONFIGURACAO], ['billing_error', AVISO_DE_CONFIGURACAO],
+    ['rate_limit', AVISO_DE_FALHA], ['overloaded', AVISO_DE_FALHA],
+  ])('%s vira aviso fixo, sem detalhe nem chave', async (error, aviso) => {
+    const texto = `API Error: invalid x-api-key ${CHAVE}`;
+    roteiros = [async function* () {
+      yield inicio();
+      yield { type: 'assistant', parent_tool_use_id: null, error, message: { content: [{ type: 'text', text: texto }] } };
+      yield { ...sucesso(0, texto), is_error: true };
+      throw new Error(texto);
+    }];
+    const conversa = await abrir();
+    const { eventos } = acompanhar(conversa);
+    expect(await pedir(conversa)).toMatchObject({ situacao: 'falhou', aviso });
+    expect(JSON.stringify(eventos)).not.toContain(CHAVE);
+    expect(JSON.stringify(eventos)).not.toContain('API Error');
+    const log = registro.mock.calls.flat().join('\n');
+    expect(log).toContain('API Error');
+    expect(log).not.toContain(CHAVE);
+  });
+
+  it('chave recusada não espera as dez tentativas do SDK; sobrecarga espera', async () => {
+    const tentar = (error: string): Roteiro => async function* () {
+      yield inicio();
+      for (let attempt = 1; attempt <= 10; attempt++) { tentativas++; yield { type: 'system', subtype: 'api_retry', error, attempt }; }
+      yield sucesso(0.1);
+    };
+    let tentativas = 0;
+    roteiros = [tentar('authentication_failed'), tentar('overloaded')];
+    const conversa = await abrir();
+    expect(await pedir(conversa)).toMatchObject({ situacao: 'falhou', aviso: AVISO_DE_CONFIGURACAO });
+    expect(tentativas).toBe(3);
+    expect(await pedir(conversa)).toMatchObject({ situacao: 'concluido' });
+    expect(tentativas).toBe(13);
+  });
+
+  it('SDK que nem começa vira falha, e a conversa continua utilizável', async () => {
+    const conversa = await abrir();
+    expect(await pedir(conversa)).toMatchObject({ situacao: 'falhou', aviso: AVISO_DE_FALHA });
+    roteiros = [simples(0.1)];
+    expect(await pedir(conversa)).toMatchObject({ situacao: 'concluido' });
+  });
+
+  it('erro de que o próprio agente se recuperou não conta', async () => {
+    const mensagem = (error?: string) => ({ type: 'assistant', parent_tool_use_id: null, error, message: { content: [] } });
+    roteiros = [async function* () { yield inicio(); yield mensagem('max_output_tokens'); yield mensagem(); yield sucesso(0.1); }];
+    expect(await pedir(await abrir())).toMatchObject({ situacao: 'concluido' });
+  });
+});
+
+describe('mudança sem publicar', () => {
+  const deixarSobra = (total: number, texto?: string): Roteiro =>
+    async function* () { yield inicio(); publicador.sobra = true; yield sucesso(total, texto); };
+
+  it('pede uma vez ao agente e fica com a resposta que vem depois', async () => {
+    roteiros = [deixarSobra(0.1, 'Mudei.'), async function* () { publicador.sobra = false; yield sucesso(0.2, 'Mudei e publiquei.'); }];
+    const conversa = await abrir();
+    const fim = await pedir(conversa);
+    expect(fim).toMatchObject({ situacao: 'concluido', custoUsd: 0.2 });
+    expect(fim).not.toHaveProperty('aviso');
+    expect(consultas[1]!.prompt).toMatch(/publi/i);
+    expect(consultas[1]!.options?.resume).toBe('s1');
+    expect(historico(conversa).map((e) => e.tipo)).toEqual(['pedido', 'resposta', 'fim']);
+    expect(doTipo(historico(conversa), 'resposta')[0]!.texto).toBe('Mudei e publiquei.');
+    expect(publicador.descartes).toBe(0);
+  });
+
+  it('se ainda sobra, descarta e avisa, sem pedir de novo', async () => {
+    roteiros = [deixarSobra(0.1), deixarSobra(0.2)];
+    const conversa = await abrir();
+    expect(await pedir(conversa)).toMatchObject({ situacao: 'concluido', aviso: AVISO_DE_DESCARTE });
+    expect(consultas).toHaveLength(2);
+    expect(publicador.descartes).toBe(1);
+  });
+
+  it('sem saldo para o pedido extra, descarta e avisa', async () => {
+    roteiros = [deixarSobra(1)];
+    expect(await pedir(await abrir())).toMatchObject({ situacao: 'concluido', aviso: AVISO_DE_DESCARTE });
+    expect(consultas).toHaveLength(1);
+    expect(publicador.descartes).toBe(1);
+  });
+
+  it('git que falha ao descartar não prende a conversa', async () => {
+    roteiros = [ateInterromper(0.1)];
+    publicador.descartarRascunho = () => Promise.reject(new Error('git'));
+    const conversa = await abrir();
+    conversa.pedir('um');
+    conversa.interromper();
+    expect(await terminar(conversa)).toMatchObject({ situacao: 'interrompido' });
+  });
+});
+
+describe('textos parciais', () => {
+  it('leva o texto acumulado do trecho, no máximo um a cada 100 ms, e sempre o último', async () => {
+    roteiros = [async function* () {
+      yield inicio();
+      yield comecarTexto;
+      for (let i = 0; i < 30; i++) { yield pedaco(`${i} `); await esperar(8); }
+      yield usar('Read');
+      yield comecarTexto;
+      yield pedaco('Outro');
+      yield pedaco(' trecho');
+      yield sucesso(0.1);
+    }];
+    const conversa = await abrir();
+    const parciais: { texto: string; em: number }[] = [];
+    conversa.assinar(0, (e) => { if (e.tipo === 'parcial') parciais.push({ texto: e.texto, em: performance.now() }); });
+    await pedir(conversa);
+    const primeiroTrecho = Array.from({ length: 30 }, (_, i) => `${i} `).join('');
+    for (const { texto } of parciais.slice(0, 3)) expect(primeiroTrecho.startsWith(texto)).toBe(true);
+    expect(parciais.at(-1)!.texto).toBe('Outro trecho');
+    for (let i = 1; i < parciais.length; i++) expect(parciais[i]!.em - parciais[i - 1]!.em).toBeGreaterThan(95);
+  });
+
+  it('tira a chave e o token de tudo, mesmo em pedaços', async () => {
+    roteiros = [async function* () {
+      yield inicio();
+      yield comecarTexto;
+      yield pedaco('A chave é ');
+      for (const parte of CHAVE.match(/.{1,6}/g)!) { yield pedaco(parte); await esperar(60); }
+      yield pedaco('!');
+      yield sucesso(0.1, `Chave ${CHAVE} e token ${TOKEN}.`);
+    }];
+    const conversa = await abrir();
+    const { eventos } = acompanhar(conversa);
+    await pedir(conversa, `minha chave é ${CHAVE}`);
+    expect(doTipo(eventos, 'pedido')[0]!.texto).toBe('minha chave é [removido]');
+    expect(doTipo(eventos, 'resposta')[0]!.texto).toBe('Chave [removido] e token [removido].');
+    const parciais = doTipo(eventos, 'parcial').map((e) => e.texto);
+    expect(parciais.length).toBeGreaterThan(3);
+    expect(parciais.at(-1)).toBe('A chave é [removido]!');
+    expect(parciais.join('\n')).not.toContain(CHAVE.slice(0, 8));
+    expect(readFileSync(join(pasta, 'eventos.jsonl'), 'utf8')).not.toContain(CHAVE);
+    expect(consultas[0]!.prompt).toContain(CHAVE);
+  });
+});
+
+describe('assinatura', () => {
+  it('entrega os guardados na hora, depois a atividade e o parcial atuais, e então os novos', async () => {
+    const continuar = Promise.withResolvers<void>();
+    roteiros = [simples(0.1), async function* () {
+      yield inicio(); yield comecarTexto; yield pedaco('Vou ver'); yield usar('Bash');
+      await continuar.promise;
+      yield sucesso(0.2);
+    }];
+    const conversa = await abrir();
+    await pedir(conversa);
+    conversa.pedir('dois');
+    await esperar(20);
+
+    const { eventos, cancelar } = acompanhar(conversa, 2);
+    expect(eventos.map((e) => ('n' in e ? e.n : e))).toEqual(
+      [3, 4, { tipo: 'atividade', atividade: 'alterando' }, { tipo: 'parcial', texto: 'Vou ver' }]);
+    const outra = acompanhar(conversa, 4);
+    cancelar();
+    continuar.resolve();
+    await terminar(conversa, 1);
+    expect(eventos).toHaveLength(4);
+    expect(guardados(outra.eventos).map((e) => e.n)).toEqual([5, 6]);
+    expect(acompanhar(conversa, 6).eventos).toEqual([]); // sem pedido, nada de passageiro
+  });
+
+  it('assinante que lança não atrapalha a conversa', async () => {
+    roteiros = [simples(0.1)];
+    const conversa = await abrir();
+    conversa.assinar(0, () => { throw new Error('tela'); });
+    expect(await pedir(conversa)).toMatchObject({ situacao: 'concluido' });
+  });
+});
+
+describe('reabertura', () => {
+  it('mantém `n`, custo e sessão', async () => {
+    roteiros = [simples(0.25), simples(0.75)];
+    await pedir(await abrir());
+    const conversa = await abrir();
+    expect(historico(conversa).map((e) => e.n)).toEqual([1, 2, 3]);
+    expect(await pedir(conversa)).toMatchObject({ n: 6, custoUsd: 0.5, custoDaSalaUsd: 0.75 });
+    expect(consultas[1]!.options).toMatchObject({ resume: 's1', maxBudgetUsd: 0.75 });
+    expect(existsSync(join(pasta, 'estado.json.tmp'))).toBe(false);
+  });
+
+  it('termina como falha o pedido que ficou pela metade e descarta o rascunho', async () => {
+    roteiros = [simples(0.25)];
+    await pedir(await abrir());
+    appendFileSync(join(pasta, 'eventos.jsonl'),
+      `${JSON.stringify({ n: 4, quando: new Date().toISOString(), tipo: 'pedido', texto: 'x' })}\n`);
+    const conversa = await abrir();
+    expect(historico(conversa).at(-1)).toMatchObject(
+      { n: 5, tipo: 'fim', situacao: 'falhou', aviso: AVISO_DE_FALHA, custoUsd: 0, custoDaSalaUsd: 0.25 });
+    expect(publicador.descartes).toBe(1);
+    await abrir();
+    expect(publicador.descartes).toBe(1);
+  });
+
+  it('tolera a última linha cortada, sem estragar as próximas', async () => {
+    roteiros = [simples(0.25), simples(0.5)];
+    await pedir(await abrir());
+    appendFileSync(join(pasta, 'eventos.jsonl'), '{"n":4,"tipo":"ped');
+    await pedir(await abrir());
+    expect(historico(await abrir()).map((e) => e.n)).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  it('sem um estado legível, conta o custo pelos eventos', async () => {
+    roteiros = [simples(1)];
+    await pedir(await abrir());
+    writeFileSync(join(pasta, 'estado.json'), '{');
+    expect((await abrir()).pedir('mais')).toBe('teto');
+  });
+});

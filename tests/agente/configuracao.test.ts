@@ -1,0 +1,41 @@
+import { describe, expect, it } from 'vitest';
+import { lerConfiguracao } from '../../agente/src/configuracao.ts';
+
+const RECEITA = {
+  compilar: 'dotnet build', reiniciarQuando: '/Migrations/', desfazerBanco: 'voltar', instrucoes: 'Siga.',
+  porta: 5133, prontidao: { caminho: '/conta/entrar', status: 200, limiteSegundos: 600 },
+};
+const completo = () => ({
+  ANTHROPIC_API_KEY: 'sk-segredo', API_AGENTE_TOKEN: 'token-segredo', API_AGENTE_MODELO: 'modelo-x',
+  API_AGENTE_TETO_USD: '10', API_AGENTE_RECEITA: JSON.stringify(RECEITA),
+  PATH: '/bin', HOME: '/home/sala', LANG: 'C.UTF-8', DOTNET_NOLOGO: '1', OUTRA: 'x',
+}) as NodeJS.ProcessEnv;
+
+describe('configuração do serviço', () => {
+  it('lê tudo e tira os segredos do ambiente do processo', () => {
+    const ambiente = completo();
+    expect(lerConfiguracao(ambiente)).toEqual({
+      chave: 'sk-segredo', token: 'token-segredo', modelo: 'modelo-x', tetoUsd: 10, pastaDeDados: '/srv/agente-dados',
+      receita: { ...RECEITA, prontidao: { caminho: '/conta/entrar', status: 200 } },
+      ambienteDoAgente: { ANTHROPIC_API_KEY: 'sk-segredo', PATH: '/bin', HOME: '/home/sala', LANG: 'C.UTF-8', DOTNET_NOLOGO: '1' },
+    });
+    expect(JSON.stringify(ambiente)).not.toContain('segredo');
+    expect(ambiente.PATH).toBe('/bin');
+  });
+
+  it('aceita outra pasta de dados', () => {
+    expect(lerConfiguracao({ ...completo(), API_AGENTE_DADOS: '/tmp/d' }).pastaDeDados).toBe('/tmp/d');
+  });
+
+  it.each([
+    ['ANTHROPIC_API_KEY', undefined], ['API_AGENTE_TOKEN', ''], ['API_AGENTE_MODELO', undefined],
+    ['API_AGENTE_TETO_USD', 'valor-ruim'], ['API_AGENTE_TETO_USD', '0'], ['API_AGENTE_TETO_USD', 'Infinity'],
+    ['API_AGENTE_RECEITA', 'valor-ruim'], ['API_AGENTE_RECEITA', JSON.stringify({ ...RECEITA, porta: 'valor-ruim' })],
+    ['API_AGENTE_RECEITA', JSON.stringify({ ...RECEITA, reiniciarQuando: '(valor-ruim' })],
+    ['API_AGENTE_RECEITA', JSON.stringify({ ...RECEITA, prontidao: null })],
+  ])('%s = %j falha citando só o nome', (nome, valor) => {
+    const ler = () => lerConfiguracao({ ...completo(), [nome]: valor });
+    expect(ler).toThrow(nome);
+    expect(ler).not.toThrow(/valor-ruim|segredo/);
+  });
+});

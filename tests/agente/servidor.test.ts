@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import http, { type IncomingMessage, type Server } from 'node:http';
+import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import net, { type AddressInfo } from 'node:net';
 import { setTimeout as esperar } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -165,7 +165,8 @@ describe('serviço do agente', () => {
       expect(conversa.pedidos).toEqual([]);
     });
 
-    it('continua de pé se o cliente desiste no meio do corpo', async () => {
+    it('continua de pé se o cliente desiste no meio do corpo, sem registrar falha', async () => {
+      const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
       const { porta, pedir, conversa, servidor } = await subir();
       const socket = net.connect(porta, '127.0.0.1');
       await once(socket, 'connect');
@@ -176,6 +177,7 @@ describe('serviço do agente', () => {
       await esperar(20);
       expect((await pedir('/saude')).status).toBe(200);
       expect(conversa.pedidos).toEqual([]);
+      expect(registro).not.toHaveBeenCalled();
     });
 
     it('responde 500 sem detalhes quando a conversa falha', async () => {
@@ -282,6 +284,28 @@ describe('serviço do agente', () => {
       await vi.waitFor(() => expect(tela.eventos().map((e) => 'n' in e && e.n).at(-1)).toBe(41), { timeout: 5000 });
       expect(tela.eventos()).toHaveLength(41);
       expect(conversa.assinantes.size).toBe(1);
+    });
+
+    it('depois de um histórico grande lido inteiro, parar de ler derruba a conexão perto de 1 MB', async () => {
+      const { porta, conversa, servidor } = await subir();
+      conversa.guardados = Array.from({ length: 80 }, (_, i) => resposta(i + 1, 'a'.repeat(100 * 1024)));
+      let res!: ServerResponse;
+      servidor.prependListener('request', (_req, resposta: ServerResponse) => (res = resposta));
+      const tela = await abrirEventos(porta);
+      await vi.waitFor(() => expect(tela.eventos()).toHaveLength(80), { timeout: 5000 });
+      await vi.waitFor(() => expect(res.writableLength).toBe(0));
+
+      tela.res.pause();
+      let maior = 0;
+      for (let i = 0; i < 400 && conversa.assinantes.size > 0; i++) {
+        conversa.emitir({ tipo: 'parcial', texto: 'a'.repeat(100 * 1024) });
+        maior = Math.max(maior, res.writableLength);
+        await esperar(1);
+      }
+      expect(conversa.assinantes.size).toBe(0);
+      // A folga dos 8 MB do histórico não pode ter ficado.
+      expect(maior).toBeGreaterThan(1024 * 1024);
+      expect(maior).toBeLessThan(1.5 * 1024 * 1024);
     });
   });
 });
