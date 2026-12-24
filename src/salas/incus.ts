@@ -5,6 +5,7 @@ export const REDE_DAS_SALAS = { nome: 'apibr0', prefixo: '10.77.0.' } as const;
 export const PERFIL_DA_SALA = 'api-sala';
 
 const INTERVALO_DO_AGENTE_MS = 1000;
+const LINHAS_DA_SAIDA_NO_ERRO = 20;
 
 export interface InstanciaIncus { nome: string; status: string; config: Record<string, string> }
 export interface OpcoesDeExecucao { comoSala?: boolean; pasta?: string; ambiente?: Record<string, string> }
@@ -104,6 +105,17 @@ export class ClienteIncus {
     ambiente.push(...Object.entries(opcoes.ambiente ?? {}));
     for (const [variavel, valor] of ambiente) argumentos.push('--env', `${variavel}=${valor}`);
     return this.incus([...argumentos, '--', 'bash', '-lc', comando]);
+  }
+
+  // Como `executar`, mas lança quando o comando termina com código diferente de 0.
+  async executarComSucesso(nome: string, comando: string, opcoes: OpcoesDeExecucao = {}): Promise<void> {
+    const resultado = await this.executar(nome, comando, opcoes);
+    if (resultado.codigo === 0) return;
+    const detalhe =
+      resultado.erro.trim() ||
+      resultado.saida.trim().split('\n').slice(-LINHAS_DA_SAIDA_NO_ERRO).join('\n') ||
+      `código ${resultado.codigo}`;
+    throw new ErroDoIncus(`Falha no comando "${comando}" na VM ${nome}: ${detalhe}`, resultado);
   }
 
   async enviarArquivo(nome: string, origem: string, destinoNaVm: string): Promise<void> {

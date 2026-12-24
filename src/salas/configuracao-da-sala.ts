@@ -1,0 +1,103 @@
+import { eObjeto } from '../json.js';
+import type { EstadoDaSala, EtapaDaCriacao, Sala } from './gerente.js';
+import type { InstanciaIncus } from './incus.js';
+
+// Traduz entre `Sala` e a instância do Incus: o nome e as chaves `user.api.*`.
+
+const ESTADOS: readonly string[] = ['criando', 'pronta', 'pausada', 'falhou'] satisfies EstadoDaSala[];
+const ETAPAS: readonly EtapaDaCriacao[] = ['vm', 'codigo', 'servicos', 'aplicacao'];
+const FORMATO_DO_ID = /^[0-9a-f]{8}$/;
+
+const LINHAS_DO_MOTIVO = 40;
+// O motivo é gravado por um argumento de linha de comando, que tem limite de tamanho.
+const BYTES_DO_MOTIVO = 8 * 1024;
+const BYTES_DO_INICIO_DO_MOTIVO = 2 * 1024;
+const CORTE = '\n[…]\n';
+
+export function nomeDaInstancia(projetoId: string, id: string): string {
+  return `sala-${projetoId}-${id}`;
+}
+
+export function eIdDeSala(id: string): boolean {
+  return FORMATO_DO_ID.test(id);
+}
+
+// O estado vem por último: enquanto ele falta, a sala conta como em criação.
+export function paraConfiguracao(campos: Partial<Sala>): [chave: string, valor: string][] {
+  const valores: [string, string | undefined][] = [
+    ['user.api.projeto', campos.projetoId],
+    ['user.api.branch', campos.branch],
+    ['user.api.commit', campos.commit],
+    ['user.api.criada-em', campos.criadaEm],
+    ['user.api.etapa', campos.etapa],
+    ['user.api.tempos', campos.temposMs && JSON.stringify(campos.temposMs)],
+    ['user.api.motivo', campos.motivoDaFalha],
+    ['user.api.estado', campos.estado],
+  ];
+  return valores.filter((par): par is [string, string] => Boolean(par[1]));
+}
+
+// Devolve undefined quando a instância não é uma sala do projeto.
+export function lerSala({ nome, config }: InstanciaIncus, projetoId: string): Sala | undefined {
+  const prefixo = nomeDaInstancia(projetoId, '');
+  // Conferir o resto do nome evita confundir com projetos cujo id começa igual, como "x" e "x-y".
+  const id = nome.slice(prefixo.length);
+  if (!nome.startsWith(prefixo) || !eIdDeSala(id)) return undefined;
+
+  const estado = lerEstado(config['user.api.estado']);
+  const etapa = ETAPAS.find((e) => e === config['user.api.etapa']);
+  const motivoDaFalha = config['user.api.motivo'];
+  return {
+    id,
+    projetoId,
+    branch: config['user.api.branch'] ?? '',
+    commit: config['user.api.commit'] ?? '',
+    estado,
+    ...(etapa && (estado === 'criando' || estado === 'falhou') && { etapa }),
+    ...(motivoDaFalha && estado === 'falhou' && { motivoDaFalha }),
+    criadaEm: config['user.api.criada-em'] ?? '',
+    temposMs: lerTempos(config['user.api.tempos']),
+  };
+}
+
+function lerEstado(valor: string | undefined): EstadoDaSala {
+  return valor !== undefined && ESTADOS.includes(valor) ? (valor as EstadoDaSala) : 'criando';
+}
+
+function lerTempos(valor: string | undefined): Sala['temposMs'] {
+  let dados: unknown;
+  try {
+    dados = JSON.parse(valor ?? '{}');
+  } catch {
+    return {};
+  }
+  if (!eObjeto(dados)) return {};
+  const tempos: Sala['temposMs'] = {};
+  for (const etapa of ETAPAS) {
+    const tempo = dados[etapa];
+    if (typeof tempo === 'number') tempos[etapa] = tempo;
+  }
+  return tempos;
+}
+
+// Mantém a primeira linha, que diz o que falhou, e o fim, onde costuma estar a causa.
+export function resumirFalha(erro: unknown): string {
+  const texto = (erro instanceof Error ? erro.message : String(erro))
+    .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '')
+    .trim();
+  const [primeira = '', ...demais] = texto.split('\n');
+  const resumo =
+    demais.length > LINHAS_DO_MOTIVO
+      ? `${primeira}${CORTE}${demais.slice(-LINHAS_DO_MOTIVO).join('\n')}`
+      : texto;
+
+  const bytes = Buffer.from(resumo);
+  if (bytes.length <= BYTES_DO_MOTIVO) return resumo;
+  const bytesDoFim = BYTES_DO_MOTIVO - BYTES_DO_INICIO_DO_MOTIVO - Buffer.byteLength(CORTE);
+  // O corte pode cair no meio de um caractere, que vira U+FFFD.
+  const inicio = bytes.subarray(0, BYTES_DO_INICIO_DO_MOTIVO).toString().replace(/\uFFFD+$/, '');
+  const fim = bytes.subarray(-bytesDoFim).toString().replace(/^\uFFFD+/, '');
+  return `${inicio}${CORTE}${fim}`;
+}

@@ -88,6 +88,19 @@ describe('ClienteIncus', () => {
     });
   });
 
+  it('executarComSucesso repassa as opções e não lança com código 0', async () => {
+    const { cliente, chamadas } = executorFalso();
+    await cliente.executarComSucesso('n', 'pwd', { pasta: '/srv' });
+    expect(chamadas[0]?.argumentos).toEqual(['exec', 'n', '--cwd', '/srv', '--', 'bash', '-lc', 'pwd']);
+  });
+
+  it('executarComSucesso lança ErroDoIncus com o comando e a saída de erro', async () => {
+    const { cliente } = executorFalso({ codigo: 7, saida: 'parcial', erro: 'ruim\n' });
+    await expect(cliente.executarComSucesso('n', 'subir')).rejects.toThrow(
+      new ErroDoIncus('Falha no comando "subir" na VM n: ruim', { codigo: 7, saida: 'parcial', erro: 'ruim\n' }),
+    );
+  });
+
   it.each([...operacoes, ['listar', (c: ClienteIncus) => c.listar(), ['list']] as const])(
     '%s lança ErroDoIncus com a saída de erro quando o código não é 0',
     async (_nome, operar, argumentos) => {
