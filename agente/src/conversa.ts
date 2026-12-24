@@ -65,6 +65,7 @@ export class Conversa implements ConversaDoServico {
 
   static async abrir(opcoes: OpcoesDaConversa): Promise<Conversa> {
     const conversa = new Conversa(opcoes);
+    await opcoes.publicador.destravar();
     await conversa.fecharPedidoPendente();
     return conversa;
   }

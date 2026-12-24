@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { setTimeout as esperar } from 'node:timers/promises';
 import { describe, expect, it } from 'vitest';
-import { executar, responde } from '../../agente/src/aplicacao.ts';
+import { CODIGO_DO_PRAZO, executar, responde } from '../../agente/src/aplicacao.ts';
 
 const pasta = tmpdir();
 
@@ -19,7 +19,7 @@ describe('executar', () => {
     const inicio = performance.now();
     const { codigo, saida } = await executar('sleep 30 & echo $!; wait', { pasta, limiteMs: 200 });
     expect(performance.now() - inicio).toBeLessThan(3000);
-    expect(codigo).not.toBe(0);
+    expect(codigo).toBe(CODIGO_DO_PRAZO);
     expect(saida).toContain('não terminou em 0.2 s');
     const pid = Number(saida.split('\n')[0]);
     await esperar(50);

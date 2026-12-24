@@ -1,4 +1,5 @@
 import { Acompanhamento, type PrazosDoAcompanhamento, type Relogio } from './acompanhamento.ts';
+import { CODIGO_DO_PRAZO } from './aplicacao.ts';
 
 export interface AmbienteDaPublicacao {
   projeto: string; // /srv/projeto, de onde a aplicação roda
@@ -25,6 +26,8 @@ export type ResultadoDaPublicacao =
 
 const LER_REGISTRO = 'journalctl -u api-app -n 40 --no-pager -o cat';
 const INICIO_DA_SALA = 'refs/sala/inicio';
+// O git diz onde fica: o de uma worktree não está no .git dela.
+const DESTRAVAR = 'trava=$(git rev-parse --git-path index.lock) && rm -f -- "$trava"';
 const COMO_SALA = '-c user.name=sala -c user.email=sala@sala.invalid';
 
 const LIMITE_DO_GIT_MS = 60_000;
@@ -117,6 +120,11 @@ export class Publicador {
     });
   }
 
+  /** Para quando o serviço abre: o anterior pode ter sido encerrado no meio de um git. */
+  destravar(): Promise<void> {
+    return this.emFila(() => this.removerTravas());
+  }
+
   private emFila<T>(tarefa: () => Promise<T>): Promise<T> {
     const resultado = this.fila.then(tarefa);
     this.fila = resultado.catch(() => {});
@@ -129,8 +137,17 @@ export class Publicador {
       ambiente,
       limiteMs: LIMITE_DO_GIT_MS,
     });
+    if (codigo === CODIGO_DO_PRAZO) await this.removerTravas();
     if (codigo !== 0) throw new Error(`Falha em "git ${argumentos}", em ${pasta}: ${saida.trim()}`);
     return saida.trim();
+  }
+
+  /** Um git encerrado à força deixa o index.lock, e todos os seguintes se recusam a trabalhar. */
+  private async removerTravas(): Promise<void> {
+    for (const pasta of [this.ambiente.projeto, this.ambiente.rascunho]) {
+      const { codigo, saida } = await this.ambiente.executar(DESTRAVAR, { pasta, limiteMs: LIMITE_DO_GIT_MS });
+      if (codigo !== 0) console.error(`O index.lock de ${pasta} não pôde ser removido:`, saida.trim());
+    }
   }
 
   private publicado(): Promise<string> {

@@ -31,6 +31,7 @@ class PublicadorFalso {
   }
   haMudancaNaoPublicada = () => this.emFila(() => this.sobra);
   descartarRascunho = () => this.emFila(() => { this.descartes++; this.sobra = false; });
+  destravar = async () => {};
 }
 
 let pasta: string;
@@ -670,6 +671,17 @@ describe('assinatura', () => {
 });
 
 describe('reabertura', () => {
+  it('destrava o git antes de descartar o que ficou pela metade, e só ao abrir', async () => {
+    writeFileSync(join(pasta, 'eventos.jsonl'),
+      `${JSON.stringify({ n: 1, quando: new Date().toISOString(), tipo: 'pedido', texto: 'x' })}\n`);
+    const descartesAoDestravar: number[] = [];
+    publicador.destravar = async () => void descartesAoDestravar.push(publicador.descartes);
+    roteiros = [simples(0.1)];
+    await pedir(await abrir());
+    expect(descartesAoDestravar).toEqual([0]);
+    expect(publicador.descartes).toBe(1);
+  });
+
   it('mantém `n`, custo e sessão', async () => {
     roteiros = [simples(0.25), simples(0.75)];
     await pedir(await abrir());

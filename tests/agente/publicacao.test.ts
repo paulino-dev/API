@@ -628,6 +628,50 @@ describe('rascunho', () => {
   });
 });
 
+describe('index.lock deixado por um git encerrado', () => {
+  const travas = () => [join(projeto, '.git/index.lock'), join(raiz, 'projeto/.git/worktrees/rascunho/index.lock')];
+  const travar = () => { for (const trava of travas()) writeFileSync(trava, ''); };
+  const restantes = () => travas().filter((trava) => existsSync(trava));
+
+  it('ao abrir, sai das duas árvores, e nada mais muda', async () => {
+    gravar(rascunho, 'tela.txt', 'título novo\n');
+    travar();
+    const publicador = criar();
+    await expect(publicador.publicar('Troca')).rejects.toThrow('index.lock');
+    await publicador.destravar();
+    expect(restantes()).toEqual([]);
+    expect(ler(rascunho, 'tela.txt')).toBe('título novo\n');
+    expect(await publicador.publicar('Troca')).toEqual({ situacao: 'publicada' });
+  });
+
+  it('sem trava, não faz nada', async () => {
+    await criar().destravar();
+    await tudoVoltouAo(inicio);
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it('depois de um git encerrado pelo prazo, a operação falha, e a seguinte funciona', async () => {
+    gravar(rascunho, 'tela.txt', 'título novo\n');
+    let encerrar = true;
+    simulados['git add -A'] = (opcoes) => {
+      if (!encerrar) return noShell('git add -A', opcoes);
+      encerrar = false;
+      travar();
+      return { codigo: 124, saida: 'O comando não terminou em 60 s e foi encerrado.' };
+    };
+    const publicador = criar();
+    await expect(publicador.publicar('Troca')).rejects.toThrow('não terminou');
+    expect(restantes()).toEqual([]);
+    expect(await publicador.publicar('Troca')).toEqual({ situacao: 'publicada' });
+  });
+
+  it('o git que falha por outro motivo não tira a trava, que pode ser de um git em andamento', async () => {
+    travar();
+    await expect(criar().descartarRascunho()).rejects.toThrow('index.lock');
+    expect(restantes()).toHaveLength(2);
+  });
+});
+
 describe('fila', () => {
   it('uma chamada só começa quando a anterior termina, mesmo que ela falhe', async () => {
     const publicador = criar();
