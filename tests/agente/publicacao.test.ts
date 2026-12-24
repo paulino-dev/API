@@ -297,7 +297,7 @@ describe('volta automática', () => {
       noBanco = { pasta, ambiente, codigoNovo: existe(rascunho, MIGRATION) && existe(projeto, MIGRATION) };
       return ok();
     };
-    expect(await criar().publicar('Campo')).toEqual({ situacao: 'nao-subiu', registro: 'linha do registro' });
+    expect(await criar().publicar('Campo')).toEqual({ situacao: 'nao-subiu', registro: 'linha do registro', voltou: true });
     expect(noBanco).toEqual({ pasta: rascunho, ambiente: { COMMIT_ANTERIOR: inicio }, codigoNovo: true });
     await tudoVoltouAo(inicio);
     const ordem = chamadas.map((c) => c.comando).filter((c) => c in simulados);
@@ -307,7 +307,7 @@ describe('volta automática', () => {
   it('sem migration, não mexe no banco', async () => {
     gravar(rascunho, 'tela.txt', 'x');
     responde = () => ler(projeto, 'tela.txt') !== 'x';
-    expect(await criar().publicar('x')).toEqual({ situacao: 'nao-subiu', registro: 'linha do registro' });
+    expect(await criar().publicar('x')).toEqual({ situacao: 'nao-subiu', registro: 'linha do registro', voltou: true });
     expect(vezes('voltar-banco')).toBe(0);
     expect(vezes(REINICIO)).toBe(1); // só o de reserva, na ida
     await tudoVoltouAo(inicio);
@@ -318,16 +318,20 @@ describe('volta automática', () => {
     responde = () => false;
     simulados['voltar-banco'] = () => ({ codigo: 1, saida: 'banco recusou' });
     const resultado = await criar().publicar('Campo');
-    expect(resultado).toMatchObject({ situacao: 'nao-subiu', registro: expect.stringContaining('linha do registro') });
+    expect(resultado).toMatchObject({
+      situacao: 'nao-subiu', voltou: false, registro: expect.stringContaining('linha do registro'),
+    });
     expect(resultado).toMatchObject({ registro: expect.stringMatching(/banco não pôde ser desfeito[^]*banco recusou/) });
     expect(existe(projeto, MIGRATION)).toBe(true);
     expect(existe(rascunho, MIGRATION)).toBe(true);
   });
 
-  it('avisa no registro se nem a versão anterior responde', async () => {
+  it('avisa se nem a versão anterior responde', async () => {
     gravar(rascunho, 'tela.txt', 'x');
     responde = () => false;
-    expect(await criar().publicar('x')).toMatchObject({ registro: expect.stringContaining('versão anterior') });
+    expect(await criar().publicar('x')).toMatchObject({
+      situacao: 'nao-subiu', voltou: false, registro: expect.stringContaining('versão anterior'),
+    });
     await tudoVoltouAo(inicio);
   });
 });

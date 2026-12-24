@@ -15,7 +15,8 @@ export type ResultadoDaPublicacao =
   | { situacao: 'publicada' }
   | { situacao: 'sem-mudanca' }
   | { situacao: 'nao-compila'; erros: string }
-  | { situacao: 'nao-subiu'; registro: string };
+  // `voltou`: o código anterior foi restaurado e a aplicação voltou a responder.
+  | { situacao: 'nao-subiu'; registro: string; voltou: boolean };
 
 export interface PrazosDaPublicacao {
   semReinicioMs: number; // quanto o `dotnet watch` tem para aplicar a mudança sozinho
@@ -83,7 +84,7 @@ export class Publicador {
       await this.git(projeto, `merge -q --ff-only ${commit}`);
 
       if (await this.conferir(await this.pedeReinicio(anterior, commit))) return { situacao: 'publicada' };
-      return { situacao: 'nao-subiu', registro: await this.voltarDaFalha(commit, anterior) };
+      return { situacao: 'nao-subiu', ...(await this.voltarDaFalha(commit, anterior)) };
     });
   }
 
@@ -198,7 +199,7 @@ export class Publicador {
   }
 
   /** Devolve o registro da versão que não subiu, com o que o agente precisa saber da volta. */
-  private async voltarDaFalha(commit: string, anterior: string): Promise<string> {
+  private async voltarDaFalha(commit: string, anterior: string): Promise<{ registro: string; voltou: boolean }> {
     const { saida } = await this.ambiente.executar(LER_REGISTRO, {
       pasta: this.ambiente.projeto,
       limiteMs: LIMITE_DO_REGISTRO_MS,
@@ -206,13 +207,14 @@ export class Publicador {
     const registro = saida.trim();
     const volta = await this.voltar(commit, anterior);
     if (!volta.voltou) {
-      return (
-        `${registro}\n\nO banco não pôde ser desfeito, e por isso o código NÃO voltou à versão anterior: ` +
-        `a mudança continua publicada e no rascunho.\n${ultimasLinhas(volta.saida)}`
-      ).trim();
+      const aviso =
+        'O banco não pôde ser desfeito, e por isso o código NÃO voltou à versão anterior: ' +
+        'a mudança continua publicada e no rascunho.';
+      return { registro: `${registro}\n\n${aviso}\n${ultimasLinhas(volta.saida)}`.trim(), voltou: false };
     }
-    if (await this.conferir(await this.pedeReinicio(anterior, commit))) return registro;
-    return `${registro}\n\nO código voltou à versão anterior, mas a aplicação ainda não respondeu.`.trim();
+    if (await this.conferir(await this.pedeReinicio(anterior, commit))) return { registro, voltou: true };
+    const aviso = 'O código voltou à versão anterior, mas a aplicação ainda não respondeu.';
+    return { registro: `${registro}\n\n${aviso}`.trim(), voltou: false };
   }
 
   private async conferir(reiniciar: boolean): Promise<boolean> {
