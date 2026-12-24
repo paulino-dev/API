@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { lerObjetoJson } from './json.js';
 
 export interface Projeto {
   id: string;
@@ -49,11 +49,7 @@ function lerPorta(valor: string | undefined): number {
 }
 
 function lerProjeto(caminho: string): Projeto {
-  const dados = lerJson(caminho);
-  if (typeof dados !== 'object' || dados === null || Array.isArray(dados)) {
-    throw new Error(`O arquivo do projeto deve conter um objeto JSON: ${caminho}`);
-  }
-  const campos = dados as Record<string, unknown>;
+  const campos = lerObjetoJson(caminho, 'do projeto');
 
   function exigirCampo(nome: keyof Projeto): string {
     const valor = campos[nome];
@@ -77,18 +73,4 @@ function lerProjeto(caminho: string): Projeto {
     );
   }
   return projeto;
-}
-
-function lerJson(caminho: string): unknown {
-  let texto: string;
-  try {
-    texto = readFileSync(caminho, 'utf8');
-  } catch (erro) {
-    throw new Error(`Não foi possível ler o arquivo do projeto: ${caminho}`, { cause: erro });
-  }
-  try {
-    return JSON.parse(texto);
-  } catch (erro) {
-    throw new Error(`O arquivo do projeto não é um JSON válido: ${caminho}`, { cause: erro });
-  }
 }

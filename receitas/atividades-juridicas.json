@@ -1,0 +1,24 @@
+{
+  "imagemBase": "images:ubuntu/24.04",
+  "preparo": [
+    "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y git curl ca-certificates libicu74 docker.io docker-compose-v2",
+    "curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh && bash /tmp/dotnet-install.sh --channel 10.0 --install-dir /usr/local/dotnet && ln -sf /usr/local/dotnet/dotnet /usr/local/bin/dotnet",
+    "systemctl enable --now docker && usermod -aG docker sala && docker pull postgres:17-alpine"
+  ],
+  "variaveis": {
+    "ASPNETCORE_ENVIRONMENT": "Development",
+    "ASPNETCORE_URLS": "http://0.0.0.0:5133",
+    "ProxyReverso__ConfiarNosCabecalhos": "true",
+    "DOTNET_WATCH_RESTART_ON_RUDE_EDIT": "1",
+    "DOTNET_WATCH_SUPPRESS_LAUNCH_BROWSER": "1",
+    "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
+    "DOTNET_NOLOGO": "1"
+  },
+  "servicos": [
+    "docker compose up -d",
+    "until docker compose exec -T banco pg_isready -U atividades; do sleep 1; done"
+  ],
+  "comando": "dotnet watch --non-interactive run --project src/AtividadesJuridicas.Web --no-launch-profile",
+  "porta": 5133,
+  "prontidao": { "caminho": "/conta/entrar", "status": 200, "limiteSegundos": 600 }
+}

@@ -1,0 +1,66 @@
+import { eObjeto, lerObjetoJson } from './json.js';
+
+export interface Receita {
+  imagemBase: string;                 // imagem Incus de partida
+  preparo: string[];                  // comandos como root, na construção da imagem base
+  variaveis: Record<string, string>;  // ambiente da aplicação
+  servicos: string[];                 // comandos do usuário sala, na pasta do projeto, antes da aplicação
+  comando: string;                    // sobe a aplicação em modo desenvolvimento
+  porta: number;
+  prontidao: { caminho: string; status: number; limiteSegundos: number };
+}
+
+export function lerReceita(caminho: string): Receita {
+  const campos = lerObjetoJson(caminho, 'da receita');
+
+  function invalido(campo: string): Error {
+    return new Error(`Campo obrigatório "${campo}" ausente ou inválido no arquivo da receita: ${caminho}`);
+  }
+
+  function texto(valor: unknown, campo: string): string {
+    if (typeof valor !== 'string' || !valor) throw invalido(campo);
+    return valor;
+  }
+
+  function inteiro(valor: unknown, campo: string, minimo: number, maximo: number): number {
+    if (typeof valor !== 'number' || !Number.isInteger(valor) || valor < minimo || valor > maximo) {
+      throw invalido(campo);
+    }
+    return valor;
+  }
+
+  function comandos(valor: unknown, campo: string): string[] {
+    if (!Array.isArray(valor)) throw invalido(campo);
+    return valor.map((item) => texto(item, campo));
+  }
+
+  function objeto(valor: unknown, campo: string): Record<string, unknown> {
+    if (!eObjeto(valor)) throw invalido(campo);
+    return valor;
+  }
+
+  // Uma variável pode ser definida como texto vazio.
+  function variaveis(valor: unknown): Record<string, string> {
+    const pares = Object.entries(objeto(valor, 'variaveis')).map(([nome, conteudo]) => {
+      if (typeof conteudo !== 'string') throw invalido(`variaveis.${nome}`);
+      return [nome, conteudo] as const;
+    });
+    return Object.fromEntries(pares);
+  }
+
+  const prontidao = objeto(campos.prontidao, 'prontidao');
+
+  return {
+    imagemBase: texto(campos.imagemBase, 'imagemBase'),
+    preparo: comandos(campos.preparo, 'preparo'),
+    variaveis: variaveis(campos.variaveis),
+    servicos: comandos(campos.servicos, 'servicos'),
+    comando: texto(campos.comando, 'comando'),
+    porta: inteiro(campos.porta, 'porta', 1, 65535),
+    prontidao: {
+      caminho: texto(prontidao.caminho, 'prontidao.caminho'),
+      status: inteiro(prontidao.status, 'prontidao.status', 100, 599),
+      limiteSegundos: inteiro(prontidao.limiteSegundos, 'prontidao.limiteSegundos', 1, Number.MAX_SAFE_INTEGER),
+    },
+  };
+}
