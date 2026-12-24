@@ -3,19 +3,29 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { extname, join, sep } from 'node:path';
 import type { Duplex } from 'node:stream';
+import type { Chat } from './chat/chat.js';
+import { rotasDoChat } from './chat/rotas.js';
 import type { Configuracao } from './config.js';
+import { LimiteDeTentativas } from './limite-de-tentativas.js';
 import { criarProxy } from './proxy/proxy.js';
+import { responderJson } from './resposta-json.js';
 import { ErroDeSalaExistente, type Endereco, type GerenteDeSalas, type Sala, type SalaComEndereco } from './salas/gerente.js';
 
 export interface DependenciasDoServidor {
   configuracao: Configuracao;
   gerente: GerenteDeSalas;
+  chat: Chat;
   verificarProntidao: (endereco: Endereco, caminho: string) => Promise<number | undefined>; // status HTTP
   caminhoDeProntidao: string;
   statusDeProntidao: number;
   pastaPublica: string;
   prazoDaConsultaMs?: number; // das consultas ao Incus: a do endereço da sala e a do GET da sala
+  intervaloDoComentarioMs?: number; // no SSE do chat
+  limite?: LimiteDeTentativas; // de login
 }
+
+interface SalaPronta { sala: Sala; endereco: Endereco }
+interface Recusa { status: string; erro: string; cabecalhos: Record<string, string> }
 
 const PREFIXO = '/_plataforma/';
 const PAGINA_INICIAL = 'sala.html';
@@ -38,9 +48,10 @@ type Metodos = Record<string, () => Promise<void>>;
 export function criarServidor(d: DependenciasDoServidor): Server {
   const { gerente, configuracao } = d;
   const autorizado = criarVerificadorDeLogin(configuracao.usuario, configuracao.senha);
+  const limite = d.limite ?? new LimiteDeTentativas();
   // A memória é uma só porque a sala ativa é a mesma para todos; com uma sala por sessão, será uma por sala.
   const destino = memorizarDestino(VALIDADE_DO_DESTINO_MS, consultarDestino);
-  const proxy = criarProxy(destino.obter);
+  const proxy = criarProxy(async (req) => (await destino.obter(req))?.endereco);
 
   // Recebe a requisição porque a escolha passará a depender da sessão; por ora, só existe uma sala.
   async function consultarSalaAtiva(_req: IncomingMessage): Promise<SalaComEndereco | undefined> {
@@ -54,12 +65,15 @@ export function criarServidor(d: DependenciasDoServidor): Server {
   }
 
   // Sem o prazo, uma consulta presa prenderia todos os pedidos que a compartilham.
-  async function consultarDestino(req: IncomingMessage): Promise<Endereco | undefined> {
+  async function consultarDestino(req: IncomingMessage): Promise<SalaPronta | undefined> {
     const prazoMs = d.prazoDaConsultaMs ?? PRAZO_DA_CONSULTA_MS;
     try {
       return await comLimite(
         prazoMs,
-        async () => (await consultarSalaAtiva(req))?.endereco,
+        async () => {
+          const ativa = await consultarSalaAtiva(req);
+          return ativa?.endereco && { sala: ativa.sala, endereco: ativa.endereco };
+        },
         () => { throw new Error(`a consulta não terminou em ${prazoMs} ms`); },
       );
     } catch (erro) {
@@ -83,18 +97,42 @@ export function criarServidor(d: DependenciasDoServidor): Server {
   }
 
   async function aplicacaoPronta(req: IncomingMessage): Promise<boolean> {
-    const endereco = await comLimite(LIMITE_DA_SAUDE_MS, () => destino.obter(req), () => undefined);
-    if (!endereco) return false;
+    const pronta = await comLimite(LIMITE_DA_SAUDE_MS, () => destino.obter(req), () => undefined);
+    if (!pronta) return false;
     const status = await comLimite(
       LIMITE_DA_SAUDE_MS,
-      () => d.verificarProntidao(endereco, d.caminhoDeProntidao).catch(() => undefined),
+      () => d.verificarProntidao(pronta.endereco, d.caminhoDeProntidao).catch(() => undefined),
       () => undefined,
     );
     return status === d.statusDeProntidao;
   }
 
+  /** O motivo de não atender, ou `undefined` se o login está certo. */
+  function recusaDoLogin(req: IncomingMessage): Recusa | undefined {
+    const origem = origemDe(req);
+    if (limite.bloqueado(origem)) {
+      return {
+        status: '429 Too Many Requests',
+        erro: 'Muitas tentativas de login. Espere alguns minutos e tente de novo.',
+        cabecalhos: { 'Retry-After': String(limite.segundosDeEspera(origem)) },
+      };
+    }
+    if (autorizado(req)) {
+      limite.acertou(origem);
+      return undefined;
+    }
+    // A primeira visita do navegador vem sem o cabeçalho, e não é uma tentativa.
+    if (req.headers.authorization) limite.falhou(origem);
+    return { status: '401 Unauthorized', erro: 'Informe usuário e senha.', cabecalhos: { 'WWW-Authenticate': DESAFIO } };
+  }
+
   function rotasDaApi(req: IncomingMessage, res: ServerResponse): Record<string, Metodos> {
     return {
+      ...rotasDoChat(
+        { chat: d.chat, salaPronta: () => destino.obter(req), intervaloDoComentarioMs: d.intervaloDoComentarioMs },
+        req,
+        res,
+      ),
       'api/sala': {
         async GET() {
           const prazoMs = d.prazoDaConsultaMs ?? PRAZO_DA_CONSULTA_MS;
@@ -120,7 +158,9 @@ export function criarServidor(d: DependenciasDoServidor): Server {
         async DELETE() {
           await mudandoASala(async () => {
             const ativa = await consultarSalaAtiva(req);
-            if (ativa) await gerente.destruir(ativa.sala.id);
+            if (!ativa) return;
+            await gerente.destruir(ativa.sala.id);
+            d.chat.encerrar(ativa.sala.id);
           });
           res.writeHead(204).end();
         },
@@ -152,9 +192,8 @@ export function criarServidor(d: DependenciasDoServidor): Server {
 
   async function atender(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
-      if (!autorizado(req)) {
-        return responderJson(res, 401, { erro: 'Informe usuário e senha.' }, { 'WWW-Authenticate': DESAFIO });
-      }
+      const recusa = recusaDoLogin(req);
+      if (recusa) return responderJson(res, parseInt(recusa.status), { erro: recusa.erro }, recusa.cabecalhos);
       const caminho = tirarOrigem(req.url!);
       if (caminho.startsWith(PREFIXO)) {
         return await atenderPlataforma(req, res, caminho.slice(PREFIXO.length).replace(/[?#].*$/s, ''));
@@ -175,7 +214,8 @@ export function criarServidor(d: DependenciasDoServidor): Server {
   async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabeca: Buffer): Promise<void> {
     socket.on('error', () => {}); // sem ouvinte, a queda do cliente derrubaria o processo
     try {
-      if (!autorizado(req)) return recusarUpgrade(socket, '401 Unauthorized', `WWW-Authenticate: ${DESAFIO}\r\n`);
+      const recusa = recusaDoLogin(req);
+      if (recusa) return recusarUpgrade(socket, recusa.status, recusa.cabecalhos);
       const caminho = tirarOrigem(req.url!);
       if (caminho.startsWith(PREFIXO)) return recusarUpgrade(socket, '404 Not Found');
       req.url = caminho;
@@ -200,6 +240,14 @@ function criarVerificadorDeLogin(usuario: string, senha: string): (req: Incoming
     const [, base64] = /^Basic +([a-z\d+/]+={0,2})$/i.exec(req.headers.authorization ?? '') ?? [];
     return base64 !== undefined && timingSafeEqual(hash(Buffer.from(base64, 'base64')), esperado);
   };
+}
+
+/**
+ * O último endereço de X-Forwarded-For é o que o túnel acrescentou; os anteriores, quem pede escolhe. Só dá para
+ * confiar nele porque a plataforma escuta em 127.0.0.1: de fora, ninguém chega aqui sem passar pelo túnel.
+ */
+function origemDe({ headers, socket }: IncomingMessage): string {
+  return String(headers['x-forwarded-for'] ?? '').split(',').at(-1)!.trim() || (socket.remoteAddress ?? '');
 }
 
 /**
@@ -256,23 +304,23 @@ async function localizarArquivo(pasta: string, recurso: string): Promise<string 
 }
 
 /**
- * Compartilha a consulta em andamento e guarda o resultado por `validadeMs`. Vencido o prazo, um
- * endereço conhecido continua valendo enquanto é conferido em segundo plano, e só o resultado de uma
+ * Compartilha a consulta em andamento e guarda o resultado por `validadeMs`. Vencido o prazo, a
+ * sala conhecida continua valendo enquanto é conferida em segundo plano, e só o resultado de uma
  * consulta concluída o troca: com o Incus lento ou fora do ar, a aplicação da sala segue acessível.
  */
-function memorizarDestino(validadeMs: number, consultar: (req: IncomingMessage) => Promise<Endereco | undefined>) {
-  interface Registro { endereco?: Endereco; consulta?: Promise<Endereco | undefined>; venceEm: number }
+function memorizarDestino(validadeMs: number, consultar: (req: IncomingMessage) => Promise<SalaPronta | undefined>) {
+  interface Registro { pronta?: SalaPronta; consulta?: Promise<SalaPronta | undefined>; venceEm: number }
   let atual: Registro = { venceEm: 0 };
 
   // Só altera o registro que recebeu: a que termina depois do descarte não volta a valer.
-  async function atualizar(registro: Registro, req: IncomingMessage): Promise<Endereco | undefined> {
+  async function atualizar(registro: Registro, req: IncomingMessage): Promise<SalaPronta | undefined> {
     try {
-      registro.endereco = await consultar(req);
+      registro.pronta = await consultar(req);
       registro.venceEm = performance.now() + validadeMs;
-      return registro.endereco;
+      return registro.pronta;
     } catch (erro) {
       // Sem endereço conhecido, o próximo pedido já tenta de novo.
-      registro.venceEm = registro.endereco ? performance.now() + validadeMs : 0;
+      registro.venceEm = registro.pronta ? performance.now() + validadeMs : 0;
       throw erro;
     } finally {
       registro.consulta = undefined;
@@ -280,13 +328,13 @@ function memorizarDestino(validadeMs: number, consultar: (req: IncomingMessage) 
   }
 
   return {
-    async obter(req: IncomingMessage): Promise<Endereco | undefined> {
+    async obter(req: IncomingMessage): Promise<SalaPronta | undefined> {
       const registro = atual;
       if (!registro.consulta && performance.now() >= registro.venceEm) {
         registro.consulta = atualizar(registro, req);
         registro.consulta.catch(() => {}); // em segundo plano, ninguém espera por ela
       }
-      return registro.endereco ?? registro.consulta;
+      return registro.pronta ?? registro.consulta;
     },
     descartar(): void {
       atual = { venceEm: 0 };
@@ -307,17 +355,7 @@ async function comLimite<T>(limiteMs: number, tarefa: () => Promise<T>, aoVencer
   }
 }
 
-function responderJson(res: ServerResponse, status: number, dados: unknown, cabecalhos: Record<string, string> = {}): void {
-  const corpo = JSON.stringify(dados);
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(corpo),
-    'Cache-Control': 'no-store',
-    ...cabecalhos,
-  });
-  res.end(corpo);
-}
-
-function recusarUpgrade(socket: Duplex, status: string, cabecalhos = ''): void {
-  socket.end(`HTTP/1.1 ${status}\r\n${cabecalhos}Connection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
+function recusarUpgrade(socket: Duplex, status: string, cabecalhos: Record<string, string> = {}): void {
+  const linhas = Object.entries(cabecalhos).map(([nome, valor]) => `${nome}: ${valor}\r\n`).join('');
+  socket.end(`HTTP/1.1 ${status}\r\n${linhas}Connection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
 }

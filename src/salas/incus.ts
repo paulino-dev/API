@@ -135,12 +135,12 @@ export class ClienteIncus {
     return this.incus([...argumentos, '--', ...comandoNaVm], limiteLocalMs);
   }
 
-  // Como `executar`, mas lança quando o comando termina com código diferente de 0.
-  async executarComSucesso(nome: string, comando: string, opcoes: OpcoesDeExecucao = {}): Promise<void> {
+  // Como `executar`, mas lança quando o comando termina com código diferente de 0. Devolve a saída padrão.
+  async executarComSucesso(nome: string, comando: string, opcoes: OpcoesDeExecucao = {}): Promise<string> {
     const { limiteMs = Infinity } = opcoes;
     const inicio = Date.now();
     const resultado = await this.executar(nome, comando, opcoes);
-    if (resultado.codigo === 0) return;
+    if (resultado.codigo === 0) return resultado.saida;
     // O código do `timeout` (124 ou 137) não serve para distinguir: o próprio comando pode devolvê-lo.
     if (Date.now() - inicio >= limiteMs) {
       const saida = [resultado.saida, resultado.erro]

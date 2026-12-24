@@ -1,6 +1,7 @@
 import { executarProcesso } from '../comando.js';
 import { carregarConfiguracao } from '../config.js';
 import { lerReceita } from '../receita.js';
+import { empacotarAgente } from '../salas/agente.js';
 import { obterCodigo } from '../salas/codigo.js';
 import { construirImagemBase } from '../salas/imagem-base.js';
 import { ClienteIncus } from '../salas/incus.js';
@@ -22,6 +23,7 @@ try {
     projeto.id,
     lerReceita(projeto.receita),
     () => obterCodigo(executarProcesso, projeto, tokenDoGitHub, pastaDeDados),
+    (destino) => empacotarAgente(executarProcesso, destino),
     (mensagem) => console.log(`[${tempoDecorrido()}] ${mensagem}`),
   );
 } catch (erro) {

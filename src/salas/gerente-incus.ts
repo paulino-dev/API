@@ -1,9 +1,17 @@
 import { randomBytes } from 'node:crypto';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Projeto } from '../config.js';
+import { comPastaTemporaria } from '../pasta-temporaria.js';
 import type { Receita } from '../receita.js';
+import {
+  DEPENDENCIAS_DIFERENTES,
+  ENVIOS,
+  INICIO_DO_AGENTE,
+  INSTALACAO_DO_AGENTE,
+  PREPARO_DO_ENVIO,
+  UNIDADE_DO_AGENTE,
+} from './agente.js';
 import type { CodigoObtido } from './codigo.js';
 import { eIdDeSala, lerSala, nomeDaInstancia, paraConfiguracao, resumirFalha } from './configuracao-da-sala.js';
 import {
@@ -30,9 +38,17 @@ const LIMITE_DO_AGENTE_MS = 180_000;
 const PRAZO_DO_SERVICO_MS = 300_000;
 const INTERVALO_DA_PRONTIDAO_MS = 2000;
 const LINHAS_DO_REGISTRO = 40;
+const PRAZO_DO_AGENTE_MS = 20_000;
+const INTERVALO_DO_AGENTE_MS = 500;
 
 const ROTEIRO_NA_VM = '/srv/iniciar-aplicacao.sh';
 const UNIDADE_DA_APLICACAO = 'api-app';
+
+export interface ServicoDoAgente {
+  empacotar: (destino: string) => Promise<void>;
+  montarAmbiente: (salaId: string) => string; // conteúdo do EnvironmentFile, com a chave e o token
+  responde: (host: string, salaId: string) => Promise<boolean>;
+}
 
 export interface DependenciasDoGerente {
   incus: ClienteIncus;
@@ -40,6 +56,8 @@ export interface DependenciasDoGerente {
   receita: Receita;
   obterCodigo: () => Promise<CodigoObtido>;
   verificarProntidao: (endereco: Endereco, caminho: string) => Promise<number | undefined>; // status HTTP
+  agente: ServicoDoAgente;
+  aoFicarPronta?: (sala: Sala, endereco: Endereco) => void;
   agora?: () => number;
   prazoDoServicoMs?: number; // de cada comando de `servicos`
 }
@@ -179,9 +197,11 @@ export class GerenteIncus implements GerenteDeSalas {
       await this.montarVm(montagem);
       await this.montarCodigo(montagem);
       await this.montarServicos(montagem);
-      await this.montarAplicacao(montagem);
+      const endereco = await this.montarAplicacao(montagem);
+      await this.montarAgente(montagem, endereco);
       await this.gravar(montagem, { estado: 'pronta' });
       this.entregarAInstancia(montagem);
+      this.avisarQueFicouPronta(montagem, endereco);
     } catch (erro) {
       await this.registrarFalha(montagem, erro);
     }
@@ -247,7 +267,7 @@ export class GerenteIncus implements GerenteDeSalas {
     await this.gravarTempo(montagem, 'servicos', inicio);
   }
 
-  private async montarAplicacao(montagem: Montagem): Promise<void> {
+  private async montarAplicacao(montagem: Montagem): Promise<Endereco> {
     const nome = this.nome(montagem.sala.id);
     await this.gravar(montagem, { etapa: 'aplicacao' });
     await this.passo(montagem, () => this.enviarRoteiro(nome));
@@ -255,37 +275,86 @@ export class GerenteIncus implements GerenteDeSalas {
     const variaveis = Object.entries({ HOME: `/home/${USUARIO_DA_SALA.nome}`, ...this.d.receita.variaveis })
       .map(([variavel, valor]) => `--setenv ${escaparParaShell(`${variavel}=${valor}`)}`)
       .join(' ');
-    // O `dotnet watch` ignora o SIGTERM; sem este prazo, cada reinício esperaria os 90 s padrão do systemd.
+    // O `dotnet watch` ignora o SIGTERM e o SIGINT: cada reinício espera este prazo inteiro, até o SIGKILL.
     await this.passo(montagem, () =>
       this.incus.executarComSucesso(
         nome,
         `systemd-run --unit ${UNIDADE_DA_APLICACAO} --uid ${USUARIO_DA_SALA.nome} ` +
-          `--property TimeoutStopSec=10 ${variaveis} ` +
+          `--property TimeoutStopSec=3 ${variaveis} ` +
           `/bin/bash -l ${ROTEIRO_NA_VM}`,
       ),
     );
-    await this.aguardarProntidao(montagem, nome);
+    const endereco = await this.aguardarProntidao(montagem, nome);
     await this.gravarTempo(montagem, 'aplicacao', inicio);
+    return endereco;
+  }
+
+  // Uma falha aqui não derruba a sala: a aplicação funciona, e o chat mostra que o agente está indisponível.
+  private async montarAgente(montagem: Montagem, { host }: Endereco): Promise<void> {
+    const { id } = montagem.sala;
+    try {
+      await this.instalarAgente(montagem);
+      await this.passo(montagem, () => this.incus.executarComSucesso(this.nome(id), INICIO_DO_AGENTE));
+      const prazo = this.agora() + PRAZO_DO_AGENTE_MS;
+      while (!(await this.passo(montagem, () => this.d.agente.responde(host, id)))) {
+        if (this.agora() >= prazo) {
+          throw new Error(`não respondeu em ${PRAZO_DO_AGENTE_MS / 1000} s. Veja journalctl -u ${UNIDADE_DO_AGENTE} na VM`);
+        }
+        await new Promise((resolver) => setTimeout(resolver, INTERVALO_DO_AGENTE_MS));
+      }
+    } catch (erro) {
+      if (montagem.cancelada) throw erro;
+      console.error('O agente da sala %s não iniciou: %s', id, resumirFalha(erro));
+    }
+  }
+
+  // A chave e o token só existem em arquivos: os argumentos ficam visíveis no `ps` e nas mensagens de erro.
+  private async instalarAgente(montagem: Montagem): Promise<void> {
+    const { id } = montagem.sala;
+    const nome = this.nome(id);
+    await this.passo(montagem, () => this.incus.executarComSucesso(nome, PREPARO_DO_ENVIO));
+    await comPastaTemporaria('api-agente-', async (pasta) => {
+      const pacote = join(pasta, 'agente.tar.gz');
+      const ambiente = join(pasta, 'api-agente.env');
+      await this.d.agente.empacotar(pacote);
+      await writeFile(ambiente, this.d.agente.montarAmbiente(id), { mode: 0o600 });
+      await this.passo(montagem, () => this.incus.enviarArquivo(nome, pacote, ENVIOS.pacote));
+      await this.passo(montagem, () => this.incus.enviarArquivo(nome, ambiente, ENVIOS.ambiente));
+    });
+    const saida = await this.passo(montagem, () => this.incus.executarComSucesso(nome, INSTALACAO_DO_AGENTE));
+    if (saida.includes(DEPENDENCIAS_DIFERENTES)) {
+      console.error(
+        'Sala %s: as dependências do agente mudaram desde a imagem base. Refaça-a com `npm run imagem-base`.', id,
+      );
+    }
+  }
+
+  private avisarQueFicouPronta({ sala, cancelada }: Montagem, endereco: Endereco): void {
+    if (cancelada) return;
+    try {
+      this.d.aoFicarPronta?.(structuredClone(sala), endereco);
+    } catch (erro) {
+      console.error('Falha ao começar a acompanhar a sala %s:', sala.id, erro);
+    }
   }
 
   // O comando da receita vai num arquivo para não depender de aspas aninhadas.
   private async enviarRoteiro(nome: string): Promise<void> {
-    const pasta = await mkdtemp(join(tmpdir(), 'api-roteiro-'));
-    try {
+    await comPastaTemporaria('api-roteiro-', async (pasta) => {
       const roteiro = join(pasta, 'iniciar-aplicacao.sh');
       await writeFile(roteiro, `#!/bin/bash\ncd ${PASTA_DO_PROJETO}\nexec ${this.d.receita.comando}\n`);
       // O envio mantém as permissões, e quem lê o arquivo na VM é outro usuário.
       await chmod(roteiro, 0o644);
       await this.incus.enviarArquivo(nome, roteiro, ROTEIRO_NA_VM);
-    } finally {
-      await rm(pasta, { recursive: true, force: true });
-    }
+    });
   }
 
-  private async aguardarProntidao(montagem: Montagem, nome: string): Promise<void> {
+  private async aguardarProntidao(montagem: Montagem, nome: string): Promise<Endereco> {
     const { caminho, status, limiteSegundos } = this.d.receita.prontidao;
     const prazo = this.agora() + limiteSegundos * 1000;
-    while ((await this.passo(montagem, () => this.consultarProntidao(nome))) !== status) {
+    for (;;) {
+      const resposta = await this.passo(montagem, () => this.consultarProntidao(nome));
+      if (resposta?.status === status) return resposta.endereco;
       if (this.agora() >= prazo) {
         const comando = `journalctl -u ${UNIDADE_DA_APLICACAO} -n ${LINHAS_DO_REGISTRO} --no-pager`;
         const { saida, erro } = await this.passo(montagem, () => this.incus.executar(nome, comando));
@@ -300,10 +369,10 @@ export class GerenteIncus implements GerenteDeSalas {
   }
 
   // Qualquer falha na consulta quer dizer "ainda não".
-  private async consultarProntidao(nome: string): Promise<number | undefined> {
+  private async consultarProntidao(nome: string): Promise<{ endereco: Endereco; status?: number } | undefined> {
     try {
       const endereco = this.paraEndereco(await this.incus.ipv4(nome));
-      return endereco && (await this.d.verificarProntidao(endereco, this.d.receita.prontidao.caminho));
+      return endereco && { endereco, status: await this.d.verificarProntidao(endereco, this.d.receita.prontidao.caminho) };
     } catch {
       return undefined;
     }

@@ -7,9 +7,14 @@ import { join } from 'node:path';
 import { buffer } from 'node:stream/consumers';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
+import type { EventoGuardado } from '../agente/src/protocolo.ts';
+import { Chat } from '../src/chat/chat.js';
+import { ClienteDoAgente } from '../src/chat/cliente-do-agente.js';
 import type { Configuracao } from '../src/config.js';
+import { LimiteDeTentativas } from '../src/limite-de-tentativas.js';
 import { ErroDeSalaExistente, type Endereco, type GerenteDeSalas, type Sala, type SalaComEndereco } from '../src/salas/gerente.js';
-import { criarServidor } from '../src/servidor.js';
+import { criarServidor, type DependenciasDoServidor } from '../src/servidor.js';
+import { ConversaFalsa, pedido as eventoDePedido, subirServico, TOKEN } from './apoio/servico-falso.js';
 
 const configuracao: Configuracao = {
   porta: 0,
@@ -111,21 +116,24 @@ const subirAplicacao = (tratar: RequestListener = (req, res) => res.end(`app ${r
 
 type Verificar = (endereco: Endereco, caminho: string) => Promise<number | undefined>;
 
+const semAgente = () => new Chat({ pastaDeDados: join(raiz, 'dados'), conectar: () => { throw new Error('sem agente'); } });
+
 const subir = (
   gerente: GerenteDeSalas = new GerenteFalso(),
   verificarProntidao: Verificar = async () => 200,
   prazoDaConsultaMs?: number,
+  outras: Partial<DependenciasDoServidor> = {},
 ) =>
   escutar(criarServidor({
-    configuracao, gerente, verificarProntidao, pastaPublica, prazoDaConsultaMs,
-    caminhoDeProntidao: '/conta/entrar', statusDeProntidao: 200,
+    configuracao, gerente, verificarProntidao, pastaPublica, prazoDaConsultaMs, chat: semAgente(),
+    caminhoDeProntidao: '/conta/entrar', statusDeProntidao: 200, ...outras,
   }));
 
-async function pedir({ host, porta }: Endereco, path: string, opcoes: http.RequestOptions = {}) {
+async function pedir({ host, porta }: Endereco, path: string, opcoes: http.RequestOptions = {}, corpo = '') {
   const pedido = http.request({
     host, port: porta, path, agent: false, headers: { authorization: CREDENCIAIS }, ...opcoes,
   });
-  pedido.end();
+  pedido.end(corpo);
   const [resposta] = (await once(pedido, 'response')) as [IncomingMessage];
   const texto = (await buffer(resposta)).toString();
   return { status: resposta.statusCode, cabecalhos: resposta.headers, texto };
@@ -655,5 +663,241 @@ describe('destino memorizado', () => {
     vi.spyOn(gerente, 'listar').mockImplementation(async () => (await espera(600), gerente.salas));
     const servidor = await subir(gerente, async () => (await espera(600), 200));
     expect(JSON.parse((await pedir(servidor, SAUDE)).texto)).toEqual({ pronta: true });
+  });
+});
+
+describe('limite de tentativas de login', () => {
+  const ERRADA = codificar('joão:errada');
+  const vindoDe = (origem: string, authorization?: string) => ({
+    headers: { 'x-forwarded-for': origem, ...(authorization && { authorization }) },
+  });
+
+  it('10 falhas em 5 minutos bloqueiam só aquela origem, também no upgrade', async () => {
+    const relogio = { agora: 0 };
+    const servidor = await subir(undefined, undefined, undefined, {
+      limite: new LimiteDeTentativas(undefined, undefined, () => relogio.agora),
+    });
+    for (let i = 0; i < 10; i++) {
+      // O começo do cabeçalho é escolhido por quem pede; só o fim é do túnel.
+      expect((await pedir(servidor, '/_plataforma/', vindoDe(`9.9.9.${i}, 1.1.1.1`, ERRADA))).status).toBe(401);
+    }
+    for (const autorizacao of [ERRADA, CREDENCIAIS, undefined]) {
+      const { status, cabecalhos, texto } = await pedir(servidor, '/_plataforma/', vindoDe('1.1.1.1', autorizacao));
+      expect({ status, espera: cabecalhos['retry-after'] }).toEqual({ status: 429, espera: '300' });
+      expect(JSON.parse(texto)).toEqual({ erro: expect.any(String) });
+    }
+    const recusa = await trocarBytes(
+      servidor, upgrade('/ws', `X-Forwarded-For: 1.1.1.1\r\nAuthorization: ${CREDENCIAIS}\r\n`),
+    );
+    expect(recusa).toMatch(/^HTTP\/1\.1 429 /);
+    expect(recusa).toContain('Retry-After: 300\r\n');
+    expect((await pedir(servidor, '/_plataforma/', vindoDe('1.1.1.2', CREDENCIAIS))).status).toBe(200);
+    expect((await pedir(servidor, '/_plataforma/')).status).toBe(200); // sem o cabeçalho, vale o endereço da conexão
+    relogio.agora = 300_000;
+    expect((await pedir(servidor, '/_plataforma/', vindoDe('1.1.1.1', CREDENCIAIS))).status).toBe(200);
+  });
+
+  it('falhas no upgrade contam, e o login certo depois de 9 zera a conta', async () => {
+    const servidor = await subir();
+    const falhar = async () => {
+      for (let i = 0; i < 9; i++) {
+        expect(await trocarBytes(servidor, upgrade('/ws', `Authorization: ${ERRADA}\r\n`))).toMatch(/^HTTP\/1\.1 401 /);
+      }
+    };
+    await falhar();
+    expect((await pedir(servidor, '/_plataforma/')).status).toBe(200);
+    await falhar();
+    expect((await pedir(servidor, '/_plataforma/')).status).toBe(200);
+  });
+
+  it('a visita sem Authorization não conta como falha', async () => {
+    const servidor = await subir();
+    for (let i = 0; i < 12; i++) expect((await pedir(servidor, '/_plataforma/', { headers: {} })).status).toBe(401);
+    expect((await pedir(servidor, '/_plataforma/')).status).toBe(200);
+  });
+});
+
+describe('chat', () => {
+  const CHAT = `${API}/chat`;
+  const EVENTOS = `${CHAT}/eventos`;
+  const fim: EventoGuardado = {
+    n: 2, quando: 'q', tipo: 'fim', situacao: 'concluido', custoUsd: 0, custoDaSalaUsd: 0, duracaoMs: 1,
+  };
+
+  async function montar(outras: Partial<DependenciasDoServidor> = {}) {
+    const conversa = new ConversaFalsa();
+    const servico = await subirServico(conversa);
+    const chat = new Chat({
+      pastaDeDados: mkdtempSync(join(raiz, 'dados-')),
+      conectar: () => new ClienteDoAgente(servico.endereco, TOKEN, { esperaInicialMs: 10, esperaMaximaMs: 40 }),
+    });
+    encerramentos.push(() => {
+      chat.encerrar(novaSala().id);
+      void servico.parar().catch(() => {});
+    });
+    const gerente = new GerenteFalso([novaSala()], { host: '10.77.0.5', porta: 5133 });
+    return { conversa, servico, gerente, chat, servidor: await subir(gerente, undefined, undefined, { chat, ...outras }) };
+  }
+
+  /** Abre o SSE e junta o que chegar. */
+  async function abrir({ host, porta }: Endereco, path = EVENTOS, headers: http.OutgoingHttpHeaders = {}) {
+    const pedido = http.get({ host, port: porta, path, agent: false, headers: { authorization: CREDENCIAIS, ...headers } });
+    encerramentos.push(() => pedido.destroy());
+    const [resposta] = (await once(pedido, 'response')) as [IncomingMessage];
+    const tela = { texto: '', resposta, terminou: false, sair: () => pedido.destroy() };
+    pedido.on('error', () => {});
+    resposta.on('error', () => {});
+    resposta.setEncoding('utf8').on('data', (pedaco: string) => { tela.texto += pedaco; });
+    resposta.on('end', () => { tela.terminou = true; });
+    return tela;
+  }
+
+  const bloco = (evento: EventoGuardado) => `id: ${evento.n}\ndata: ${JSON.stringify(evento)}\n\n`;
+  const postar = (servidor: Endereco, corpo: string, headers: http.OutgoingHttpHeaders = {}) =>
+    pedir(servidor, CHAT, { method: 'POST', headers: { authorization: CREDENCIAIS, ...headers } }, corpo);
+
+  it('SSE: cabeçalhos, algo logo ao abrir, conexão, guardados com id e passageiros sem', async () => {
+    const { conversa, servidor } = await montar();
+    const tela = await abrir(servidor);
+    expect(tela.resposta.statusCode).toBe(200);
+    expect(tela.resposta.headers).toMatchObject({
+      'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no',
+    });
+    await vi.waitFor(() => expect(tela.texto).toContain('event: conexao\ndata: {"agente":true}\n\n'));
+    expect(tela.texto).toMatch(/^: /);
+    conversa.emitir(eventoDePedido(1, 'duas\nlinhas'), { tipo: 'parcial', texto: 'o\nlá' });
+    await vi.waitFor(() => expect(tela.texto).toContain('data: {"tipo":"parcial","texto":"o\\nlá"}\n\n'));
+    expect(tela.texto).toContain(`${bloco(eventoDePedido(1, 'duas\nlinhas'))}data: {"tipo":"parcial"`);
+  });
+
+  it('retoma por ?desde= e por Last-Event-ID, que vale mais', async () => {
+    const { conversa, chat, gerente, servidor } = await montar();
+    conversa.eventos = [eventoDePedido(1), fim];
+    chat.acompanhar(novaSala(), gerente.destino!);
+    const completa = await abrir(servidor);
+    await vi.waitFor(() => expect(completa.texto).toContain(bloco(eventoDePedido(1)) + bloco(fim)));
+    const porConsulta = await abrir(servidor, `${EVENTOS}?desde=1`);
+    await vi.waitFor(() => expect(porConsulta.texto).toContain(bloco(fim)));
+    expect(porConsulta.texto).not.toContain('id: 1\n');
+    const porCabecalho = await abrir(servidor, `${EVENTOS}?desde=0`, { 'last-event-id': '1' });
+    await vi.waitFor(() => expect(porCabecalho.texto).toContain(bloco(fim)));
+    expect(porCabecalho.texto).not.toContain('id: 1\n');
+    for (const desde of ['-1', 'x', '1.5', '9'.repeat(20)]) {
+      expect((await pedir(servidor, `${EVENTOS}?desde=${desde}`)).status, desde).toBe(400);
+    }
+  });
+
+  it('o SSE termina quando o navegador sai, e quando a sala é encerrada', async () => {
+    const { conversa, chat, servidor } = await montar({ intervaloDoComentarioMs: 20 });
+    const sair = vi.fn();
+    const assinar = chat.assinar.bind(chat);
+    vi.spyOn(chat, 'assinar').mockImplementation((...argumentos) => {
+      const cancelar = assinar(...argumentos);
+      return () => { sair(); cancelar(); };
+    });
+    const [primeira, segunda] = [await abrir(servidor), await abrir(servidor)];
+    await vi.waitFor(() => expect(segunda.texto.match(/^:/gm)!.length).toBeGreaterThan(3)); // comentários periódicos
+    primeira.sair();
+    await vi.waitFor(() => expect(sair).toHaveBeenCalledOnce());
+    expect(conversa.assinantes.size).toBe(1);
+    expect((await pedir(servidor, API, { method: 'DELETE' })).status).toBe(204);
+    await vi.waitFor(() => expect(segunda.terminou).toBe(true));
+    await vi.waitFor(() => expect(conversa.assinantes.size).toBe(0));
+    expect((await pedir(servidor, EVENTOS)).status).toBe(409);
+  });
+
+  it('se a sala não pôde ser encerrada, o chat continua', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { gerente, servidor } = await montar();
+    const tela = await abrir(servidor);
+    vi.spyOn(gerente, 'destruir').mockRejectedValue(new Error('volume ocupado'));
+    expect((await pedir(servidor, API, { method: 'DELETE' })).status).toBe(500);
+    expect(tela.terminou).toBe(false);
+  });
+
+  it('tela que não lê é desligada em vez de acumular memória', async () => {
+    const { conversa, servidor } = await montar();
+    const { host, porta } = servidor;
+    const socket = net.connect(porta, host);
+    encerramentos.push(() => socket.destroy());
+    socket.on('error', () => {});
+    socket.write(`GET ${EVENTOS} HTTP/1.1\r\nHost: x\r\nAuthorization: ${CREDENCIAIS}\r\n\r\n`);
+    await once(socket, 'readable');
+    await vi.waitFor(() => expect(conversa.assinantes.size).toBe(1));
+    const normal = await abrir(servidor);
+    const fechou = once(socket, 'close');
+    // Em partes, para a tela que lê acompanhar.
+    for (let i = 0; i < 60; i++) {
+      conversa.emitir({ tipo: 'parcial', texto: 'x'.repeat(256 * 1024) });
+      await new Promise((resolver) => setTimeout(resolver, 5));
+    }
+    socket.resume(); // só agora percebe que foi desligada
+    await fechou;
+    conversa.emitir(eventoDePedido(1));
+    await vi.waitFor(() => expect(normal.texto).toContain('id: 1\n'));
+  });
+
+  it('HEAD nos eventos não fica aberto', async () => {
+    const { servidor } = await montar();
+    expect(await pedir(servidor, EVENTOS, { method: 'HEAD' })).toMatchObject({ status: 200, texto: '' });
+  });
+
+  it('POST: 202, 409, 402 e 503, conforme o serviço', async () => {
+    const { conversa, servico, servidor } = await montar();
+    for (const [resposta, status] of [['aceito', 202], ['ocupado', 409], ['teto', 402]] as const) {
+      conversa.resposta = resposta;
+      const { status: recebido, texto } = await postar(servidor, JSON.stringify({ texto: 'mude — já' }));
+      expect(recebido).toBe(status);
+      if (status !== 202) expect(JSON.parse(texto)).toEqual({ erro: expect.any(String) });
+    }
+    expect(conversa.pedidos).toEqual(Array(3).fill('mude — já'));
+    expect(await pedir(servidor, `${CHAT}/interromper`, { method: 'POST' })).toMatchObject({ status: 204, texto: '' });
+    expect(conversa.interrupcoes).toBe(1);
+    await servico.parar();
+    expect((await postar(servidor, '{"texto":"oi"}')).status).toBe(503);
+    expect((await pedir(servidor, `${CHAT}/interromper`, { method: 'POST' })).status).toBe(503);
+  });
+
+  it('POST inválido, grande demais ou de outra origem não chega ao serviço', async () => {
+    const { conversa, servidor } = await montar();
+    for (const corpo of ['', '{', 'null', '{}', '{"texto":1}', '{"texto":" \\n"}', JSON.stringify({ texto: 'x'.repeat(8001) })]) {
+      const { status, texto } = await postar(servidor, corpo);
+      expect(status, corpo.slice(0, 20)).toBe(400);
+      expect(JSON.parse(texto)).toEqual({ erro: expect.any(String) });
+    }
+    expect((await postar(servidor, JSON.stringify({ texto: 'x'.repeat(70_000) }))).status).toBe(413);
+    expect((await postar(servidor, '{"texto":"oi"}', { 'sec-fetch-site': 'cross-site' })).status).toBe(403);
+    const interromper = await pedir(servidor, `${CHAT}/interromper`, {
+      method: 'POST', headers: { authorization: CREDENCIAIS, 'sec-fetch-site': 'cross-site' },
+    });
+    expect(interromper.status).toBe(403);
+    expect(conversa).toMatchObject({ pedidos: [], interrupcoes: 0 });
+  });
+
+  it('sem sala pronta: 409 com o motivo, sem deixar a conexão aberta', async () => {
+    for (const salas of [[], [novaSala({ estado: 'criando' })]]) {
+      const servidor = await subir(new GerenteFalso(salas));
+      for (const resposta of [
+        await pedir(servidor, EVENTOS),
+        await postar(servidor, '{"texto":"oi"}'),
+        await pedir(servidor, `${CHAT}/interromper`, { method: 'POST' }),
+      ]) {
+        expect(resposta.status).toBe(409);
+        expect(JSON.parse(resposta.texto)).toEqual({ erro: expect.any(String) });
+      }
+    }
+  });
+
+  it('usa o endereço memorizado, e a consulta que falha sem ele dá 503', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { gerente, servidor } = await montar();
+    await Promise.all(Array.from({ length: 5 }, () => postar(servidor, '{"texto":"oi"}')));
+    expect(gerente.consultasDeEndereco).toBe(1);
+    const quebrado = new GerenteFalso([novaSala()]);
+    quebrado.listar = async () => { throw new Error('incus fora do ar'); };
+    const outro = await subir(quebrado);
+    const { status, texto } = await pedir(outro, EVENTOS);
+    expect(status).toBe(503);
+    expect(texto).not.toContain('incus');
   });
 });

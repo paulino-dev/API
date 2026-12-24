@@ -1,0 +1,86 @@
+import { fileURLToPath } from 'node:url';
+import type { Executor } from '../comando.js';
+import type { Projeto } from '../config.js';
+import type { Receita } from '../receita.js';
+import { USUARIO_DA_SALA } from './incus.js';
+
+// O serviço do agente dentro da VM: onde fica, o que recebe e como inicia.
+
+const PASTA_LOCAL = fileURLToPath(new URL('../../agente', import.meta.url));
+
+export const PASTA_DO_AGENTE = '/srv/agente';
+export const PASTA_DOS_NAVEGADORES = '/srv/navegadores';
+export const PASTA_DE_DADOS_DO_AGENTE = '/srv/agente-dados';
+export const UNIDADE_DO_AGENTE = 'api-agente';
+export const PACOTE_DO_AGENTE = 'agente.tar.gz';
+
+const AMBIENTE = '/etc/api-agente.env';
+const NOME_DO_AMBIENTE = 'api-agente.env';
+// Só o root entra: o arquivo com a chave não fica legível para `sala` em nenhum momento.
+const PASTA_DE_ENVIO = '/srv/envio-do-agente';
+
+export const DEPENDENCIAS_DIFERENTES = 'dependencias-diferentes';
+
+export const PREPARO_DO_ENVIO = `rm -rf ${PASTA_DE_ENVIO} && install -d -m 700 -o root -g root ${PASTA_DE_ENVIO}`;
+export const ENVIOS = {
+  pacote: `${PASTA_DE_ENVIO}/${PACOTE_DO_AGENTE}`,
+  ambiente: `${PASTA_DE_ENVIO}/${NOME_DO_AMBIENTE}`,
+} as const;
+
+// As dependências são as da imagem; o código, o que acabou de chegar.
+export const INSTALACAO_DO_AGENTE = [
+  'set -e',
+  `trap 'rm -rf ${PASTA_DE_ENVIO}' EXIT`,
+  `cd ${PASTA_DE_ENVIO}`,
+  `tar -xzf ${PACOTE_DO_AGENTE} --no-same-owner`,
+  'chmod -R u=rwX,go=rX src',
+  `mkdir -p ${PASTA_DO_AGENTE}`,
+  `rm -rf ${PASTA_DO_AGENTE}/src`,
+  `mv src ${PASTA_DO_AGENTE}/src`,
+  `install -m 600 -o root -g root ${NOME_DO_AMBIENTE} ${AMBIENTE}`,
+  `cmp -s package-lock.json ${PASTA_DO_AGENTE}/package-lock.json || echo ${DEPENDENCIAS_DIFERENTES}`,
+].join('\n');
+
+export const INICIO_DO_AGENTE =
+  `systemd-run --unit ${UNIDADE_DO_AGENTE} --uid ${USUARIO_DA_SALA.nome} --working-directory ${PASTA_DO_AGENTE} ` +
+  `--property EnvironmentFile=${AMBIENTE} --property Restart=on-failure --property RestartSec=2 ` +
+  '--property TimeoutStopSec=15 node src/principal.ts';
+
+/** Grava em `destino` o código do serviço e as dependências declaradas, sem `node_modules`. */
+export async function empacotarAgente(executor: Executor, destino: string): Promise<void> {
+  const argumentos = ['-czf', destino, '-C', PASTA_LOCAL, 'package.json', 'package-lock.json', 'src'];
+  const { codigo, erro } = await executor('tar', argumentos);
+  if (codigo !== 0) throw new Error(`Falha ao empacotar o serviço do agente: ${erro.trim() || `código ${codigo}`}`);
+}
+
+export interface DadosDoAmbiente {
+  chave: string;
+  token: string;
+  projeto: Pick<Projeto, 'modelo' | 'tetoPorSalaUsd'>;
+  receita: Receita;
+}
+
+/** O conteúdo do EnvironmentFile. As variáveis estão descritas em agente/src/principal.ts. */
+export function montarAmbienteDoAgente({ chave, token, projeto, receita }: DadosDoAmbiente): string {
+  const { caminho, status } = receita.prontidao;
+  const variaveis = {
+    ...Object.fromEntries(Object.entries(receita.variaveis).filter(([nome]) => nome.startsWith('DOTNET_'))),
+    PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+    HOME: `/home/${USUARIO_DA_SALA.nome}`,
+    LANG: 'C.UTF-8',
+    PLAYWRIGHT_BROWSERS_PATH: PASTA_DOS_NAVEGADORES,
+    ANTHROPIC_API_KEY: chave,
+    API_AGENTE_TOKEN: token,
+    API_AGENTE_MODELO: projeto.modelo,
+    API_AGENTE_TETO_USD: String(projeto.tetoPorSalaUsd),
+    API_AGENTE_DADOS: PASTA_DE_DADOS_DO_AGENTE,
+    API_AGENTE_RECEITA: JSON.stringify({ ...receita.agente, porta: receita.porta, prontidao: { caminho, status } }),
+  };
+  return Object.entries(variaveis).map(([nome, valor]) => `${nome}=${escaparParaEnvironmentFile(valor)}\n`).join('');
+}
+
+/** Entre aspas duplas, o systemd só interpreta a barra invertida, e só antes destes caracteres (systemd.exec). */
+export function escaparParaEnvironmentFile(valor: string): string {
+  if (valor.includes('\0')) throw new Error('Um valor do ambiente do agente tem um caractere nulo.');
+  return `"${valor.replace(/[\\"$`]/g, '\\$&')}"`;
+}

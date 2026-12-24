@@ -62,7 +62,15 @@ Preencha os dois arquivos; nenhum deles é versionado. No `.env`, `ANTHROPIC_API
 npm run imagem-base
 ```
 
-Além dos pacotes, a imagem base leva o código do projeto, os pacotes dele já baixados e a primeira compilação, para a sala abrir mais rápido. Ela **contém uma cópia do código privado do projeto**: trate-a como a pasta de dados.
+Além dos pacotes, a imagem base leva o código do projeto, os pacotes dele já baixados e a primeira compilação, para a sala abrir mais rápido. Ela **contém uma cópia do código privado do projeto**: trate-a como a pasta de dados. Leva também o serviço do agente, com as dependências e o navegador dele.
+
+**Não abra sala enquanto `npm run imagem-base` roda**: ele apaga a imagem anterior logo no começo, e a sala não teria de onde ser copiada.
+
+Para desenvolver a plataforma, `npm run tipos` confere também o serviço do agente e depende dos pacotes dele:
+
+```bash
+npm ci --prefix agente --ignore-scripts
+```
 
 ## 4. Subir a plataforma e o túnel
 
@@ -95,7 +103,22 @@ incus storage info api                                        # espaço usado
 
 **Sala parada em "Subindo a aplicação".** Veja o log da aplicação. Se ela caiu ao iniciar, o `dotnet watch` fica esperando um arquivo mudar e a sala só falha ao fim do prazo da receita (10 minutos). Corrigida a causa antes desse prazo, `systemctl restart api-app` retoma: a plataforma reconhece a aplicação assim que ela responde. Depois que a sala falhou, reiniciar a aplicação não a recupera: use "Tentar de novo" na tela, que apaga a sala e cria outra.
 
-**Imagem base.** Refaça com `npm run imagem-base` quando a receita mudar em `preparo` ou em `aquecimento`, ou quando o projeto tiver andado muito desde a última vez: a sala recebe o código atual, mas recompila e baixa tudo o que mudou. Uma imagem criada antes desta versão da plataforma também precisa ser refeita. Mudanças em `servicos`, `variaveis` e `comando` valem para as próximas salas depois de reiniciar a plataforma.
+**Imagem base.** Refaça com `npm run imagem-base` quando a receita mudar em `preparo` ou em `aquecimento`, quando o log da plataforma avisar que as dependências do agente mudaram, ou quando o projeto tiver andado muito desde a última vez: a sala recebe o código atual, mas recompila e baixa tudo o que mudou. Uma imagem criada antes desta versão da plataforma também precisa ser refeita. Mudanças em `servicos`, `variaveis` e `comando` valem para as próximas salas depois de reiniciar a plataforma.
+
+### O agente da sala
+
+O serviço do agente roda dentro da VM, na unidade `api-agente`. Se ele não iniciar, a sala abre assim mesmo, e o motivo vai para o log da plataforma.
+
+```bash
+incus exec <sala> -- journalctl -u api-agente -f              # log do agente
+incus exec <sala> -- systemctl restart api-agente             # reiniciar; um pedido em andamento é dado como falho
+```
+
+**Conversas.** A plataforma guarda a de cada sala em `dados/salas/<id>/eventos.jsonl` (ou na pasta de `API_DADOS`), e ela continua lá depois que a sala é encerrada. Para apagar uma, apague a pasta `<id>`.
+
+**Chave da Anthropic.** Nesta fatia, ela fica dentro da sala, em `/etc/api-agente.env`. O arquivo é do root, mas o agente consegue lê-la: o usuário `sala` usa o Docker, o que equivale a ser root na VM. A proteção é o **limite de gasto no painel da Anthropic**: use uma chave só para as salas, num workspace com limite próprio. O `tetoPorSalaUsd` conta o uso normal, mas não segura quem tiver a chave.
+
+**Login.** Depois de 10 senhas erradas em 5 minutos, a origem fica bloqueada até as falhas saírem dessa janela. Reiniciar a plataforma também libera. Trocar `API_SENHA` com uma sala aberta deixa o agente dela indisponível: o token que ela recebeu sai dessa senha.
 
 ## 6. Apagar
 
@@ -116,7 +139,7 @@ incus storage delete api
 
 O Incus, o QEMU e o ZFS continuam instalados. Fora do Incus, sobra o seguinte:
 
-**A pasta de dados.** `dados/`, na raiz do repositório (ou a pasta de `API_DADOS` no `.env`), guarda uma cópia do código privado do projeto. Apague-a:
+**A pasta de dados.** `dados/`, na raiz do repositório (ou a pasta de `API_DADOS` no `.env`), guarda uma cópia do código privado do projeto e as conversas das salas. Apague-a:
 
 ```bash
 rm -rf dados

@@ -1,9 +1,13 @@
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
+import { PORTA_DO_AGENTE } from '../agente/src/servidor.ts';
+import { Chat } from './chat/chat.js';
+import { ClienteDoAgente, tokenDoAgente } from './chat/cliente-do-agente.js';
 import { executarProcesso } from './comando.js';
 import { carregarConfiguracao } from './config.js';
 import { verificarProntidao } from './prontidao.js';
 import { lerReceita } from './receita.js';
+import { empacotarAgente, montarAmbienteDoAgente } from './salas/agente.js';
 import { obterCodigo } from './salas/codigo.js';
 import { GerenteIncus } from './salas/gerente-incus.js';
 import { ClienteIncus } from './salas/incus.js';
@@ -18,18 +22,29 @@ const mensagemDe = (erro: unknown) => (erro instanceof Error ? erro.message : St
 
 try {
   const configuracao = carregarConfiguracao(process.env, CAMINHO_DO_PROJETO);
-  const { porta, projeto, tokenDoGitHub, pastaDeDados } = configuracao;
+  const { porta, senha, projeto, tokenDoGitHub, chaveDaAnthropic, pastaDeDados } = configuracao;
   const receita = lerReceita(projeto.receita);
+  const clienteDoAgente = (host: string, salaId: string) =>
+    new ClienteDoAgente({ host, porta: PORTA_DO_AGENTE }, tokenDoAgente(senha, salaId));
+  const chat = new Chat({ pastaDeDados, conectar: (sala, { host }) => clienteDoAgente(host, sala.id) });
   const gerente = new GerenteIncus({
     incus: new ClienteIncus(executarProcesso),
     projeto,
     receita,
     obterCodigo: () => obterCodigo(executarProcesso, projeto, tokenDoGitHub, pastaDeDados),
     verificarProntidao,
+    agente: {
+      empacotar: (destino) => empacotarAgente(executarProcesso, destino),
+      montarAmbiente: (salaId) =>
+        montarAmbienteDoAgente({ chave: chaveDaAnthropic, token: tokenDoAgente(senha, salaId), projeto, receita }),
+      responde: (host, salaId) => clienteDoAgente(host, salaId).responde(),
+    },
+    aoFicarPronta: (sala, endereco) => chat.acompanhar(sala, endereco),
   });
   const servidor = criarServidor({
     configuracao,
     gerente,
+    chat,
     verificarProntidao,
     caminhoDeProntidao: receita.prontidao.caminho,
     statusDeProntidao: receita.prontidao.status,
@@ -43,6 +58,12 @@ try {
   await gerente.recuperar().catch((erro: unknown) => {
     console.warn(`Aviso: não foi possível recuperar as salas existentes. ${mensagemDe(erro)}`);
   });
+  // A conversa continua na sala mesmo com a plataforma parada: busca logo o que faltou guardar.
+  try {
+    for (const { sala, endereco } of await gerente.listarComEndereco()) if (endereco) chat.acompanhar(sala, endereco);
+  } catch (erro) {
+    console.warn(`Aviso: não foi possível retomar a conversa das salas. ${mensagemDe(erro)}`);
+  }
 } catch (erro) {
   console.error(mensagemDe(erro));
   process.exitCode = 1;

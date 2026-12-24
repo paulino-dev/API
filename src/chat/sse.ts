@@ -1,0 +1,48 @@
+import type { ServerResponse } from 'node:http';
+import type { Evento } from '../../agente/src/protocolo.ts';
+import type { AvisosDaTela } from './chat.js';
+
+const INTERVALO_DO_COMENTARIO_MS = 20_000; // mantém a conexão aberta no túnel
+const LIMITE_DO_PENDENTE = 1024 * 1024;
+
+export const CABECALHOS_DO_SSE = {
+  'Content-Type': 'text/event-stream; charset=utf-8',
+  'Cache-Control': 'no-cache, no-transform',
+  'X-Accel-Buffering': 'no',
+};
+
+/** Entrega a conversa à tela até ela sair ou a sala acabar. Os guardados levam `id`, de onde o navegador retoma. */
+export function transmitir(
+  res: ServerResponse,
+  assinar: (receber: (evento: Evento) => void, avisos: AvisosDaTela) => () => void,
+  intervaloMs = INTERVALO_DO_COMENTARIO_MS,
+): void {
+  // A reposição sai de uma vez e pode passar do limite sem que a tela esteja atrasada.
+  let repondo = true;
+  let folga = 0;
+  const enviar = (bloco: string) => {
+    if (res.destroyed || res.writableEnded) return;
+    // Quem não acompanha é desligado; o navegador reconecta e recebe o que faltou.
+    if (!repondo && res.writableLength > folga + LIMITE_DO_PENDENTE) return void res.destroy();
+    res.write(`${bloco}\n\n`);
+  };
+  res.on('drain', () => (folga = 0));
+
+  res.writeHead(200, CABECALHOS_DO_SSE);
+  enviar(': conversa'); // o túnel só abre a resposta quando passa algo
+  const cancelar = assinar(
+    (evento) => enviar(`${'n' in evento ? `id: ${evento.n}\n` : ''}data: ${JSON.stringify(evento)}`),
+    {
+      conexao: (agente) => enviar(`event: conexao\ndata: ${JSON.stringify({ agente })}`),
+      encerrar: () => res.end(),
+    },
+  );
+  repondo = false;
+  folga = res.writableLength;
+
+  const temporizador = setInterval(() => enviar(':'), intervaloMs).unref();
+  res.on('close', () => {
+    clearInterval(temporizador);
+    cancelar();
+  });
+}

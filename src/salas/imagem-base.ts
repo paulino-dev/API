@@ -1,5 +1,8 @@
 import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { comPastaTemporaria } from '../pasta-temporaria.js';
 import type { Receita } from '../receita.js';
+import { PACOTE_DO_AGENTE, PASTA_DE_DADOS_DO_AGENTE, PASTA_DO_AGENTE, PASTA_DOS_NAVEGADORES } from './agente.js';
 import type { CodigoObtido } from './codigo.js';
 import { USUARIO_DA_SALA, type ClienteIncus } from './incus.js';
 
@@ -50,6 +53,7 @@ export async function construirImagemBase(
   projetoId: string,
   receita: Receita,
   obterCodigo: () => Promise<CodigoObtido>,
+  empacotarAgente: (destino: string) => Promise<void>,
   aoAvancar: (mensagem: string) => void = () => {},
 ): Promise<void> {
   const nome = nomeDaImagemBase(projetoId);
@@ -72,6 +76,7 @@ export async function construirImagemBase(
   }
 
   await prepararCodigo(incus, nome, receita, obterCodigo, aoAvancar);
+  await prepararAgente(incus, nome, empacotarAgente, aoAvancar);
 
   aoAvancar('limpando a VM');
   await incus.executarComSucesso(nome, LIMPEZA);
@@ -116,4 +121,39 @@ async function prepararCodigo(
     aoAvancar(`aquecendo ${indice + 1} de ${receita.aquecimento.length}`);
     await incus.executarComSucesso(nome, comando, comoSala);
   }
+}
+
+// O serviço e o navegador dele são do root: `sala` lê e executa, mas não muda.
+async function prepararAgente(
+  incus: ClienteIncus,
+  nome: string,
+  empacotar: (destino: string) => Promise<void>,
+  aoAvancar: (mensagem: string) => void,
+): Promise<void> {
+  const { nome: usuario } = USUARIO_DA_SALA;
+  const naPasta = { pasta: PASTA_DO_AGENTE };
+
+  aoAvancar('instalando o serviço do agente');
+  await incus.executarComSucesso(nome, `rm -rf ${PASTA_DO_AGENTE} && install -d -m 755 -o root -g root ${PASTA_DO_AGENTE}`);
+  await comPastaTemporaria('api-agente-', async (pasta) => {
+    const pacote = join(pasta, PACOTE_DO_AGENTE);
+    await empacotar(pacote);
+    await incus.enviarArquivo(nome, pacote, `${PASTA_DO_AGENTE}/${PACOTE_DO_AGENTE}`);
+  });
+  await incus.executarComSucesso(nome, `tar -xzf ${PACOTE_DO_AGENTE} --no-same-owner && rm ${PACOTE_DO_AGENTE}`, naPasta);
+  aoAvancar('instalando as dependências do agente');
+  // As opcionais ficam: uma delas é o executável do SDK.
+  await incus.executarComSucesso(nome, 'npm ci --omit=dev', naPasta);
+  aoAvancar('instalando o navegador do agente');
+  await incus.executarComSucesso(
+    nome,
+    `PLAYWRIGHT_BROWSERS_PATH=${PASTA_DOS_NAVEGADORES} ` +
+      'node node_modules/playwright-core/cli.js install --with-deps --only-shell chromium',
+    naPasta,
+  );
+  await incus.executarComSucesso(
+    nome,
+    `chmod -R u=rwX,go=rX ${PASTA_DO_AGENTE} ${PASTA_DOS_NAVEGADORES} && ` +
+      `install -d -m 700 -o ${usuario} -g ${usuario} ${PASTA_DE_DADOS_DO_AGENTE}`,
+  );
 }

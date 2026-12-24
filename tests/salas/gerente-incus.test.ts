@@ -1,12 +1,13 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Resultado } from '../../src/comando.js';
 import type { Projeto } from '../../src/config.js';
 import type { Receita } from '../../src/receita.js';
 import { obterCodigo } from '../../src/salas/codigo.js';
-import { ErroDeSalaExistente, type Sala } from '../../src/salas/gerente.js';
+import { INSTALACAO_DO_AGENTE, montarAmbienteDoAgente } from '../../src/salas/agente.js';
+import { ErroDeSalaExistente, type Endereco, type Sala } from '../../src/salas/gerente.js';
 import { GerenteIncus } from '../../src/salas/gerente-incus.js';
 import { COMANDO_DE_ATUALIZACAO } from '../../src/salas/imagem-base.js';
 import { incusFalso } from '../apoio/incus-falso.js';
@@ -18,7 +19,7 @@ const projeto: Projeto = {
 const receita: Receita = {
   imagemBase: 'images:ubuntu/24.04',
   preparo: [],
-  variaveis: { AMBIENTE: 'Development', FRASE: "d'água $HOME" },
+  variaveis: { AMBIENTE: 'Development', DOTNET_NOLOGO: '1', FRASE: "d'água $HOME" },
   servicos: ['docker compose up -d', 'esperar-banco'],
   comando: 'npm run dev -- --nome "a b"',
   porta: 5133,
@@ -38,8 +39,16 @@ const atualizar = (n: string) => [
   'setpriv', '--reuid', '1500', '--regid', '1500', '--init-groups', 'bash', '-lc', COMANDO_DE_ATUALIZACAO,
 ];
 const SUBIR =
-  "systemd-run --unit api-app --uid sala --property TimeoutStopSec=10 --setenv HOME=/home/sala --setenv AMBIENTE=Development " +
-  "--setenv 'FRASE=d'\\''água $HOME' /bin/bash -l /srv/iniciar-aplicacao.sh";
+  "systemd-run --unit api-app --uid sala --property TimeoutStopSec=3 --setenv HOME=/home/sala --setenv AMBIENTE=Development " +
+  "--setenv DOTNET_NOLOGO=1 --setenv 'FRASE=d'\\''água $HOME' /bin/bash -l /srv/iniciar-aplicacao.sh";
+
+const CHAVE = 'sk-ant-segredo';
+const TOKEN_DO_AGENTE = 'token-secreto-da-sala';
+const PASTA_DE_ENVIO = 'rm -rf /srv/envio-do-agente && install -d -m 700 -o root -g root /srv/envio-do-agente';
+const INICIAR_AGENTE =
+  'systemd-run --unit api-agente --uid sala --working-directory /srv/agente ' +
+  '--property EnvironmentFile=/etc/api-agente.env --property Restart=on-failure --property RestartSec=2 ' +
+  '--property TimeoutStopSec=15 node src/principal.ts';
 
 const comoRoot = (n: string, comando: string) => ['exec', n, '--', 'bash', '-lc', comando];
 const comoSala = (n: string, comando: string) => [
@@ -90,6 +99,8 @@ interface Opcoes {
   verificarProntidao?: (endereco: { host: string; porta: number }, caminho: string) => Promise<number | undefined>;
   agora?: () => number;
   prazoDoServicoMs?: number;
+  agenteResponde?: (host: string, salaId: string) => Promise<boolean>;
+  aoFicarPronta?: (sala: Sala, endereco: Endereco) => void;
 }
 
 function novoPacote(): string {
@@ -109,6 +120,12 @@ function montar(opcoes: Opcoes = {}) {
     verificarProntidao: opcoes.verificarProntidao ?? (async () => 200),
     agora: opcoes.agora,
     prazoDoServicoMs: opcoes.prazoDoServicoMs,
+    agente: {
+      empacotar: async (destino) => writeFileSync(destino, 'pacote do agente'),
+      montarAmbiente: () => montarAmbienteDoAgente({ chave: CHAVE, token: TOKEN_DO_AGENTE, projeto, receita }),
+      responde: opcoes.agenteResponde ?? (async () => true),
+    },
+    aoFicarPronta: opcoes.aoFicarPronta,
   });
   const terminar = async (id: string) => {
     let sala: Sala | undefined;
@@ -187,6 +204,11 @@ describe('GerenteIncus: criar', () => {
       comoSala(nome, 'esperar-banco'),
       ['file', 'push', roteiro, `${nome}/srv/iniciar-aplicacao.sh`],
       comoRoot(nome, SUBIR),
+      comoRoot(nome, PASTA_DE_ENVIO),
+      ['file', 'push', enviados[2]!.origem, `${nome}/srv/envio-do-agente/agente.tar.gz`],
+      ['file', 'push', enviados[3]!.origem, `${nome}/srv/envio-do-agente/api-agente.env`],
+      comoRoot(nome, INSTALACAO_DO_AGENTE),
+      comoRoot(nome, INICIAR_AGENTE),
     ]);
     expect(enviados[1]!.conteudo).toBe('#!/bin/bash\ncd /srv/projeto\nexec npm run dev -- --nome "a b"\n');
 
@@ -245,10 +267,10 @@ describe('GerenteIncus: criar', () => {
     ]);
   });
 
-  it('apaga o pacote e o roteiro da aplicação depois de enviá-los', async () => {
+  it('apaga os arquivos locais depois de enviá-los', async () => {
     const { gerente, terminar, enviados } = montar();
     await terminar((await gerente.criar()).id);
-    expect(enviados).toHaveLength(2);
+    expect(enviados).toHaveLength(4);
     expect(enviados.filter(({ origem }) => existsSync(origem))).toEqual([]);
   });
 
@@ -288,6 +310,93 @@ describe('GerenteIncus: criar', () => {
     });
     expect((await terminar((await gerente.criar()).id)).estado).toBe('pronta');
     expect(enderecos).toEqual(['10.77.0.50']);
+  });
+});
+
+describe('GerenteIncus: agente', () => {
+  let registro: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => { registro = vi.spyOn(console, 'error').mockImplementation(() => {}); });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('a chave e o token vão só num arquivo 600, em pasta 700, e em nenhum argumento', async () => {
+    const modos: number[] = [];
+    const { gerente, terminar, chamadas, enviados } = montar({
+      interceptar: (a) => {
+        if (a.at(-1)!.endsWith('/api-agente.env')) modos.push(statSync(a[2]!).mode & 0o777, statSync(dirname(a[2]!)).mode & 0o777);
+        return undefined;
+      },
+    });
+    expect((await terminar((await gerente.criar()).id)).estado).toBe('pronta');
+    expect(modos).toEqual([0o600, 0o700]);
+    expect(enviados.at(-1)!.conteudo).toContain(CHAVE);
+    expect(enviados.at(-1)!.conteudo).toContain(TOKEN_DO_AGENTE);
+    for (const segredo of [CHAVE, TOKEN_DO_AGENTE]) expect(JSON.stringify(chamadas)).not.toContain(segredo);
+    expect(registro).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['o envio do serviço', (a: string[]) => a.at(-1)!.endsWith('/agente.tar.gz')],
+    ['o envio do ambiente', (a: string[]) => a.at(-1)!.endsWith('/api-agente.env')],
+    ['a instalação', (a: string[]) => a.at(-1) === INSTALACAO_DO_AGENTE],
+    ['o início', (a: string[]) => a.at(-1) === INICIAR_AGENTE],
+  ])('%s que falha deixa a sala pronta, avisa no log sem segredo e apaga os arquivos locais', async (_caso, eOPasso) => {
+    const origens: string[] = [];
+    const { gerente, terminar } = montar({
+      interceptar: (a) => {
+        if (a[0] === 'file') origens.push(a[2]!);
+        return eOPasso(a) ? falha('quebrou') : undefined;
+      },
+    });
+    const { id } = await gerente.criar();
+    expect((await terminar(id)).estado).toBe('pronta');
+    expect(registro).toHaveBeenCalledOnce();
+    const mensagem = JSON.stringify(registro.mock.calls);
+    expect(mensagem).toContain(id);
+    expect(mensagem).toContain('quebrou');
+    for (const segredo of [CHAVE, TOKEN_DO_AGENTE]) expect(mensagem).not.toContain(segredo);
+    expect(origens.filter((origem) => existsSync(origem))).toEqual([]);
+  });
+
+  it('espera o serviço responder por até 20 s, e segue sem ele', async () => {
+    const instantes: number[] = [];
+    const { gerente, terminar } = montar({
+      agenteResponde: async (host, salaId) => {
+        expect([host, salaId]).toEqual(['10.77.0.23', id]);
+        instantes.push(Date.now());
+        return false;
+      },
+    });
+    const { id } = await gerente.criar();
+    expect((await terminar(id)).estado).toBe('pronta');
+    expect(instantes.at(-1)! - instantes[0]!).toBeGreaterThanOrEqual(20_000);
+    expect(instantes.at(-1)! - instantes[0]!).toBeLessThan(21_000);
+    expect(JSON.stringify(registro.mock.calls)).toContain('journalctl -u api-agente');
+  });
+
+  it('dependências diferentes das da imagem: avisa para refazê-la e inicia assim mesmo', async () => {
+    const { gerente, terminar, chamadas } = montar({
+      interceptar: (a) =>
+        a.at(-1) === INSTALACAO_DO_AGENTE ? { codigo: 0, saida: 'dependencias-diferentes\n', erro: '' } : undefined,
+    });
+    expect((await terminar((await gerente.criar()).id)).estado).toBe('pronta');
+    expect(chamadas.some((c) => c.at(-1) === INICIAR_AGENTE)).toBe(true);
+    expect(registro).toHaveBeenCalledOnce();
+    expect(JSON.stringify(registro.mock.calls)).toContain('npm run imagem-base');
+  });
+
+  it('avisa quem acompanha as salas quando ela fica pronta, e uma falha ali não a derruba', async () => {
+    const avisos: [Sala, Endereco][] = [];
+    const { gerente, terminar } = montar({
+      aoFicarPronta: (sala, endereco) => {
+        avisos.push([sala, endereco]);
+        throw new Error('disco cheio');
+      },
+    });
+    const { id } = await gerente.criar();
+    expect((await terminar(id)).estado).toBe('pronta');
+    await ate(() => avisos.length);
+    expect(avisos).toEqual([[expect.objectContaining({ id, estado: 'pronta' }), { host: '10.77.0.23', porta: 5133 }]]);
+    expect((await gerente.obter(id))?.estado).toBe('pronta');
   });
 });
 
@@ -486,6 +595,8 @@ describe('GerenteIncus: destruir', () => {
     ['o envio do pacote', (a: string[]) => a[0] === 'file'],
     ['um serviço', (a: string[]) => a.at(-1) === 'esperar-banco'],
     ['a subida da aplicação', (a: string[]) => a.at(-1) === SUBIR],
+    ['a instalação do agente', (a: string[]) => a.at(-1) === INSTALACAO_DO_AGENTE],
+    ['o início do agente', (a: string[]) => a.at(-1) === INICIAR_AGENTE],
   ])('durante %s cancela a montagem, e uma nova criar funciona', async (_caso, eOPasso) => {
     const passo = trava();
     let parado = false;

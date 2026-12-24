@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { executarProcesso } from '../../src/comando.js';
 import type { Resultado } from '../../src/comando.js';
 import type { Receita } from '../../src/receita.js';
@@ -46,6 +46,11 @@ const ATE_O_AGENTE = [
 let pasta: string;
 let pacote: string;
 const obterCodigo = async () => ({ arquivoTar: pacote, commit: 'abc' });
+let pacoteDoAgente: string;
+const empacotarAgente = async (destino: string) => {
+  pacoteDoAgente = destino;
+  writeFileSync(destino, 'agente');
+};
 
 beforeEach(() => {
   pasta = mkdtempSync(join(tmpdir(), 'api-imagem-'));
@@ -67,11 +72,20 @@ const sequencia = () => [
   comoSala('git -C /srv/projeto worktree add -q -b rascunho /srv/rascunho'),
   comoSala('compilar'),
   comoSala('restaurar'),
+  comoRoot('rm -rf /srv/agente && install -d -m 755 -o root -g root /srv/agente'),
+  ['file', 'push', pacoteDoAgente, 'api-base-x/srv/agente/agente.tar.gz'],
+  noAgente('tar -xzf agente.tar.gz --no-same-owner && rm agente.tar.gz'),
+  noAgente('npm ci --omit=dev'),
+  noAgente(
+    'PLAYWRIGHT_BROWSERS_PATH=/srv/navegadores node node_modules/playwright-core/cli.js install --with-deps --only-shell chromium',
+  ),
+  comoRoot('chmod -R u=rwX,go=rX /srv/agente /srv/navegadores && install -d -m 700 -o sala -g sala /srv/agente-dados'),
   comoRoot(LIMPEZA),
   ['stop', 'api-base-x'],
   ['snapshot', 'create', 'api-base-x', 'pronta'],
 ];
 
+const noAgente = (comando: string) => ['exec', 'api-base-x', '--cwd', '/srv/agente', '--', 'bash', '-lc', comando];
 const comoSala = (comando: string) => [
   'exec', 'api-base-x', '--cwd', '/srv/projeto', '--env', 'HOME=/home/sala', '--',
   'setpriv', '--reuid', '1500', '--regid', '1500', '--init-groups', 'bash', '-lc', comando,
@@ -103,13 +117,13 @@ describe('imagem base', () => {
 
   it('executa a sequência completa, nesta ordem', async () => {
     const { cliente, chamadas } = executorFalso(semInstancias, sucesso);
-    await construirImagemBase(cliente, 'x', receita, obterCodigo);
+    await construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente);
     expect(argumentosDe(chamadas)).toEqual(sequencia());
   });
 
   it('remove antes a imagem base que já existe', async () => {
     const { cliente, chamadas } = executorFalso(comImagemAnterior, sucesso);
-    await construirImagemBase(cliente, 'x', receita, obterCodigo);
+    await construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente);
     const [listar, ...resto] = sequencia();
     expect(argumentosDe(chamadas)).toEqual([listar, ['delete', 'api-base-x', '--force'], ...resto]);
   });
@@ -117,7 +131,7 @@ describe('imagem base', () => {
   it('para no primeiro comando de preparo que falha e lança com o comando e a saída de erro', async () => {
     const falha: Resultado = { codigo: 100, saida: 'Lendo listas', erro: 'E: pacote não encontrado\n' };
     const { cliente, chamadas } = falhandoEm(5, falha);
-    const erro = await erroDe(construirImagemBase(cliente, 'x', receita, obterCodigo));
+    const erro = await erroDe(construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente));
     expect(erro.message).toContain('instalar-sdk');
     expect(erro.message).toContain('E: pacote não encontrado');
     expect(erro.message).not.toContain('Lendo listas');
@@ -128,7 +142,7 @@ describe('imagem base', () => {
   it('usa o fim da saída padrão quando a saída de erro está vazia', async () => {
     const linhas = Array.from({ length: 100 }, (_, i) => `linha ${i + 1}`);
     const { cliente } = falhandoEm(5, { codigo: 1, saida: `${linhas.join('\n')}\n`, erro: ' \n' });
-    const erro = await erroDe(construirImagemBase(cliente, 'x', receita, obterCodigo));
+    const erro = await erroDe(construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente));
     expect(erro.message).toContain('linha 81\n');
     expect(erro.message).toContain('linha 100');
     expect(erro.message).not.toContain('linha 80\n');
@@ -136,7 +150,7 @@ describe('imagem base', () => {
 
   it('informa o código quando o comando não escreve nada', async () => {
     const { cliente } = falhandoEm(5, { codigo: 9, saida: '', erro: '' });
-    const erro = await erroDe(construirImagemBase(cliente, 'x', receita, obterCodigo));
+    const erro = await erroDe(construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente));
     expect(erro.message).toContain('código 9');
   });
 
@@ -146,10 +160,12 @@ describe('imagem base', () => {
     ['a extração', 9, 'tar -xzf'],
     ['o worktree', 10, 'worktree add'],
     ['o aquecimento', 11, 'compilar'],
-    ['a limpeza', 13, LIMPEZA],
+    ['o npm ci do agente', 16, 'npm ci'],
+    ['o navegador', 17, 'install --with-deps'],
+    ['a limpeza', 19, LIMPEZA],
   ])('não cria o snapshot quando %s falha', async (_caso, posicao, comando) => {
     const { cliente, chamadas } = falhandoEm(posicao, { codigo: 1, saida: '', erro: 'quebrou' });
-    const erro = await erroDe(construirImagemBase(cliente, 'x', receita, obterCodigo));
+    const erro = await erroDe(construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente));
     expect(erro.message).toContain(comando);
     expect(argumentosDe(chamadas)).toEqual(sequencia().slice(0, posicao + 1));
   });
@@ -157,7 +173,7 @@ describe('imagem base', () => {
   it('avisa antes de cada etapa e ao terminar', async () => {
     const { cliente, chamadas } = executorFalso(comImagemAnterior, sucesso);
     const avisos: [number, string][] = [];
-    await construirImagemBase(cliente, 'x', receita, obterCodigo, (mensagem) => avisos.push([chamadas.length, mensagem]));
+    await construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente, (mensagem) => avisos.push([chamadas.length, mensagem]));
     // O número é o de chamadas ao Incus já feitas quando o aviso chega.
     expect(avisos).toEqual([
       [1, 'removendo a imagem base anterior'],
@@ -173,10 +189,13 @@ describe('imagem base', () => {
       [11, 'criando o rascunho'],
       [12, 'aquecendo 1 de 2'],
       [13, 'aquecendo 2 de 2'],
-      [14, 'limpando a VM'],
-      [15, 'parando a VM'],
-      [16, 'criando o snapshot'],
-      [17, 'imagem base pronta'],
+      [14, 'instalando o serviço do agente'],
+      [17, 'instalando as dependências do agente'],
+      [18, 'instalando o navegador do agente'],
+      [20, 'limpando a VM'],
+      [21, 'parando a VM'],
+      [22, 'criando o snapshot'],
+      [23, 'imagem base pronta'],
     ]);
   });
 
@@ -186,18 +205,23 @@ describe('imagem base', () => {
     ['o aquecimento', 11],
   ])('apaga o pacote local quando %s falha', async (_caso, posicao) => {
     const { cliente } = falhandoEm(posicao, { codigo: 1, saida: '', erro: 'quebrou' });
-    await erroDe(construirImagemBase(cliente, 'x', receita, obterCodigo));
+    await erroDe(construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente));
     expect(existsSync(pacote)).toBe(false);
   });
 
   it('apaga o pacote local ao terminar', async () => {
     const { cliente } = executorFalso(semInstancias, sucesso);
-    await construirImagemBase(cliente, 'x', receita, obterCodigo);
+    await construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente);
     expect(existsSync(pacote)).toBe(false);
+    expect(existsSync(pacoteDoAgente)).toBe(false);
   });
 });
 
 describe('COMANDO_DE_ATUALIZACAO, com git de verdade', () => {
+  // As configurações pessoais do git não podem influir nos testes.
+  beforeEach(() => void vi.stubEnv('GIT_CONFIG_GLOBAL', '/dev/null'));
+  afterEach(() => void vi.unstubAllEnvs());
+
   const ANTIGA = new Date('2020-01-01T00:00:00Z');
 
   async function executar(programa: string, argumentos: string[]): Promise<string> {
