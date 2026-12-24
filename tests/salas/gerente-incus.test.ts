@@ -28,7 +28,7 @@ const SUBIR =
 
 const comoRoot = (n: string, comando: string) => ['exec', n, '--', 'bash', '-lc', comando];
 const comoSala = (n: string, comando: string) => [
-  'exec', n, '--cwd', '/srv/projeto', '--env', 'HOME=/home/sala', '--',
+  'exec', n, '--cwd', '/srv/projeto', '--env', 'HOME=/home/sala', '--', 'timeout', '--kill-after=10', '300',
   'setpriv', '--reuid', '1500', '--regid', '1500', '--init-groups', 'bash', '-lc', comando,
 ];
 const falha = (erro: string): Resultado => ({ codigo: 1, saida: '', erro });
@@ -74,6 +74,7 @@ interface Opcoes {
   obterCodigo?: () => Promise<{ arquivoTar: string; commit: string }>;
   verificarProntidao?: (endereco: { host: string; porta: number }, caminho: string) => Promise<number | undefined>;
   agora?: () => number;
+  prazoDoServicoMs?: number;
 }
 
 function novoPacote(): string {
@@ -92,6 +93,7 @@ function montar(opcoes: Opcoes = {}) {
     obterCodigo: opcoes.obterCodigo ?? (async () => ({ arquivoTar: pacote, commit: COMMIT })),
     verificarProntidao: opcoes.verificarProntidao ?? (async () => 200),
     agora: opcoes.agora,
+    prazoDoServicoMs: opcoes.prazoDoServicoMs,
   });
   const terminar = async (id: string) => {
     let sala: Sala | undefined;
@@ -287,6 +289,22 @@ describe('GerenteIncus: falhas na montagem', () => {
       'user.api.motivo': sala.motivoDaFalha,
     });
     expect(chamadas.some((c) => c.at(-1) === SUBIR)).toBe(false);
+  });
+
+  it('serviço que passa do prazo deixa a sala em falhou, com o comando e o fim da saída', async () => {
+    const { gerente, terminar } = montar({
+      prazoDoServicoMs: 5000,
+      interceptar: async (a) => {
+        if (a.at(-1) !== 'esperar-banco') return undefined;
+        const segundos = Number(a[a.indexOf('timeout') + 2]);
+        await new Promise((resolver) => setTimeout(resolver, segundos * 1000));
+        return { codigo: 124, saida: 'sem resposta do banco\n', erro: '' };
+      },
+    });
+    const sala = await terminar((await gerente.criar()).id);
+    expect(sala).toMatchObject({ estado: 'falhou', etapa: 'servicos' });
+    expect(sala.motivoDaFalha).toContain('O comando "esperar-banco" não terminou em 5 s');
+    expect(sala.motivoDaFalha).toContain('sem resposta do banco');
   });
 
   it('prontidão que estoura o limite deixa a sala em falhou, com as 40 últimas linhas do journalctl', async () => {

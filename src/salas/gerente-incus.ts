@@ -18,6 +18,7 @@ import { nomeDaImagemBase, SNAPSHOT_PRONTO } from './imagem-base.js';
 import { USUARIO_DA_SALA, type ClienteIncus } from './incus.js';
 
 const LIMITE_DO_AGENTE_MS = 180_000;
+const PRAZO_DO_SERVICO_MS = 300_000;
 const INTERVALO_DA_PRONTIDAO_MS = 2000;
 const LINHAS_DO_REGISTRO = 40;
 
@@ -33,6 +34,7 @@ export interface DependenciasDoGerente {
   obterCodigo: () => Promise<CodigoObtido>;
   verificarProntidao: (endereco: Endereco, caminho: string) => Promise<number | undefined>; // status HTTP
   agora?: () => number;
+  prazoDoServicoMs?: number; // de cada comando de `servicos`
 }
 
 // Uma sala que este processo está montando, ou cuja falha não pôde ser gravada na instância.
@@ -213,9 +215,10 @@ export class GerenteIncus implements GerenteDeSalas {
     const nome = this.nome(montagem.sala.id);
     await this.gravar(montagem, { etapa: 'servicos' });
     const inicio = this.agora();
+    const limiteMs = this.d.prazoDoServicoMs ?? PRAZO_DO_SERVICO_MS;
     for (const comando of this.d.receita.servicos) {
       await this.passo(montagem, () =>
-        this.incus.executarComSucesso(nome, comando, { comoSala: true, pasta: PASTA_DO_PROJETO }),
+        this.incus.executarComSucesso(nome, comando, { comoSala: true, pasta: PASTA_DO_PROJETO, limiteMs }),
       );
     }
     await this.gravarTempo(montagem, 'servicos', inicio);

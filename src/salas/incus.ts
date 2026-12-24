@@ -9,6 +9,11 @@ const LINHAS_DA_SAIDA_NO_ERRO = 20;
 // Folgado, porque com o disco saturado uma listagem normal já passou de 10 s.
 const LIMITE_DA_LEITURA_MS = 60_000;
 
+// Depois do limite de um comando: o que ele tem para terminar sozinho antes do SIGKILL e, por
+// fim, o que se espera do `incus exec` antes de encerrá-lo também.
+const TOLERANCIA_NA_VM_S = 10;
+const TOLERANCIA_DO_EXEC_MS = 30_000;
+
 // `config` é nulo enquanto o Incus cria ou remove a instância.
 export interface InstanciaIncus {
   nome: string;
@@ -16,7 +21,12 @@ export interface InstanciaIncus {
   config: Record<string, string> | null;
   ipv4?: string; // na rede das salas
 }
-export interface OpcoesDeExecucao { comoSala?: boolean; pasta?: string; ambiente?: Record<string, string> }
+export interface OpcoesDeExecucao {
+  comoSala?: boolean;
+  pasta?: string;
+  ambiente?: Record<string, string>;
+  limiteMs?: number; // ao vencer, o comando é encerrado na VM
+}
 
 export class ErroDoIncus extends Error {
   constructor(mensagem: string, readonly resultado: Resultado) {
@@ -114,16 +124,32 @@ export class ClienteIncus {
       // O `incus exec` não define o HOME do usuário escolhido.
       ambiente.push(['HOME', `/home/${USUARIO_DA_SALA.nome}`]);
     }
+    // Encerrar só o `incus exec` deixaria o comando rodando na VM; o `timeout` alcança também os filhos dele.
+    if (opcoes.limiteMs !== undefined) {
+      comandoNaVm.unshift('timeout', `--kill-after=${TOLERANCIA_NA_VM_S}`, String(opcoes.limiteMs / 1000));
+    }
     if (opcoes.pasta) argumentos.push('--cwd', opcoes.pasta);
     ambiente.push(...Object.entries(opcoes.ambiente ?? {}));
     for (const [variavel, valor] of ambiente) argumentos.push('--env', `${variavel}=${valor}`);
-    return this.incus([...argumentos, '--', ...comandoNaVm]);
+    const limiteLocalMs = opcoes.limiteMs && opcoes.limiteMs + TOLERANCIA_DO_EXEC_MS;
+    return this.incus([...argumentos, '--', ...comandoNaVm], limiteLocalMs);
   }
 
   // Como `executar`, mas lança quando o comando termina com código diferente de 0.
   async executarComSucesso(nome: string, comando: string, opcoes: OpcoesDeExecucao = {}): Promise<void> {
+    const { limiteMs = Infinity } = opcoes;
+    const inicio = Date.now();
     const resultado = await this.executar(nome, comando, opcoes);
     if (resultado.codigo === 0) return;
+    // O código do `timeout` (124 ou 137) não serve para distinguir: o próprio comando pode devolvê-lo.
+    if (Date.now() - inicio >= limiteMs) {
+      const saida = [resultado.saida, resultado.erro]
+        .map((texto) => texto.trim().split('\n').slice(-LINHAS_DA_SAIDA_NO_ERRO).join('\n'))
+        .filter(Boolean)
+        .join('\n');
+      const fim = saida ? `. Fim da saída:\n${saida}` : '';
+      throw new ErroDoIncus(`O comando "${comando}" não terminou em ${limiteMs / 1000} s na VM ${nome}${fim}`, resultado);
+    }
     const detalhe =
       resultado.erro.trim() ||
       resultado.saida.trim().split('\n').slice(-LINHAS_DA_SAIDA_NO_ERRO).join('\n') ||

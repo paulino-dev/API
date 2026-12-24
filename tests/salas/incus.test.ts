@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Executor, Resultado } from '../../src/comando.js';
+import { executarProcesso } from '../../src/comando.js';
 import { ClienteIncus, ErroDoIncus } from '../../src/salas/incus.js';
 import { executorFalso, listagem, sucesso } from '../apoio/executor-falso.js';
 
@@ -100,6 +101,41 @@ describe('ClienteIncus', () => {
     await expect(cliente.executarComSucesso('n', 'subir')).rejects.toThrow(
       new ErroDoIncus('Falha no comando "subir" na VM n: ruim', { codigo: 7, saida: 'parcial', erro: 'ruim\n' }),
     );
+  });
+
+  it('executar com limite usa o `timeout` dentro da VM e um limite maior no processo local', async () => {
+    const { cliente, chamadas, limites } = executorFalso();
+    await cliente.executar('n', 'esperar', { comoSala: true, limiteMs: 300_000 });
+    expect(chamadas[0]?.argumentos).toEqual([
+      'exec', 'n', '--env', 'HOME=/home/sala', '--',
+      'timeout', '--kill-after=10', '300', 'setpriv', '--reuid', '1500', '--regid', '1500', '--init-groups',
+      'bash', '-lc', 'esperar',
+    ]);
+    expect(limites).toEqual([330_000]);
+  });
+
+  // Executa de verdade, nesta máquina, o que iria para a VM.
+  const executorLocal: Executor = (_programa, argumentos, _ambiente, limiteMs) => {
+    const [programa, ...resto] = argumentos.slice(argumentos.indexOf('--') + 1);
+    return executarProcesso(programa!, resto, { HOME: '/nonexistent' }, limiteMs);
+  };
+
+  it('comando que passa do limite é encerrado com os filhos, e o erro traz o comando e o fim da saída', async () => {
+    const cliente = new ClienteIncus(executorLocal);
+    const comando = 'sleep 60 & echo "filho $!"; echo aviso >&2; until false; do sleep 0.05; done';
+    const erro = await cliente.executarComSucesso('n', comando, { limiteMs: 500 }).catch((motivo: unknown) => motivo);
+    expect(erro).toBeInstanceOf(ErroDoIncus);
+    const { message } = erro as ErroDoIncus;
+    expect(message).toContain(`O comando "${comando}" não terminou em 0.5 s na VM n`);
+    expect(message).toContain('aviso');
+    const [, filho] = /filho (\d+)/.exec(message) ?? [];
+    await vi.waitFor(() => expect(() => process.kill(Number(filho), 0)).toThrow('ESRCH'));
+  });
+
+  it('comando que falha antes do limite mantém a mensagem de falha', async () => {
+    const cliente = new ClienteIncus(executorLocal);
+    await expect(cliente.executarComSucesso('n', 'echo ruim >&2; exit 124', { limiteMs: 60_000 }))
+      .rejects.toThrow('Falha no comando "echo ruim >&2; exit 124" na VM n: ruim');
   });
 
   it.each([...operacoes, ['listar', (c: ClienteIncus) => c.listar(), ['list']] as const])(

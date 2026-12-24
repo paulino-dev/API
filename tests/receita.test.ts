@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { executarProcesso } from '../src/comando.js';
 import { lerReceita } from '../src/receita.js';
 
 const receita = {
@@ -41,6 +42,25 @@ describe('lerReceita', () => {
     expect(r.prontidao).toEqual({ caminho: '/conta/entrar', status: 200, limiteSegundos: 600 });
     expect(r.variaveis.ASPNETCORE_URLS).toBe('http://0.0.0.0:5133');
   });
+
+  it('a espera pelo banco do primeiro projeto desiste em 120 s e mostra o registro dele', async () => {
+    const espera = lerReceita('receitas/atividades-juridicas.json').servicos.find((c) => c.includes('pg_isready'))!;
+    const pasta = mkdtempSync(join(tmpdir(), 'api-espera-'));
+    pastas.push(pasta);
+    // Só estes programas ficam no PATH: o docker de verdade não é alcançado.
+    const programa = (nome: string, corpo: string) =>
+      writeFileSync(join(pasta, nome), `#!/bin/bash\n${corpo}\n`, { mode: 0o755 });
+    for (const nome of ['bash', 'sleep']) symlinkSync(`/bin/${nome}`, join(pasta, nome));
+    programa('docker', 'if [[ "$*" == *logs* ]]; then echo "registro: $*"; else echo recusado >&2; exit 2; fi');
+    programa('timeout', 'echo "$*" >"${0%/*}/prazo"; while [[ "$1" != bash ]]; do shift; done; exec /usr/bin/timeout 0.3 "$@"');
+    const resultado = await executarProcesso('/bin/bash', ['-c', espera], { PATH: pasta });
+    expect(resultado.codigo).toBe(1);
+    expect(resultado.erro).toBe('O banco não respondeu em 120 s. Fim do registro dele:\nregistro: compose logs --tail 40 banco\n');
+    expect(readFileSync(join(pasta, 'prazo'), 'utf8')).toMatch(/ 120 bash /);
+
+    programa('docker', 'exit 0');
+    expect(await executarProcesso('/bin/bash', ['-c', espera], { PATH: pasta })).toMatchObject({ codigo: 0, erro: '' });
+  }, 10_000);
 
   it('devolve todos os campos, aceitando listas e variáveis vazias', () => {
     const vazia = { ...receita, preparo: [], servicos: [], variaveis: {} };

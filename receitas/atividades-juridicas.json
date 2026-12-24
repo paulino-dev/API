@@ -16,7 +16,7 @@
   },
   "servicos": [
     "docker compose up -d",
-    "until docker compose exec -T banco pg_isready -h 127.0.0.1 -U atividades; do sleep 1; done",
+    "timeout -k 5 120 bash -c 'until docker compose exec -T banco pg_isready -h 127.0.0.1 -U atividades; do sleep 1; done' >/dev/null 2>&1 || { echo 'O banco não respondeu em 120 s. Fim do registro dele:' >&2; docker compose logs --tail 40 banco >&2; exit 1; }",
     "docker compose exec -T banco psql -h 127.0.0.1 -U atividades -c 'ALTER SYSTEM SET fsync = off' -c 'SELECT pg_reload_conf()'"
   ],
   "comando": "dotnet watch --non-interactive run --project src/AtividadesJuridicas.Web --no-launch-profile",
