@@ -1,0 +1,133 @@
+import type { Executor, Resultado } from '../comando.js';
+
+export const USUARIO_DA_SALA = { nome: 'sala', uid: 1500 } as const;
+export const REDE_DAS_SALAS = { nome: 'apibr0', prefixo: '10.77.0.' } as const;
+export const PERFIL_DA_SALA = 'api-sala';
+
+const INTERVALO_DO_AGENTE_MS = 1000;
+
+export interface InstanciaIncus { nome: string; status: string; config: Record<string, string> }
+export interface OpcoesDeExecucao { comoSala?: boolean; pasta?: string; ambiente?: Record<string, string> }
+
+export class ErroDoIncus extends Error {
+  constructor(mensagem: string, readonly resultado: Resultado) {
+    super(mensagem);
+    this.name = 'ErroDoIncus';
+  }
+}
+
+// Só os campos usados de `incus list --format json`.
+interface InstanciaDaCli {
+  name: string;
+  status: string;
+  config: Record<string, string>;
+  state: {
+    network: Record<string, { addresses: { family: string; address: string }[] }> | null;
+  } | null;
+}
+
+export class ClienteIncus {
+  constructor(private readonly executor: Executor) {}
+
+  async lancarVm(imagem: string, nome: string): Promise<void> {
+    await this.exigir(['launch', imagem, nome, '--vm', '--profile', PERFIL_DA_SALA]);
+  }
+
+  async copiar(origem: string, destino: string): Promise<void> {
+    await this.exigir(['copy', origem, destino]);
+  }
+
+  async criarSnapshot(nome: string, snapshot: string): Promise<void> {
+    await this.exigir(['snapshot', 'create', nome, snapshot]);
+  }
+
+  async iniciar(nome: string): Promise<void> {
+    await this.exigir(['start', nome]);
+  }
+
+  async parar(nome: string): Promise<void> {
+    await this.exigir(['stop', nome]);
+  }
+
+  async pausar(nome: string): Promise<void> {
+    await this.exigir(['pause', nome]);
+  }
+
+  async retomar(nome: string): Promise<void> {
+    await this.exigir(['resume', nome]);
+  }
+
+  async remover(nome: string): Promise<void> {
+    await this.exigir(['delete', nome, '--force']);
+  }
+
+  async definirConfig(nome: string, chave: string, valor: string): Promise<void> {
+    await this.exigir(['config', 'set', nome, `${chave}=${valor}`]);
+  }
+
+  async listar(): Promise<InstanciaIncus[]> {
+    const instancias = await this.consultarInstancias();
+    return instancias.map(({ name, status, config }) => ({ nome: name, status, config }));
+  }
+
+  async ipv4(nome: string): Promise<string | undefined> {
+    const instancia = (await this.consultarInstancias()).find((i) => i.name === nome);
+    // A VM também tem loopback e as redes do Docker de dentro dela.
+    return Object.values(instancia?.state?.network ?? {})
+      .flatMap((rede) => rede.addresses)
+      .find((e) => e.family === 'inet' && e.address.startsWith(REDE_DAS_SALAS.prefixo))?.address;
+  }
+
+  async aguardarAgente(nome: string, limiteMs: number): Promise<void> {
+    const argumentos = ['exec', nome, '--', 'true'];
+    const prazo = Date.now() + limiteMs;
+    for (;;) {
+      const resultado = await this.incus(argumentos);
+      if (resultado.codigo === 0) return;
+      if (Date.now() >= prazo) {
+        throw this.falha(`O agente da VM não respondeu em ${limiteMs} ms`, argumentos, resultado);
+      }
+      await new Promise((resolver) => setTimeout(resolver, INTERVALO_DO_AGENTE_MS));
+    }
+  }
+
+  executar(nome: string, comando: string, opcoes: OpcoesDeExecucao = {}): Promise<Resultado> {
+    const argumentos = ['exec', nome];
+    const ambiente: [string, string][] = [];
+    if (opcoes.comoSala) {
+      const uid = String(USUARIO_DA_SALA.uid);
+      argumentos.push('--user', uid, '--group', uid);
+      // O `incus exec` não define o HOME do usuário escolhido.
+      ambiente.push(['HOME', `/home/${USUARIO_DA_SALA.nome}`]);
+    }
+    if (opcoes.pasta) argumentos.push('--cwd', opcoes.pasta);
+    ambiente.push(...Object.entries(opcoes.ambiente ?? {}));
+    for (const [variavel, valor] of ambiente) argumentos.push('--env', `${variavel}=${valor}`);
+    return this.incus([...argumentos, '--', 'bash', '-lc', comando]);
+  }
+
+  async enviarArquivo(nome: string, origem: string, destinoNaVm: string): Promise<void> {
+    // `destinoNaVm` é absoluto, então a barra já separa o nome da instância.
+    await this.exigir(['file', 'push', origem, `${nome}${destinoNaVm}`]);
+  }
+
+  private async consultarInstancias(): Promise<InstanciaDaCli[]> {
+    const { saida } = await this.exigir(['list', '--format', 'json']);
+    return JSON.parse(saida) as InstanciaDaCli[];
+  }
+
+  private incus(argumentos: string[]): Promise<Resultado> {
+    return this.executor('incus', argumentos);
+  }
+
+  private async exigir(argumentos: string[]): Promise<Resultado> {
+    const resultado = await this.incus(argumentos);
+    if (resultado.codigo !== 0) throw this.falha('Falha no Incus', argumentos, resultado);
+    return resultado;
+  }
+
+  private falha(motivo: string, argumentos: string[], resultado: Resultado): ErroDoIncus {
+    const detalhe = resultado.erro.trim() || resultado.saida.trim() || `código ${resultado.codigo}`;
+    return new ErroDoIncus(`${motivo} (incus ${argumentos.join(' ')}): ${detalhe}`, resultado);
+  }
+}

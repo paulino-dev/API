@@ -1,0 +1,189 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Executor, Resultado } from '../../src/comando.js';
+import { ClienteIncus, ErroDoIncus } from '../../src/salas/incus.js';
+
+const sucesso: Resultado = { codigo: 0, saida: '', erro: '' };
+const falha: Resultado = { codigo: 1, saida: '', erro: 'Error: Instance not found' };
+
+// Grava as chamadas e devolve as respostas na ordem; a última se repete.
+function executorFalso(...respostas: Resultado[]) {
+  const chamadas: { programa: string; argumentos: string[] }[] = [];
+  const executor: Executor = async (programa, argumentos) => {
+    chamadas.push({ programa, argumentos });
+    return respostas[Math.min(chamadas.length, respostas.length) - 1] ?? sucesso;
+  };
+  return { cliente: new ClienteIncus(executor), chamadas };
+}
+
+function listagem(instancias: unknown[]): Resultado {
+  return { codigo: 0, saida: JSON.stringify(instancias), erro: '' };
+}
+
+function interfaceDeRede(endereco: string, escopo = 'global') {
+  return {
+    addresses: [
+      { family: 'inet6', address: 'fe80::1', netmask: '64', scope: 'link' },
+      { family: 'inet', address: endereco, netmask: '24', scope: escopo },
+    ],
+  };
+}
+
+const operacoes: [string, (c: ClienteIncus) => Promise<unknown>, string[]][] = [
+  [
+    'lancarVm',
+    (c) => c.lancarVm('images:ubuntu/24.04', 'api-base-x'),
+    ['launch', 'images:ubuntu/24.04', 'api-base-x', '--vm', '--profile', 'api-sala'],
+  ],
+  [
+    'copiar',
+    (c) => c.copiar('api-base-x/pronta', 'sala-x-1a2b3c4d'),
+    ['copy', 'api-base-x/pronta', 'sala-x-1a2b3c4d'],
+  ],
+  [
+    'criarSnapshot',
+    (c) => c.criarSnapshot('api-base-x', 'pronta'),
+    ['snapshot', 'create', 'api-base-x', 'pronta'],
+  ],
+  ['parar', (c) => c.parar('n'), ['stop', 'n']],
+  ['iniciar', (c) => c.iniciar('n'), ['start', 'n']],
+  ['pausar', (c) => c.pausar('n'), ['pause', 'n']],
+  ['retomar', (c) => c.retomar('n'), ['resume', 'n']],
+  ['remover', (c) => c.remover('n'), ['delete', 'n', '--force']],
+  [
+    'definirConfig',
+    (c) => c.definirConfig('n', 'user.api.estado', 'pronta'),
+    ['config', 'set', 'n', 'user.api.estado=pronta'],
+  ],
+  [
+    'enviarArquivo',
+    (c) => c.enviarArquivo('n', '/tmp/a.tar.gz', '/tmp/projeto.tar.gz'),
+    ['file', 'push', '/tmp/a.tar.gz', 'n/tmp/projeto.tar.gz'],
+  ],
+];
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('ClienteIncus', () => {
+  it.each(operacoes)('%s', async (_nome, operar, argumentos) => {
+    const { cliente, chamadas } = executorFalso();
+    await operar(cliente);
+    expect(chamadas).toEqual([{ programa: 'incus', argumentos }]);
+  });
+
+  it('executar como root', async () => {
+    const { cliente, chamadas } = executorFalso();
+    await cliente.executar('n', 'apt-get update');
+    expect(chamadas).toEqual([
+      { programa: 'incus', argumentos: ['exec', 'n', '--', 'bash', '-lc', 'apt-get update'] },
+    ]);
+  });
+
+  it('executar como sala, com pasta e ambiente', async () => {
+    const { cliente, chamadas } = executorFalso();
+    await cliente.executar('n', 'docker compose up -d', {
+      comoSala: true,
+      pasta: '/srv/projeto',
+      ambiente: { A: '1' },
+    });
+    expect(chamadas[0]?.argumentos).toEqual([
+      'exec', 'n', '--user', '1500', '--group', '1500', '--cwd', '/srv/projeto',
+      '--env', 'HOME=/home/sala', '--env', 'A=1', '--', 'bash', '-lc', 'docker compose up -d',
+    ]);
+  });
+
+  it('executar devolve o código de saída sem lançar', async () => {
+    const { cliente } = executorFalso({ codigo: 7, saida: 'parcial', erro: 'ruim' });
+    await expect(cliente.executar('n', 'false')).resolves.toEqual({
+      codigo: 7,
+      saida: 'parcial',
+      erro: 'ruim',
+    });
+  });
+
+  it.each([...operacoes, ['listar', (c: ClienteIncus) => c.listar(), ['list']] as const])(
+    '%s lança ErroDoIncus com a saída de erro quando o código não é 0',
+    async (_nome, operar, argumentos) => {
+      const { cliente } = executorFalso(falha);
+      const erro = await operar(cliente).then(
+        () => undefined,
+        (motivo: unknown) => motivo,
+      );
+      expect(erro).toBeInstanceOf(ErroDoIncus);
+      expect((erro as ErroDoIncus).resultado).toBe(falha);
+      expect((erro as ErroDoIncus).message).toContain(`incus ${argumentos.join(' ')}`);
+      expect((erro as ErroDoIncus).message).toContain('Error: Instance not found');
+    },
+  );
+
+  it('listar lê o JSON de `incus list --format json`', async () => {
+    const { cliente, chamadas } = executorFalso(
+      listagem([
+        { name: 'sala-x-1', status: 'Running', config: { 'user.api.estado': 'pronta' }, state: null },
+        { name: 'api-base-x', status: 'Stopped', config: {}, state: null },
+      ]),
+    );
+    await expect(cliente.listar()).resolves.toEqual([
+      { nome: 'sala-x-1', status: 'Running', config: { 'user.api.estado': 'pronta' } },
+      { nome: 'api-base-x', status: 'Stopped', config: {} },
+    ]);
+    expect(chamadas[0]?.argumentos).toEqual(['list', '--format', 'json']);
+  });
+
+  it('ipv4 escolhe o endereço da rede das salas', async () => {
+    const { cliente } = executorFalso(
+      listagem([
+        { name: 'n-outra', state: { network: { enp5s0: interfaceDeRede('10.77.0.99') } } },
+        {
+          name: 'n',
+          state: {
+            network: {
+              lo: interfaceDeRede('127.0.0.1', 'local'),
+              docker0: interfaceDeRede('172.17.0.1'),
+              enp5s0: interfaceDeRede('10.77.0.23'),
+            },
+          },
+        },
+      ]),
+    );
+    await expect(cliente.ipv4('n')).resolves.toBe('10.77.0.23');
+  });
+
+  it.each([
+    ['a VM ainda não tem endereço', [{ name: 'n', state: { network: { lo: interfaceDeRede('127.0.0.1') } } }]],
+    ['a instância está parada', [{ name: 'n', state: null }]],
+    ['o estado não traz a rede', [{ name: 'n', state: { network: null } }]],
+    ['a instância não existe', []],
+  ])('ipv4 devolve undefined quando %s', async (_caso, instancias) => {
+    const { cliente } = executorFalso(listagem(instancias));
+    await expect(cliente.ipv4('n')).resolves.toBeUndefined();
+  });
+
+  it('aguardarAgente repete `exec n -- true` a cada segundo até dar 0', async () => {
+    vi.useFakeTimers();
+    const { cliente, chamadas } = executorFalso(falha, falha, sucesso);
+    const espera = cliente.aguardarAgente('n', 10_000);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(chamadas).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1001);
+    await espera;
+    expect(chamadas).toHaveLength(3);
+    expect(chamadas[0]).toEqual({ programa: 'incus', argumentos: ['exec', 'n', '--', 'true'] });
+  });
+
+  it('aguardarAgente lança ao passar do limite', async () => {
+    vi.useFakeTimers();
+    const { cliente, chamadas } = executorFalso(falha);
+    const rejeicao = expect(cliente.aguardarAgente('n', 3000)).rejects.toSatisfy(
+      (erro: unknown) =>
+        erro instanceof ErroDoIncus &&
+        erro.message.includes('incus exec n -- true') &&
+        erro.message.includes('Error: Instance not found'),
+    );
+    await vi.advanceTimersByTimeAsync(3000);
+    await rejeicao;
+    expect(chamadas).toHaveLength(4);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
