@@ -1,23 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Executor, Resultado } from '../../src/comando.js';
+import type { Resultado } from '../../src/comando.js';
 import { ClienteIncus, ErroDoIncus } from '../../src/salas/incus.js';
+import { executorFalso, listagem, sucesso } from '../apoio/executor-falso.js';
 
-const sucesso: Resultado = { codigo: 0, saida: '', erro: '' };
 const falha: Resultado = { codigo: 1, saida: '', erro: 'Error: Instance not found' };
-
-// Grava as chamadas e devolve as respostas na ordem; a última se repete.
-function executorFalso(...respostas: Resultado[]) {
-  const chamadas: { programa: string; argumentos: string[] }[] = [];
-  const executor: Executor = async (programa, argumentos) => {
-    chamadas.push({ programa, argumentos });
-    return respostas[Math.min(chamadas.length, respostas.length) - 1] ?? sucesso;
-  };
-  return { cliente: new ClienteIncus(executor), chamadas };
-}
-
-function listagem(instancias: unknown[]): Resultado {
-  return { codigo: 0, saida: JSON.stringify(instancias), erro: '' };
-}
 
 function interfaceDeRede(endereco: string, escopo = 'global') {
   return {
