@@ -1,0 +1,7 @@
+{
+  "id": "atividades",
+  "nome": "Atividades Jurídicas",
+  "repositorio": "https://github.com/paulino-dev/SIstemaControleAtividadesJuridicas.git",
+  "branch": "main",
+  "receita": "receitas/atividades-juridicas.json"
+}
