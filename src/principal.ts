@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { PORTA_DO_AGENTE } from '../agente/src/servidor.ts';
 import { Chat } from './chat/chat.js';
 import { ClienteDoAgente, tokenDoAgente } from './chat/cliente-do-agente.js';
+import { obterSegredo } from './chat/segredo.js';
 import { executarProcesso } from './comando.js';
 import { carregarConfiguracao, conferirDadosFicticios } from './config.js';
 import { verificarProntidao } from './prontidao.js';
@@ -22,11 +23,12 @@ const mensagemDe = (erro: unknown) => (erro instanceof Error ? erro.message : St
 
 try {
   const configuracao = carregarConfiguracao(process.env, CAMINHO_DO_PROJETO);
-  const { porta, senha, projeto, tokenDoGitHub, chaveDaAnthropic, pastaDeDados } = configuracao;
+  const { porta, projeto, tokenDoGitHub, chaveDaAnthropic, pastaDeDados } = configuracao;
   const receita = lerReceita(projeto.receita);
   conferirDadosFicticios(projeto, receita);
+  const segredo = obterSegredo(pastaDeDados);
   const clienteDoAgente = (host: string, salaId: string) =>
-    new ClienteDoAgente({ host, porta: PORTA_DO_AGENTE }, tokenDoAgente(senha, salaId));
+    new ClienteDoAgente({ host, porta: PORTA_DO_AGENTE }, tokenDoAgente(segredo, salaId));
   const chat = new Chat({ pastaDeDados, conectar: (sala, { host }) => clienteDoAgente(host, sala.id) });
   const gerente = new GerenteIncus({
     incus: new ClienteIncus(executarProcesso),
@@ -37,7 +39,7 @@ try {
     agente: {
       empacotar: (destino) => empacotarAgente(executarProcesso, destino),
       montarAmbiente: (salaId) =>
-        montarAmbienteDoAgente({ chave: chaveDaAnthropic, token: tokenDoAgente(senha, salaId), projeto, receita }),
+        montarAmbienteDoAgente({ chave: chaveDaAnthropic, token: tokenDoAgente(segredo, salaId), projeto, receita }),
       responde: (host, salaId) => clienteDoAgente(host, salaId).responde(),
     },
     aoFicarPronta: (sala, endereco) => chat.acompanhar(sala, endereco),

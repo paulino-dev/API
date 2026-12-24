@@ -29,9 +29,9 @@ const LIMITE_DA_LINHA = 4 * 1024 * 1024;
 const GUARDADOS = ['pedido', 'resposta', 'publicada', 'desfeita', 'fim'];
 const PASSAGEIROS = ['parcial', 'atividade'];
 
-/** Sai sempre igual para a mesma sala: a plataforma pode reiniciar sem guardar nada. */
-export function tokenDoAgente(senha: string, salaId: string): string {
-  return createHmac('sha256', senha).update(`agente:${salaId}`).digest('hex');
+/** Sai sempre igual para a mesma sala: a plataforma pode reiniciar sem guardar os tokens. */
+export function tokenDoAgente(segredo: Buffer, salaId: string): string {
+  return createHmac('sha256', segredo).update(`agente:${salaId}`).digest('hex');
 }
 
 /** Fala com o serviço do agente de uma sala. O que vem de lá não é confiável: a VM é do agente. */

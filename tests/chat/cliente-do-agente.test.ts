@@ -45,9 +45,11 @@ function acompanhar(endereco: Endereco, prazos: Partial<PrazosDoCliente> = {}) {
 
 describe('tokenDoAgente', () => {
   it('é o HMAC-SHA256 de `agente:<id>` em hexadecimal', () => {
-    const esperado = createHmac('sha256', 'se:nha ção').update('agente:1a2b3c4d').digest('hex');
-    expect(tokenDoAgente('se:nha ção', '1a2b3c4d')).toBe(esperado);
-    expect(tokenDoAgente('se:nha ção', '1a2b3c4e')).not.toBe(esperado);
+    const segredo = Buffer.alloc(32, 7);
+    const esperado = createHmac('sha256', segredo).update('agente:1a2b3c4d').digest('hex');
+    expect(tokenDoAgente(segredo, '1a2b3c4d')).toBe(esperado);
+    expect(tokenDoAgente(segredo, '1a2b3c4e')).not.toBe(esperado);
+    expect(tokenDoAgente(Buffer.alloc(32, 8), '1a2b3c4d')).not.toBe(esperado);
   });
 });
 
