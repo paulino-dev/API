@@ -20,6 +20,8 @@ Do clique até a aplicação responder, em segundos:
 | Subindo a aplicação | 97,7 | 102,7 | 101,2 |
 | **Total aproximado** | **131** | **130** | **145** |
 
+A 1ª abertura foi feita antes de o banco da sala passar a usar `fsync=off`; a 2ª e a 3ª, depois. A 1ª não é, portanto, comparável às outras nas etapas que gravam no banco.
+
 Os totais da 2ª e da 3ª foram medidos do clique ao fim, com a espera entre consultas; o da 1ª é a soma das etapas. Na 3ª, o disco travou por cerca de 40 s e a tela soube com atraso que a sala estava pronta.
 
 Três quartos do tempo são o `dotnet watch` baixando os pacotes e compilando do zero. É onde há mais a ganhar: a imagem base pode já trazer os pacotes e a primeira compilação.

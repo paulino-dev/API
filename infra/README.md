@@ -91,7 +91,7 @@ incus exec <sala> -- su - sala                                # terminal dentro 
 incus storage info api                                        # espaço usado
 ```
 
-**Sala parada em "Subindo a aplicação".** Veja o log da aplicação. Se ela caiu ao iniciar, o `dotnet watch` fica esperando um arquivo mudar e a sala só falha ao fim do prazo da receita (10 minutos). Corrigida a causa, `systemctl restart api-app` retoma; a plataforma reconhece a aplicação assim que ela responde.
+**Sala parada em "Subindo a aplicação".** Veja o log da aplicação. Se ela caiu ao iniciar, o `dotnet watch` fica esperando um arquivo mudar e a sala só falha ao fim do prazo da receita (10 minutos). Corrigida a causa antes desse prazo, `systemctl restart api-app` retoma: a plataforma reconhece a aplicação assim que ela responde. Depois que a sala falhou, reiniciar a aplicação não a recupera: use "Tentar de novo" na tela, que apaga a sala e cria outra.
 
 **Imagem base.** Refaça com `npm run imagem-base` quando a receita mudar em `preparo`. Mudanças em `servicos`, `variaveis` e `comando` valem para as próximas salas depois de reiniciar a plataforma.
 
@@ -112,4 +112,46 @@ incus image delete <impressão digital>
 incus storage delete api
 ```
 
-O Incus, o QEMU e o ZFS continuam instalados, e as regras do `ufw` para `apibr0` também; veja-as com `sudo ufw status numbered`.
+O Incus, o QEMU e o ZFS continuam instalados. Fora do Incus, sobra o seguinte:
+
+**A pasta de dados.** `dados/`, na raiz do repositório (ou a pasta de `API_DADOS` no `.env`), guarda uma cópia do código privado do projeto. Apague-a:
+
+```bash
+rm -rf dados
+```
+
+**As regras de firewall**, se o preparo foi rodado com `--liberar-firewall`. As do `ufw` são as que citam `apibr0`; apague uma por vez, pois os números mudam a cada remoção:
+
+```bash
+sudo ufw status numbered
+sudo ufw delete <número>
+```
+
+As de `DOCKER-USER` somem sozinhas quando a máquina reinicia. Para tirá-las antes:
+
+```bash
+sudo iptables -D DOCKER-USER -i apibr0 -j ACCEPT
+sudo iptables -D DOCKER-USER -o apibr0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+```
+
+**O seu usuário no grupo `incus-admin`**, que dá controle total do Incus sem `sudo`. Só o retire se não usar o Incus para mais nada; vale a partir da próxima sessão:
+
+```bash
+sudo gpasswd -d "$USER" incus-admin
+```
+
+**O armazenamento `default` e a rede `incusbr0`.** O preparo só os cria (com `incus admin init --minimal`) quando encontra o Incus sem nenhum armazenamento, como logo depois de instalá-lo. As salas não os usam, mas **eles podem ser de outros usos da máquina**: se o Incus já estava configurado, ou se alguém passou a usá-lo depois, não mexa neles. Confira antes quem os usa, em `used_by`:
+
+```bash
+sudo incus storage show default
+sudo incus network show incusbr0
+```
+
+Só se a lista dos dois trouxer apenas o perfil `default` (`/1.0/profiles/default`):
+
+```bash
+sudo incus profile device remove default root
+sudo incus profile device remove default eth0
+sudo incus network delete incusbr0
+sudo incus storage delete default
+```
