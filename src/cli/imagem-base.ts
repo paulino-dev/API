@@ -1,6 +1,7 @@
 import { executarProcesso } from '../comando.js';
 import { carregarConfiguracao } from '../config.js';
 import { lerReceita } from '../receita.js';
+import { obterCodigo } from '../salas/codigo.js';
 import { construirImagemBase } from '../salas/imagem-base.js';
 import { ClienteIncus } from '../salas/incus.js';
 
@@ -15,11 +16,12 @@ function tempoDecorrido(): string {
 }
 
 try {
-  const { projeto } = carregarConfiguracao(process.env, CAMINHO_DO_PROJETO);
+  const { projeto, tokenDoGitHub, pastaDeDados } = carregarConfiguracao(process.env, CAMINHO_DO_PROJETO);
   await construirImagemBase(
     new ClienteIncus(executarProcesso),
     projeto.id,
     lerReceita(projeto.receita),
+    () => obterCodigo(executarProcesso, projeto, tokenDoGitHub, pastaDeDados),
     (mensagem) => console.log(`[${tempoDecorrido()}] ${mensagem}`),
   );
 } catch (erro) {

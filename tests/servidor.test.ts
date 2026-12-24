@@ -17,7 +17,11 @@ const configuracao: Configuracao = {
   senha: 'se:nha ção',
   tokenDoGitHub: 'token',
   pastaDeDados: './dados',
-  projeto: { id: 'demo', nome: 'Projeto Demonstração', repositorio: 'r', branch: 'main', receita: 'r.json' },
+  chaveDaAnthropic: 'chave',
+  projeto: {
+    id: 'demo', nome: 'Projeto Demonstração', repositorio: 'r', branch: 'main', receita: 'r.json',
+    modelo: 'claude-opus-5-6', tetoPorSalaUsd: 10,
+  },
 };
 
 const codificar = (texto: string) => `Basic ${Buffer.from(texto).toString('base64')}`;

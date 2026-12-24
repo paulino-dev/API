@@ -8,6 +8,13 @@ export interface Receita {
   comando: string;                    // sobe a aplicação em modo desenvolvimento
   porta: number;
   prontidao: { caminho: string; status: number; limiteSegundos: number };
+  aquecimento: string[];              // comandos do usuário sala, em /srv/projeto, na imagem base, depois do código
+  agente: {
+    compilar: string;                 // roda em /srv/rascunho; código diferente de 0 = não compila
+    reiniciarQuando: string;          // expressão regular sobre os caminhos alterados
+    desfazerBanco: string;            // roda em /srv/rascunho antes de desfazer; recebe COMMIT_ANTERIOR no ambiente
+    instrucoes: string;               // o que só vale para este projeto
+  };
 }
 
 export function lerReceita(caminho: string): Receita {
@@ -48,7 +55,18 @@ export function lerReceita(caminho: string): Receita {
     return Object.fromEntries(pares);
   }
 
+  function expressao(valor: unknown, campo: string): string {
+    const padrao = texto(valor, campo);
+    try {
+      new RegExp(padrao);
+    } catch {
+      throw invalido(campo);
+    }
+    return padrao;
+  }
+
   const prontidao = objeto(campos.prontidao, 'prontidao');
+  const agente = objeto(campos.agente, 'agente');
 
   return {
     imagemBase: texto(campos.imagemBase, 'imagemBase'),
@@ -61,6 +79,13 @@ export function lerReceita(caminho: string): Receita {
       caminho: texto(prontidao.caminho, 'prontidao.caminho'),
       status: inteiro(prontidao.status, 'prontidao.status', 100, 599),
       limiteSegundos: inteiro(prontidao.limiteSegundos, 'prontidao.limiteSegundos', 1, Number.MAX_SAFE_INTEGER),
+    },
+    aquecimento: comandos(campos.aquecimento, 'aquecimento'),
+    agente: {
+      compilar: texto(agente.compilar, 'agente.compilar'),
+      reiniciarQuando: expressao(agente.reiniciarQuando, 'agente.reiniciarQuando'),
+      desfazerBanco: texto(agente.desfazerBanco, 'agente.desfazerBanco'),
+      instrucoes: texto(agente.instrucoes, 'agente.instrucoes'),
     },
   };
 }

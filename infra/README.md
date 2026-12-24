@@ -56,11 +56,13 @@ cp -n .env.exemplo .env
 cp -n config/projeto.exemplo.json config/projeto.json
 ```
 
-Preencha os dois arquivos; nenhum deles é versionado. Nesta máquina a porta 8080 já é de outro serviço, por isso use `API_PORTA=8480` no `.env`.
+Preencha os dois arquivos; nenhum deles é versionado. No `.env`, `ANTHROPIC_API_KEY` é a chave da API da Anthropic, usada pelo agente das salas; sem ela, a plataforma e a imagem base não iniciam. No `config/projeto.json`, `modelo` e `tetoPorSalaUsd` (gasto máximo de cada sala, em dólares) são opcionais. Nesta máquina a porta 8080 já é de outro serviço, por isso use `API_PORTA=8480` no `.env`.
 
 ```bash
 npm run imagem-base
 ```
+
+Além dos pacotes, a imagem base leva o código do projeto, os pacotes dele já baixados e a primeira compilação, para a sala abrir mais rápido. Ela **contém uma cópia do código privado do projeto**: trate-a como a pasta de dados.
 
 ## 4. Subir a plataforma e o túnel
 
@@ -93,7 +95,7 @@ incus storage info api                                        # espaço usado
 
 **Sala parada em "Subindo a aplicação".** Veja o log da aplicação. Se ela caiu ao iniciar, o `dotnet watch` fica esperando um arquivo mudar e a sala só falha ao fim do prazo da receita (10 minutos). Corrigida a causa antes desse prazo, `systemctl restart api-app` retoma: a plataforma reconhece a aplicação assim que ela responde. Depois que a sala falhou, reiniciar a aplicação não a recupera: use "Tentar de novo" na tela, que apaga a sala e cria outra.
 
-**Imagem base.** Refaça com `npm run imagem-base` quando a receita mudar em `preparo`. Mudanças em `servicos`, `variaveis` e `comando` valem para as próximas salas depois de reiniciar a plataforma.
+**Imagem base.** Refaça com `npm run imagem-base` quando a receita mudar em `preparo` ou em `aquecimento`, ou quando o projeto tiver andado muito desde a última vez: a sala recebe o código atual, mas recompila e baixa tudo o que mudou. Uma imagem criada antes desta versão da plataforma também precisa ser refeita. Mudanças em `servicos`, `variaveis` e `comando` valem para as próximas salas depois de reiniciar a plataforma.
 
 ## 6. Apagar
 

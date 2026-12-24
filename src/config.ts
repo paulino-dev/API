@@ -6,6 +6,8 @@ export interface Projeto {
   repositorio: string;
   branch: string;
   receita: string;
+  modelo: string;
+  tetoPorSalaUsd: number;
 }
 
 export interface Configuracao {
@@ -13,12 +15,15 @@ export interface Configuracao {
   usuario: string;
   senha: string;
   tokenDoGitHub: string;
+  chaveDaAnthropic: string;
   pastaDeDados: string;
   projeto: Projeto;
 }
 
 const PORTA_PADRAO = 8080;
 const PASTA_DE_DADOS_PADRAO = './dados';
+const MODELO_PADRAO = 'claude-opus-5-6';
+const TETO_PADRAO_USD = 10;
 // O id entra no nome da instância Incus.
 const FORMATO_DO_ID = /^[a-z0-9-]{1,20}$/;
 
@@ -28,6 +33,7 @@ export function carregarConfiguracao(ambiente: NodeJS.ProcessEnv, caminhoDoProje
     usuario: exigirVariavel(ambiente, 'API_USUARIO'),
     senha: exigirVariavel(ambiente, 'API_SENHA'),
     tokenDoGitHub: exigirVariavel(ambiente, 'GITHUB_TOKEN'),
+    chaveDaAnthropic: exigirVariavel(ambiente, 'ANTHROPIC_API_KEY'),
     pastaDeDados: ambiente.API_DADOS || PASTA_DE_DADOS_PADRAO,
     projeto: lerProjeto(caminhoDoProjeto),
   };
@@ -51,11 +57,19 @@ function lerPorta(valor: string | undefined): number {
 function lerProjeto(caminho: string): Projeto {
   const campos = lerObjetoJson(caminho, 'do projeto');
 
+  function invalido(nome: keyof Projeto): Error {
+    return new Error(`Campo obrigatório "${nome}" ausente ou inválido no arquivo do projeto: ${caminho}`);
+  }
+
   function exigirCampo(nome: keyof Projeto): string {
     const valor = campos[nome];
-    if (typeof valor !== 'string' || !valor) {
-      throw new Error(`Campo obrigatório "${nome}" ausente ou inválido no arquivo do projeto: ${caminho}`);
-    }
+    if (typeof valor !== 'string' || !valor) throw invalido(nome);
+    return valor;
+  }
+
+  function lerTeto(): number {
+    const valor = campos.tetoPorSalaUsd ?? TETO_PADRAO_USD;
+    if (typeof valor !== 'number' || !Number.isFinite(valor) || valor <= 0) throw invalido('tetoPorSalaUsd');
     return valor;
   }
 
@@ -65,6 +79,8 @@ function lerProjeto(caminho: string): Projeto {
     repositorio: exigirCampo('repositorio'),
     branch: exigirCampo('branch'),
     receita: exigirCampo('receita'),
+    modelo: campos.modelo === undefined ? MODELO_PADRAO : exigirCampo('modelo'),
+    tetoPorSalaUsd: lerTeto(),
   };
   if (!FORMATO_DO_ID.test(projeto.id)) {
     throw new Error(

@@ -8,9 +8,13 @@ import type { Receita } from '../../src/receita.js';
 import { obterCodigo } from '../../src/salas/codigo.js';
 import { ErroDeSalaExistente, type Sala } from '../../src/salas/gerente.js';
 import { GerenteIncus } from '../../src/salas/gerente-incus.js';
+import { COMANDO_DE_ATUALIZACAO } from '../../src/salas/imagem-base.js';
 import { incusFalso } from '../apoio/incus-falso.js';
 
-const projeto: Projeto = { id: 'x', nome: 'X', repositorio: 'https://exemplo.invalid/x.git', branch: 'main', receita: 'r' };
+const projeto: Projeto = {
+  id: 'x', nome: 'X', repositorio: 'https://exemplo.invalid/x.git', branch: 'main', receita: 'r',
+  modelo: 'm', tetoPorSalaUsd: 10,
+};
 const receita: Receita = {
   imagemBase: 'images:ubuntu/24.04',
   preparo: [],
@@ -19,9 +23,17 @@ const receita: Receita = {
   comando: 'npm run dev -- --nome "a b"',
   porta: 5133,
   prontidao: { caminho: '/entrar', status: 200, limiteSegundos: 10 },
+  aquecimento: [],
+  agente: { compilar: 'compilar', reiniciarQuando: 'x', desfazerBanco: 'voltar', instrucoes: 'siga' },
 };
 const COMMIT = 'a'.repeat(40);
-const TAR = 'mkdir -p /srv && tar -xzf /tmp/projeto.tar.gz -C /srv && chown -R sala:sala /srv/projeto';
+const CHEGADA =
+  'rm -rf /srv/chegada && install -d -o sala -g sala /srv/chegada && ' +
+  'tar -xzf /tmp/projeto.tar.gz -C /srv/chegada && chown -R sala:sala /srv/chegada && rm /tmp/projeto.tar.gz';
+const atualizar = (n: string) => [
+  'exec', n, '--cwd', '/srv/projeto', '--env', 'HOME=/home/sala', '--',
+  'setpriv', '--reuid', '1500', '--regid', '1500', '--init-groups', 'bash', '-lc', COMANDO_DE_ATUALIZACAO,
+];
 const SUBIR =
   "systemd-run --unit api-app --uid sala --property TimeoutStopSec=10 --setenv HOME=/home/sala --setenv AMBIENTE=Development " +
   "--setenv 'FRASE=d'\\''água $HOME' /bin/bash -l /srv/iniciar-aplicacao.sh";
@@ -165,7 +177,9 @@ describe('GerenteIncus: criar', () => {
       ['start', nome],
       ['exec', nome, '--', 'true'],
       ['file', 'push', pacote, `${nome}/tmp/projeto.tar.gz`],
-      comoRoot(nome, TAR),
+      comoRoot(nome, CHEGADA),
+      atualizar(nome),
+      comoRoot(nome, 'rm -rf /srv/chegada'),
       comoSala(nome, 'docker compose up -d'),
       comoSala(nome, 'esperar-banco'),
       ['file', 'push', roteiro, `${nome}/srv/iniciar-aplicacao.sh`],
@@ -196,7 +210,7 @@ describe('GerenteIncus: criar', () => {
         const comando = argumentos.at(-1)!;
         if (argumentos[0] === 'copy') relogio += 1000;
         if (comando === 'true') relogio += 500;
-        if (comando === TAR) relogio += 30;
+        if (comando === CHEGADA) relogio += 30;
         if (comando === 'esperar-banco') relogio += 4000;
         if (comando.endsWith('/srv/iniciar-aplicacao.sh') && argumentos[0] === 'file') relogio += 99;
         if (comando === SUBIR) relogio += 7;
@@ -391,6 +405,18 @@ describe('GerenteIncus: falhas na montagem', () => {
     await gerente.destruir(id);
     expect(await gerente.listar()).toEqual([]);
     expect(instancias.size).toBe(0);
+  });
+});
+
+describe('GerenteIncus: atualização do código', () => {
+  it('não sobe os serviços quando a atualização falha', async () => {
+    const { gerente, terminar, chamadas } = montar({
+      interceptar: (a) => (a.at(-1) === COMANDO_DE_ATUALIZACAO ? falha('sem o rascunho') : undefined),
+    });
+    const sala = await terminar((await gerente.criar()).id);
+    expect(sala).toMatchObject({ estado: 'falhou', etapa: 'codigo' });
+    expect(sala.motivoDaFalha).toContain('sem o rascunho');
+    expect(chamadas.some((c) => c.at(-1) === 'docker compose up -d')).toBe(false);
   });
 });
 

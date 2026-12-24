@@ -15,7 +15,15 @@ import {
   type Sala,
   type SalaComEndereco,
 } from './gerente.js';
-import { nomeDaImagemBase, SNAPSHOT_PRONTO } from './imagem-base.js';
+import {
+  COMANDO_DE_ATUALIZACAO,
+  comandoDeExtracao,
+  nomeDaImagemBase,
+  PACOTE_NA_VM,
+  PASTA_DA_CHEGADA,
+  PASTA_DO_PROJETO,
+  SNAPSHOT_PRONTO,
+} from './imagem-base.js';
 import { USUARIO_DA_SALA, type ClienteIncus } from './incus.js';
 
 const LIMITE_DO_AGENTE_MS = 180_000;
@@ -23,8 +31,6 @@ const PRAZO_DO_SERVICO_MS = 300_000;
 const INTERVALO_DA_PRONTIDAO_MS = 2000;
 const LINHAS_DO_REGISTRO = 40;
 
-const PASTA_DO_PROJETO = '/srv/projeto';
-const PACOTE_NA_VM = '/tmp/projeto.tar.gz';
 const ROTEIRO_NA_VM = '/srv/iniciar-aplicacao.sh';
 const UNIDADE_DA_APLICACAO = 'api-app';
 
@@ -208,14 +214,24 @@ export class GerenteIncus implements GerenteDeSalas {
       }
       return inicio;
     });
+    await this.atualizarCodigo(montagem, nome);
+    await this.gravarTempo(montagem, 'codigo', inicio);
+  }
+
+  // A imagem base já traz o código compilado: o pacote vai à parte, e só o que mudou é reescrito.
+  private async atualizarCodigo(montagem: Montagem, nome: string): Promise<void> {
+    const { nome: usuario } = USUARIO_DA_SALA;
     await this.passo(montagem, () =>
       this.incus.executarComSucesso(
         nome,
-        `mkdir -p /srv && tar -xzf ${PACOTE_NA_VM} -C /srv && ` +
-          `chown -R ${USUARIO_DA_SALA.nome}:${USUARIO_DA_SALA.nome} ${PASTA_DO_PROJETO}`,
+        `rm -rf ${PASTA_DA_CHEGADA} && install -d -o ${usuario} -g ${usuario} ${PASTA_DA_CHEGADA} && ` +
+          comandoDeExtracao(PASTA_DA_CHEGADA, PASTA_DA_CHEGADA),
       ),
     );
-    await this.gravarTempo(montagem, 'codigo', inicio);
+    await this.passo(montagem, () =>
+      this.incus.executarComSucesso(nome, COMANDO_DE_ATUALIZACAO, { comoSala: true, pasta: PASTA_DO_PROJETO }),
+    );
+    await this.passo(montagem, () => this.incus.executarComSucesso(nome, `rm -rf ${PASTA_DA_CHEGADA}`));
   }
 
   private async montarServicos(montagem: Montagem): Promise<void> {

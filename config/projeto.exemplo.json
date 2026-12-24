@@ -3,5 +3,7 @@
   "nome": "Atividades Jurídicas",
   "repositorio": "https://github.com/paulino-dev/SIstemaControleAtividadesJuridicas.git",
   "branch": "main",
-  "receita": "receitas/atividades-juridicas.json"
+  "receita": "receitas/atividades-juridicas.json",
+  "modelo": "claude-opus-5-6",
+  "tetoPorSalaUsd": 10
 }

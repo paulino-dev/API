@@ -71,7 +71,9 @@ beforeEach(async () => {
   await naOrigem('checkout', '-qb', 'outra');
   await gravarCommit('outra.txt', 'da outra');
   await naOrigem('checkout', '-q', 'main');
-  projeto = { id: 'x', nome: 'X', repositorio: origem, branch: 'outra', receita: 'r.json' };
+  projeto = {
+    id: 'x', nome: 'X', repositorio: origem, branch: 'outra', receita: 'r.json', modelo: 'm', tetoPorSalaUsd: 10,
+  };
 });
 
 afterEach(() => {

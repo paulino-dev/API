@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -13,6 +13,8 @@ const receita = {
   comando: 'npm run dev',
   porta: 5133,
   prontidao: { caminho: '/', status: 200, limiteSegundos: 60 },
+  aquecimento: ['npm run build'],
+  agente: { compilar: 'npm run build', reiniciarQuando: '/migracoes/', desfazerBanco: 'voltar-banco', instrucoes: 'Siga o guia.' },
 };
 
 const pastas: string[] = [];
@@ -63,12 +65,12 @@ describe('lerReceita', () => {
   }, 10_000);
 
   it('devolve todos os campos, aceitando listas e variáveis vazias', () => {
-    const vazia = { ...receita, preparo: [], servicos: [], variaveis: {} };
+    const vazia = { ...receita, preparo: [], servicos: [], variaveis: {}, aquecimento: [] };
     expect(lerReceita(arquivo(receita))).toEqual(receita);
     expect(lerReceita(arquivo(vazia))).toEqual(vazia);
   });
 
-  it.each(['imagemBase', 'preparo', 'variaveis', 'servicos', 'comando', 'porta', 'prontidao'])(
+  it.each(['imagemBase', 'preparo', 'variaveis', 'servicos', 'comando', 'porta', 'prontidao', 'aquecimento', 'agente'])(
     'recusa a falta do campo %s, citando o campo e o caminho',
     (campo) => recusa({ ...receita, [campo]: undefined }, campo),
   );
@@ -86,6 +88,9 @@ describe('lerReceita', () => {
     ['porta', 65536],
     ['porta', 80.5],
     ['prontidao', '/'],
+    ['aquecimento', 'npm run build'],
+    ['aquecimento', ['']],
+    ['agente', []],
   ])('recusa o campo %s com o valor %j', (campo, valor) => recusa({ ...receita, [campo]: valor }, campo));
 
   it('recusa variável que não é texto, citando a variável', () => {
@@ -103,6 +108,64 @@ describe('lerReceita', () => {
     ['limiteSegundos', 1.5],
   ])('recusa prontidao.%s com o valor %j', (campo, valor) => {
     recusa({ ...receita, prontidao: { ...receita.prontidao, [campo]: valor } }, `prontidao.${campo}`);
+  });
+
+  it.each(['compilar', 'reiniciarQuando', 'desfazerBanco', 'instrucoes'])(
+    'recusa a falta de agente.%s, citando o campo',
+    (campo) => {
+      recusa({ ...receita, agente: { ...receita.agente, [campo]: undefined } }, `agente.${campo}`);
+      recusa({ ...receita, agente: { ...receita.agente, [campo]: '' } }, `agente.${campo}`);
+    },
+  );
+
+  it('recusa agente.reiniciarQuando que não é expressão regular', () => {
+    recusa({ ...receita, agente: { ...receita.agente, reiniciarQuando: '(' } }, 'agente.reiniciarQuando');
+  });
+
+  it('o banco do primeiro projeto volta à última migration do commit anterior, com a conexão do arquivo', async () => {
+    const { desfazerBanco } = lerReceita('receitas/atividades-juridicas.json').agente;
+    const pasta = mkdtempSync(join(tmpdir(), 'api-banco-'));
+    pastas.push(pasta);
+    const repositorio = join(pasta, 'repositorio');
+    const migrations = join(repositorio, 'src/AtividadesJuridicas.Infrastructure/Persistencia/Migrations');
+    const web = join(repositorio, 'src/AtividadesJuridicas.Web');
+    for (const criar of [migrations, web, join(pasta, 'bin')]) mkdirSync(criar, { recursive: true });
+    const git = async (...argumentos: string[]) => {
+      const identidade = ['-c', 'user.name=teste', '-c', 'user.email=teste@exemplo.invalid'];
+      const resultado = await executarProcesso('git', ['-C', repositorio, ...identidade, ...argumentos]);
+      expect(resultado.erro).toBe('');
+      return resultado.saida.trim();
+    };
+    const gravar = (nome: string) => writeFileSync(join(migrations, nome), '//');
+    await git('init', '-q');
+    // Com BOM, como o `dotnet new` grava.
+    writeFileSync(join(web, 'appsettings.Development.json'), '\uFEFF{"ConnectionStrings":{"Padrao":"Host=x;Password=y z"}}');
+    for (const nome of ['20260101000000_Primeira.cs', '20260202000000_Segunda.cs']) gravar(nome);
+    for (const nome of ['20260202000000_Segunda.Designer.cs', 'ModeloSnapshot.cs']) gravar(nome);
+    await git('add', '.');
+    await git('commit', '-qm', 'um');
+    const anterior = await git('rev-parse', 'HEAD');
+    gravar('20260303000000_Terceira.cs');
+    await git('add', '.');
+    await git('commit', '-qm', 'dois');
+
+    writeFileSync(join(pasta, 'bin/dotnet'), '#!/bin/bash\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+    const executar = (commit: string) =>
+      executarProcesso('/bin/bash', ['-c', `cd "${repositorio}" && ${desfazerBanco}`], {
+        PATH: `${join(pasta, 'bin')}:${process.env.PATH}`,
+        COMMIT_ANTERIOR: commit,
+      });
+    const infra = 'src/AtividadesJuridicas.Infrastructure';
+    const resultado = await executar(anterior);
+    expect(resultado.erro).toBe('');
+    expect(resultado.saida.trim().split('\n')).toEqual([
+      'ef', 'database', 'update', '20260202000000_Segunda',
+      '--project', infra, '--startup-project', infra, '--connection', 'Host=x;Password=y z',
+    ]);
+    // Sem achar a migration, nada é executado: sem alvo, o `ef` aplicaria todas.
+    const perdido = await executar('0'.repeat(40));
+    expect(perdido.codigo).not.toBe(0);
+    expect(perdido.saida).toBe('');
   });
 
   it('recusa arquivo inexistente, JSON inválido e conteúdo que não é objeto, citando o caminho', () => {

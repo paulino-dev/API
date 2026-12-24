@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { carregarConfiguracao } from '../src/config.js';
 
-const ambienteMinimo = { API_USUARIO: 'equipe', API_SENHA: 'segredo', GITHUB_TOKEN: 't' };
+const ambienteMinimo = { API_USUARIO: 'equipe', API_SENHA: 'segredo', GITHUB_TOKEN: 't', ANTHROPIC_API_KEY: 'chave' };
 
 const projeto = {
   id: 'atividades',
@@ -40,7 +40,8 @@ describe('carregarConfiguracao', () => {
       senha: 'segredo',
       tokenDoGitHub: 't',
       pastaDeDados: '/var/api',
-      projeto,
+      chaveDaAnthropic: 'chave',
+      projeto: { ...projeto, modelo: 'claude-opus-5-6', tetoPorSalaUsd: 10 },
     });
   });
 
@@ -50,7 +51,7 @@ describe('carregarConfiguracao', () => {
     expect(c.pastaDeDados).toBe('./dados');
   });
 
-  it.each(['API_USUARIO', 'API_SENHA', 'GITHUB_TOKEN'])(
+  it.each(['API_USUARIO', 'API_SENHA', 'GITHUB_TOKEN', 'ANTHROPIC_API_KEY'])(
     'recusa a falta de %s, citando a variável na mensagem',
     (variavel) => {
       const caminho = arquivo(projeto);
@@ -92,4 +93,20 @@ describe('carregarConfiguracao', () => {
       expect(() => carregarConfiguracao(ambienteMinimo, caminho)).toThrow(`"${campo}"`);
     },
   );
+
+  it('aceita outro modelo e outro teto', () => {
+    const c = carregarConfiguracao(ambienteMinimo, arquivo({ ...projeto, modelo: 'claude-x', tetoPorSalaUsd: 2.5 }));
+    expect(c.projeto).toMatchObject({ modelo: 'claude-x', tetoPorSalaUsd: 2.5 });
+  });
+
+  it.each([
+    ['tetoPorSalaUsd', 0],
+    ['tetoPorSalaUsd', -1],
+    ['tetoPorSalaUsd', '10'],
+    ['modelo', ''],
+    ['modelo', 4],
+  ])('recusa %s com o valor %j, citando o campo', (campo, valor) => {
+    const caminho = arquivo({ ...projeto, [campo]: valor });
+    expect(() => carregarConfiguracao(ambienteMinimo, caminho)).toThrow(`"${campo}"`);
+  });
 });

@@ -1,9 +1,12 @@
 {
   "imagemBase": "images:ubuntu/24.04",
   "preparo": [
-    "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y git curl ca-certificates libicu74 docker.io docker-compose-v2",
+    "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y git curl ca-certificates libicu74 docker.io docker-compose-v2 sudo xz-utils",
     "curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh && bash /tmp/dotnet-install.sh --channel 10.0 --install-dir /usr/local/dotnet && ln -sf /usr/local/dotnet/dotnet /usr/local/bin/dotnet",
-    "systemctl enable --now docker && usermod -aG docker sala && docker pull postgres:17-alpine"
+    "systemctl enable --now docker && usermod -aG docker sala && docker pull postgres:17-alpine",
+    "pasta=$(mktemp -d) && cd \"$pasta\" && curl -fsSLO https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz && curl -fsSLO https://nodejs.org/dist/v24.24.0/SHASUMS256.txt && grep ' node-v24.24.0-linux-x64.tar.xz$' SHASUMS256.txt | sha256sum -c - && mkdir -p /usr/local/node && tar -xJf node-v24.24.0-linux-x64.tar.xz -C /usr/local/node --strip-components=1 && ln -sf /usr/local/node/bin/node /usr/local/node/bin/npm /usr/local/node/bin/npx /usr/local/bin/ && cd / && rm -rf \"$pasta\"",
+    "usermod -aG systemd-journal sala",
+    "regra=$(mktemp) && echo 'sala ALL=(root) NOPASSWD: /usr/bin/systemctl restart api-app' > \"$regra\" && visudo -cf \"$regra\" && install -m 440 \"$regra\" /etc/sudoers.d/api-app && rm \"$regra\""
   ],
   "variaveis": {
     "ASPNETCORE_ENVIRONMENT": "Development",
@@ -21,5 +24,16 @@
   ],
   "comando": "dotnet watch --non-interactive run --project src/AtividadesJuridicas.Web --no-launch-profile",
   "porta": 5133,
-  "prontidao": { "caminho": "/conta/entrar", "status": 200, "limiteSegundos": 600 }
+  "prontidao": { "caminho": "/conta/entrar", "status": 200, "limiteSegundos": 600 },
+  "aquecimento": [
+    "dotnet build src/AtividadesJuridicas.Web -v q",
+    "cd /srv/rascunho && dotnet build src/AtividadesJuridicas.Web -v q",
+    "dotnet tool restore"
+  ],
+  "agente": {
+    "compilar": "dotnet build src/AtividadesJuridicas.Web -v q",
+    "reiniciarQuando": "/Migrations/",
+    "desfazerBanco": "migration=$(git ls-tree -r --name-only \"$COMMIT_ANTERIOR\" src/AtividadesJuridicas.Infrastructure/Persistencia/Migrations | sed -nE 's#^.*/([0-9]{14}_[^./]+)\\.cs$#\\1#p' | sort | tail -n 1) && [ -n \"$migration\" ] && conexao=$(node -e 'const texto = require(\"fs\").readFileSync(\"src/AtividadesJuridicas.Web/appsettings.Development.json\", \"utf8\"); process.stdout.write(JSON.parse(texto.replace(/^\\uFEFF/, \"\")).ConnectionStrings.Padrao)') && dotnet ef database update \"$migration\" --project src/AtividadesJuridicas.Infrastructure --startup-project src/AtividadesJuridicas.Infrastructure --connection \"$conexao\"",
+    "instrucoes": "Siga os princípios em docs/principios-da-aplicacao.md. Campo novo exige uma migration do EF Core, criada com `dotnet ef migrations add <Nome> --project src/AtividadesJuridicas.Infrastructure --startup-project src/AtividadesJuridicas.Infrastructure --output-dir Persistencia/Migrations`. Avisos de compilação são tratados como erros."
+  }
 }

@@ -1,9 +1,42 @@
+import { rm } from 'node:fs/promises';
 import type { Receita } from '../receita.js';
+import type { CodigoObtido } from './codigo.js';
 import { USUARIO_DA_SALA, type ClienteIncus } from './incus.js';
 
 export const SNAPSHOT_PRONTO = 'pronta';
 
 const LIMITE_DO_AGENTE_MS = 180_000;
+
+export const PASTA_DO_PROJETO = '/srv/projeto';
+export const PASTA_DO_RASCUNHO = '/srv/rascunho';
+export const PASTA_DA_CHEGADA = '/srv/chegada';
+export const PACOTE_NA_VM = '/tmp/projeto.tar.gz';
+const BRANCH_DO_RASCUNHO = 'rascunho';
+
+// Extrai o pacote, cuja raiz é a pasta `projeto`, e entrega o resultado ao usuário da sala.
+export function comandoDeExtracao(destino: string, dono: string): string {
+  return (
+    `tar -xzf ${PACOTE_NA_VM} -C ${destino} && ` +
+    `chown -R ${USUARIO_DA_SALA.nome}:${USUARIO_DA_SALA.nome} ${dono} && rm ${PACOTE_NA_VM}`
+  );
+}
+
+// Roda como sala, com o código novo em `chegada`. Só os arquivos que mudaram ganham data nova, e a
+// compilação da imagem é aproveitada.
+export const COMANDO_DE_ATUALIZACAO = [
+  'set -e',
+  `commit=$(git -C ${PASTA_DA_CHEGADA}/projeto rev-parse HEAD)`,
+  `git -C ${PASTA_DO_PROJETO} fetch -q --no-tags ${PASTA_DA_CHEGADA}/projeto HEAD`,
+  `for pasta in ${PASTA_DO_PROJETO} ${PASTA_DO_RASCUNHO}; do`,
+  // Depois de extrair o pacote, o índice está defasado, e o `reset` regravaria até o que não mudou.
+  '  git -C "$pasta" update-index -q --refresh',
+  '  git -C "$pasta" reset -q --hard "$commit"',
+  // Sem `-x`, para manter o que o git ignora, como `bin` e `obj`.
+  '  git -C "$pasta" clean -qfd',
+  'done',
+  // Até onde o "desfazer" da sala pode voltar.
+  `git -C ${PASTA_DO_PROJETO} update-ref refs/sala/inicio "$commit"`,
+].join('\n');
 
 // Sem `machine-id`, cada clone gera o seu; com o mesmo, todos pediriam o mesmo endereço à rede.
 const LIMPEZA = 'apt-get clean && truncate -s 0 /etc/machine-id && rm -f /var/lib/dbus/machine-id';
@@ -16,6 +49,7 @@ export async function construirImagemBase(
   incus: ClienteIncus,
   projetoId: string,
   receita: Receita,
+  obterCodigo: () => Promise<CodigoObtido>,
   aoAvancar: (mensagem: string) => void = () => {},
 ): Promise<void> {
   const nome = nomeDaImagemBase(projetoId);
@@ -37,6 +71,8 @@ export async function construirImagemBase(
     await incus.executarComSucesso(nome, comando);
   }
 
+  await prepararCodigo(incus, nome, receita, obterCodigo, aoAvancar);
+
   aoAvancar('limpando a VM');
   await incus.executarComSucesso(nome, LIMPEZA);
   aoAvancar('parando a VM');
@@ -44,4 +80,40 @@ export async function construirImagemBase(
   aoAvancar('criando o snapshot');
   await incus.criarSnapshot(nome, SNAPSHOT_PRONTO);
   aoAvancar('imagem base pronta');
+}
+
+// O código, o rascunho em que o agente trabalha e a primeira compilação, para a sala abrir mais rápido.
+async function prepararCodigo(
+  incus: ClienteIncus,
+  nome: string,
+  receita: Receita,
+  obterCodigo: () => Promise<CodigoObtido>,
+  aoAvancar: (mensagem: string) => void,
+): Promise<void> {
+  const { nome: usuario } = USUARIO_DA_SALA;
+  const comoSala = { comoSala: true, pasta: PASTA_DO_PROJETO };
+
+  aoAvancar('preparando as pastas do código');
+  // /srv é do root: o usuário da sala não conseguiria criar as pastas.
+  await incus.executarComSucesso(nome, `install -d -o ${usuario} -g ${usuario} ${PASTA_DO_PROJETO} ${PASTA_DO_RASCUNHO}`);
+  aoAvancar('obtendo o código');
+  const { arquivoTar } = await obterCodigo();
+  try {
+    aoAvancar('enviando o código');
+    await incus.enviarArquivo(nome, arquivoTar, PACOTE_NA_VM);
+  } finally {
+    await rm(arquivoTar, { force: true });
+  }
+  await incus.executarComSucesso(nome, comandoDeExtracao('/srv', PASTA_DO_PROJETO));
+
+  aoAvancar('criando o rascunho');
+  await incus.executarComSucesso(
+    nome,
+    `git -C ${PASTA_DO_PROJETO} worktree add -q -b ${BRANCH_DO_RASCUNHO} ${PASTA_DO_RASCUNHO}`,
+    comoSala,
+  );
+  for (const [indice, comando] of receita.aquecimento.entries()) {
+    aoAvancar(`aquecendo ${indice + 1} de ${receita.aquecimento.length}`);
+    await incus.executarComSucesso(nome, comando, comoSala);
+  }
 }
