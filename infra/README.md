@@ -18,7 +18,7 @@ incus info | grep -i driver   # a linha cita qemu
 
 ## 2. Conferir o isolamento
 
-Com duas VMs de teste:
+Com duas VMs de teste (num script, acrescente `</dev/null` ao `incus launch`: ele lê a entrada padrão e ficaria esperando):
 
 ```bash
 incus launch images:ubuntu/24.04 t1 --vm --profile api-sala
@@ -38,7 +38,7 @@ incus delete t1 t2 --force
 
 ## Se a VM ficar sem rede
 
-O `ufw` e o Docker podem bloquear o DHCP, o DNS ou a saída das VMs. Sintomas: `t1` sem endereço em `incus list`, ou o `apt-get` e o `curl` acima falhando. Nesse caso:
+Foi o caso nesta máquina. O `ufw` e o Docker podem bloquear o DHCP, o DNS ou a saída das VMs. Sintomas: `t1` sem endereço em `incus list`, ou o `apt-get` e o `curl` acima falhando. Nesse caso:
 
 ```bash
 bash infra/preparar-host.sh --liberar-firewall
@@ -74,4 +74,42 @@ Em outro terminal, abra o túnel para a mesma porta do `.env`:
 ngrok http --url=https://<domínio> 8480
 ```
 
-A plataforma fica em `https://<domínio>/_plataforma/`.
+A plataforma fica em `https://<domínio>/_plataforma/`. Na primeira visita, o plano gratuito do ngrok mostra uma página de aviso; toque em "Visit Site".
+
+O túnel deixa a plataforma acessível pela internet, protegida pelo login do `.env`. Feche-o (`Ctrl+C`) quando não estiver usando. A cota gratuita do ngrok conta requisições, e a tela da sala consulta o estado enquanto está visível: feche a aba quando terminar.
+
+## 5. Operar no dia a dia
+
+A sala continua no ar quando a plataforma para (`Ctrl+C`); ao subir de novo, a plataforma a reencontra.
+
+```bash
+incus list                                                    # as salas têm nome sala-<projeto>-<id>
+incus exec <sala> -- journalctl -u api-app -f                 # log da aplicação
+incus exec <sala> -- systemctl restart api-app                # reiniciar a aplicação
+incus exec <sala> -- su - sala -c 'cd /srv/projeto && docker compose logs'   # log dos serviços do projeto
+incus exec <sala> -- su - sala                                # terminal dentro da sala
+incus storage info api                                        # espaço usado
+```
+
+**Sala parada em "Subindo a aplicação".** Veja o log da aplicação. Se ela caiu ao iniciar, o `dotnet watch` fica esperando um arquivo mudar e a sala só falha ao fim do prazo da receita (10 minutos). Corrigida a causa, `systemctl restart api-app` retoma; a plataforma reconhece a aplicação assim que ela responde.
+
+**Imagem base.** Refaça com `npm run imagem-base` quando a receita mudar em `preparo`. Mudanças em `servicos`, `variaveis` e `comando` valem para as próximas salas depois de reiniciar a plataforma.
+
+## 6. Apagar
+
+Uma sala: botão "Encerrar sala" na tela ou, com a plataforma parada, `incus delete <sala> --force`.
+
+Tudo o que o projeto criou no Incus, com a plataforma parada. **Não tem volta**: apaga todas as salas e a imagem base.
+
+```bash
+incus list                                  # confira: só devem existir sala-* e api-base-*
+incus delete <cada instância> --force
+incus profile delete api-sala
+incus network delete apibr0
+incus network acl delete api-salas
+incus image list                            # imagens baixadas para o armazenamento api
+incus image delete <impressão digital>
+incus storage delete api
+```
+
+O Incus, o QEMU e o ZFS continuam instalados, e as regras do `ufw` para `apibr0` também; veja-as com `sudo ufw status numbered`.
