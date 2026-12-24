@@ -1,0 +1,77 @@
+# Preparo da workstation
+
+As salas são VMs Incus na workstation Ubuntu. Todos os comandos abaixo partem da raiz do repositório.
+
+## 1. Rodar o preparo
+
+```bash
+bash infra/preparar-host.sh
+```
+
+Rode com o seu usuário, não como root; o script pede a senha do `sudo`. Ele instala o Incus, o QEMU e o ZFS e cria o armazenamento `api` (150 GiB; exige mais que isso livre em `/var/lib`), a rede `apibr0`, a ACL `api-salas` e o perfil `api-sala`. Pode ser rodado de novo: o que já existe é mantido.
+
+Na primeira vez o script inclui o seu usuário no grupo `incus-admin`. **Saia da sessão e entre de novo** antes de seguir. Depois, confira que o Incus roda VMs:
+
+```bash
+incus info | grep -i driver   # a linha cita qemu
+```
+
+## 2. Conferir o isolamento
+
+Com duas VMs de teste:
+
+```bash
+incus launch images:ubuntu/24.04 t1 --vm --profile api-sala
+incus launch images:ubuntu/24.04 t2 --vm --profile api-sala
+until incus exec t1 -- true 2>/dev/null; do sleep 2; done
+until incus exec t2 -- true 2>/dev/null; do sleep 2; done
+incus list                       # anote os endereços de t1 e t2
+incus exec t1 -- sh -c 'apt-get update && apt-get install -y curl'
+
+incus exec t1 -- curl -sS -m 10 -o /dev/null -w '%{http_code}\n' https://api.nuget.org/v3/index.json   # 200
+incus exec t1 -- ping -c1 -W2 <IP da workstation na rede local>   # deve falhar
+incus exec t1 -- ping -c1 -W2 <IP de t2>                          # deve falhar
+ping -c1 -W2 <IP de t1>                                           # no host: deve responder
+
+incus delete t1 t2 --force
+```
+
+## Se a VM ficar sem rede
+
+O `ufw` e o Docker podem bloquear o DHCP, o DNS ou a saída das VMs. Sintomas: `t1` sem endereço em `incus list`, ou o `apt-get` e o `curl` acima falhando. Nesse caso:
+
+```bash
+bash infra/preparar-host.sh --liberar-firewall
+```
+
+A opção só acrescenta regras da interface `apibr0`: no `ufw`, se estiver ativo, e na cadeia `DOCKER-USER`, se ela existir. Não altera nem remove regras, e não reinicia serviços. Depois, apague as VMs de teste e repita a verificação.
+
+**As regras de `DOCKER-USER` não sobrevivem a um reinício da máquina** (as do `ufw`, sim). Depois de reiniciar, rode de novo o preparo com `--liberar-firewall`.
+
+## 3. Configurar e construir a imagem base
+
+```bash
+npm install
+cp .env.exemplo .env
+cp config/projeto.exemplo.json config/projeto.json
+```
+
+Preencha os dois arquivos; nenhum deles é versionado. Nesta máquina a porta 8080 já é de outro serviço, por isso use `API_PORTA=8480` no `.env`.
+
+```bash
+npm run imagem-base
+```
+
+## 4. Subir a plataforma e o túnel
+
+```bash
+npm run iniciar
+```
+
+Em outro terminal, abra o túnel para a mesma porta do `.env`:
+
+```bash
+ngrok http --url=https://<domínio> 8480
+```
+
+A plataforma fica em `https://<domínio>/_plataforma/`.
