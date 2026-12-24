@@ -19,6 +19,7 @@ const quando = (n: number) => new Date(Date.UTC(2026, 11, 24, 12, 0, n)).toISOSt
 const pedido = (n: number, texto = 'mude a cor'): Evento => ({ n, quando: quando(n), tipo: 'pedido', texto });
 const resposta = (n: number, texto = 'Pronto.'): Evento => ({ n, quando: quando(n), tipo: 'resposta', texto });
 const publicada = (n: number): Evento => ({ n, quando: quando(n), tipo: 'publicada' });
+const desfeita = (n: number): Evento => ({ n, quando: quando(n), tipo: 'desfeita' });
 const fim = (n: number, situacao: Situacao = 'concluido', aviso?: string, custoDaSalaUsd = 0.5): EventoGuardado => ({
   n, quando: quando(n), tipo: 'fim', situacao, ...(aviso && { aviso }), custoUsd: 0.1, custoDaSalaUsd, duracaoMs: 1000,
 });
@@ -89,6 +90,28 @@ describe('reduzir: o que vem do servidor', () => {
     expect(estado).toMatchObject({ ocupado: false, parando: false, inicio: undefined });
     expect(podeEnviar(estado)).toBe(true);
     expect(textos(estado).slice(1)).toEqual(esperadas);
+  });
+
+  const INTERROMPIDO = 'aviso: Você interrompeu este pedido, mas uma mudança já ';
+  const FALHOU = 'mas não consegui terminar o pedido. Confira a aplicação antes de pedir de novo.';
+  it.each<[string, Situacao, Evento[], string]>([
+    ['publicada', 'interrompido', [publicada(2)], `${INTERROMPIDO}foi para a tela. Se não a quiser, peça para desfazer.`],
+    ['publicada', 'falhou', [publicada(2)], `erro: Uma mudança já foi para a tela, ${FALHOU}`],
+    ['publicada', 'teto', [publicada(2)], 'erro: Uma mudança já foi para a tela. Aviso do serviço.'],
+    ['desfeita', 'interrompido', [desfeita(2)], `${INTERROMPIDO}foi desfeita.`],
+    ['desfeita', 'falhou', [desfeita(2)], `erro: Uma mudança já foi desfeita, ${FALHOU}`],
+    ['desfeita', 'teto', [desfeita(2)], 'erro: Uma mudança já foi desfeita. Aviso do serviço.'],
+    ['publicada e desfeita', 'falhou', [publicada(2), desfeita(3)], `erro: Uma mudança já foi para a tela, ${FALHOU}`],
+    ['desfeita e publicada', 'falhou', [desfeita(2), publicada(3)], `erro: Uma mudança já foi para a tela, ${FALHOU}`],
+  ])('com mudança %s, a nota do fim %s diz isso, também na reposição', (_caso, situacao, mudancas, nota) => {
+    const eventos = [pedido(1), ...mudancas, fim(9, situacao, situacao === 'interrompido' ? undefined : 'Aviso do serviço.')];
+    expect(textos(aplicar(eventos)).at(-1)).toBe(nota);
+    expect(textos(aplicar([...eventos.slice(0, 2), { tipo: 'parar' }, ...eventos])).at(-1)).toBe(nota); // caiu no meio
+  });
+
+  it('a mudança de um pedido não conta para a nota do seguinte, nem muda a do que terminou bem', () => {
+    const estado = aplicar([pedido(1), publicada(2), fim(3, 'concluido', 'Um aviso.'), pedido(4), fim(5, 'interrompido')]);
+    expect(textos(estado).filter((t) => t.startsWith('aviso'))).toEqual(['aviso: Um aviso.', 'aviso: Você interrompeu este pedido.']);
   });
 
   it('há um rótulo para cada atividade', () => {

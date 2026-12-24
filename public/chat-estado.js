@@ -18,6 +18,7 @@ export const ROTULOS = {
  * @property {'conflito' | 'troca'} [origemDoAviso] um 409, que pode ser da sala, ou a troca de sala
  * @property {boolean} ocupado
  * @property {boolean} parando
+ * @property {'publicada' | 'desfeita'} [mudou] o que o pedido em andamento já fez na tela; publicar vale mais
  * @property {number} [inicio] do pedido em andamento, em ms
  * @property {string} parcial
  * @property {string} [atividade]
@@ -29,7 +30,7 @@ export const ROTULOS = {
 export function estadoInicial() {
   return {
     mensagens: [], campo: '', enviando: undefined, devolvido: '', aviso: '', origemDoAviso: undefined,
-    ocupado: false, parando: false, inicio: undefined, parcial: '', atividade: undefined,
+    ocupado: false, parando: false, mudou: undefined, inicio: undefined, parcial: '', atividade: undefined,
     gastoDaSalaUsd: 0, ultimo: 0,
   };
 }
@@ -95,15 +96,17 @@ const MUDANCAS = {
   pedido: (estado, { texto, quando }) => ({
     ...confirmarEnvio(estado, texto),
     mensagens: [...estado.mensagens, { de: 'cliente', texto }],
-    ocupado: true, parando: false, inicio: Date.parse(quando),
+    ocupado: true, parando: false, mudou: undefined, inicio: Date.parse(quando),
     parcial: '', atividade: undefined,
   }),
   resposta: ({ mensagens }, { texto }) => ({ mensagens: [...mensagens, { de: 'agente', texto }], parcial: '' }),
-  fim: ({ mensagens }, evento) => {
-    const nota = notaDoFim(evento);
+  publicada: () => ({ mudou: 'publicada' }),
+  desfeita: ({ mudou }) => ({ mudou: mudou ?? 'desfeita' }),
+  fim: ({ mensagens, mudou }, evento) => {
+    const nota = notaDoFim(evento, mudou);
     return {
       mensagens: nota ? [...mensagens, nota] : mensagens,
-      ocupado: false, parando: false, inicio: undefined, parcial: '', atividade: undefined,
+      ocupado: false, parando: false, mudou: undefined, inicio: undefined, parcial: '', atividade: undefined,
       aviso: '', origemDoAviso: undefined,
       gastoDaSalaUsd: evento.custoDaSalaUsd,
     };
@@ -168,7 +171,18 @@ function confirmarEnvio({ enviando, devolvido, campo }, texto) {
   return { devolvido: '', campo, aviso: '', origemDoAviso: undefined };
 }
 
-function notaDoFim({ situacao, aviso }) {
-  if (situacao === 'interrompido') return { de: 'aviso', texto: 'Você interrompeu este pedido.' };
+/** Um pedido que não terminou pode já ter mudado a aplicação, e a pessoa precisa saber. */
+function notaDoFim({ situacao, aviso }, mudou) {
+  const mudanca = mudou === 'publicada' ? 'mudança já foi para a tela' : 'mudança já foi desfeita';
+  if (situacao === 'interrompido') {
+    if (!mudou) return { de: 'aviso', texto: 'Você interrompeu este pedido.' };
+    const saida = mudou === 'publicada' ? ' Se não a quiser, peça para desfazer.' : '';
+    return { de: 'aviso', texto: `Você interrompeu este pedido, mas uma ${mudanca}.${saida}` };
+  }
+  if (mudou && situacao === 'falhou') {
+    const texto = `Uma ${mudanca}, mas não consegui terminar o pedido. Confira a aplicação antes de pedir de novo.`;
+    return { de: 'erro', texto };
+  }
+  if (mudou && situacao === 'teto') return { de: 'erro', texto: [`Uma ${mudanca}.`, aviso].filter(Boolean).join(' ') };
   return aviso && { de: situacao === 'concluido' ? 'aviso' : 'erro', texto: aviso };
 }
