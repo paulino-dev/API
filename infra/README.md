@@ -52,8 +52,8 @@ A opção só acrescenta regras da interface `apibr0`: no `ufw`, se estiver ativ
 
 ```bash
 npm install
-cp .env.exemplo .env
-cp config/projeto.exemplo.json config/projeto.json
+cp -n .env.exemplo .env
+cp -n config/projeto.exemplo.json config/projeto.json
 ```
 
 Preencha os dois arquivos; nenhum deles é versionado. Nesta máquina a porta 8080 já é de outro serviço, por isso use `API_PORTA=8480` no `.env`.

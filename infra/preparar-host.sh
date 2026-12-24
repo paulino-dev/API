@@ -34,8 +34,18 @@ na_primeira_coluna() { # <nome> <saída csv>
 }
 
 instalar_pacotes() {
-  dizer "Instalando os pacotes (incus, qemu, zfs)..."
-  sudo apt-get install -y incus qemu-system-x86 zfsutils-linux
+  local lista pacote ausentes=()
+  # A lista inteira: assim, um pacote ausente não se confunde com falha da consulta.
+  lista="$(dpkg-query -W -f='${Package} ${db:Status-Status}\n')"
+  for pacote in incus qemu-system-x86 zfsutils-linux; do
+    grep -qxF -- "$pacote installed" <<<"$lista" || ausentes+=("$pacote")
+  done
+  if (( ${#ausentes[@]} == 0 )); then
+    dizer "Pacotes já instalados (incus, qemu, zfs)."
+  else
+    dizer "Instalando os pacotes ausentes: ${ausentes[*]}..."
+    sudo apt-get install -y --no-upgrade "${ausentes[@]}"
+  fi
   dizer "Incluindo o usuário $usuario no grupo incus-admin..."
   sudo usermod -aG incus-admin "$usuario"
   sudo incus info >/dev/null || falhar "o Incus não respondeu a 'sudo incus info'."
