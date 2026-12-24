@@ -141,11 +141,11 @@ export interface AmbienteDaPublicacao {
 }
 export type ResultadoDaPublicacao =
   | { situacao: 'publicada' } | { situacao: 'sem-mudanca' }
-  | { situacao: 'nao-compila'; erros: string } | { situacao: 'nao-subiu'; registro: string };
+  | { situacao: 'nao-compila'; erros: string } | { situacao: 'nao-subiu'; registro: string; voltou: boolean };
 export class Publicador {
   constructor(ambiente: AmbienteDaPublicacao);
   publicar(resumo: string): Promise<ResultadoDaPublicacao>;
-  desfazer(): Promise<'desfeita' | 'nada-a-desfazer' | 'falhou'>;
+  desfazer(): Promise<'desfeita' | 'nada-a-desfazer' | 'falhou' | 'fora-do-ar'>;
   descartarRascunho(): Promise<void>;
   haMudancaNaoPublicada(): Promise<boolean>;
 }
