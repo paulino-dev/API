@@ -24,6 +24,8 @@ A 1ª abertura foi feita antes de o banco da sala passar a usar `fsync=off`; a 2
 
 Os totais da 2ª e da 3ª foram medidos do clique ao fim, com a espera entre consultas; o da 1ª é a soma das etapas. Na 3ª, o disco travou por cerca de 40 s e a tela soube com atraso que a sala estava pronta.
 
+Uma quarta abertura, com a versão final e a carga em torno de 50, levou **117 s** (17,2 + 2,5 + 6,1 + 90,8).
+
 Três quartos do tempo são o `dotnet watch` baixando os pacotes e compilando do zero. É onde há mais a ganhar: a imagem base pode já trazer os pacotes e a primeira compilação.
 
 Outra abertura não entrou na tabela: com o disco saturado, a gravação das migrações passou de 30 s, a aplicação caiu ao subir e a sala só ficou pronta depois de um reinício manual (270 s na última etapa). Por isso o banco da sala passou a usar `fsync=off`.

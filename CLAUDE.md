@@ -5,12 +5,12 @@ Uma plataforma em que o cliente abre uma **sala**: a aplicação dele rodando nu
 ## Onde está cada coisa
 
 - Desenho aprovado: `docs/superpowers/specs/2026-12-24-area-de-prototipacao-interativa-design.md`
-- Plano em execução: `docs/superpowers/plans/2026-12-24-fatia-1-sala-sem-agente.md`
+- Plano da fatia 1, já executado: `docs/superpowers/plans/2026-12-24-fatia-1-sala-sem-agente.md`
 - Melhorias futuras: issues deste repositório, com o label `enhancement`
 
 ## Estado
 
-O MVP serve para validar que a solução é viável e é entregue em fatias. A fatia 1 (sala sem agente) tem plano escrito e ainda não foi implementada. O plano da fatia 2 (chat e agente) só é escrito depois que a fatia 1 estiver rodando e medida. As fatias 3 a 6 dependem da decisão de viabilidade tomada depois da fatia 2.
+O MVP serve para validar que a solução é viável e é entregue em fatias. A fatia 1 (sala sem agente) está implementada, medida (`docs/medicoes/fatia-1.md`) e testada pelo dono do produto num celular em 24/12/2026; a operação está em `infra/README.md`. O próximo passo é escrever o plano da fatia 2 (chat e agente). As fatias 3 a 6 dependem da decisão de viabilidade tomada depois da fatia 2.
 
 ## Regras deste repositório
 
