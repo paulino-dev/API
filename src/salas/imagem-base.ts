@@ -44,6 +44,13 @@ export const COMANDO_DE_ATUALIZACAO = [
 // Sem `machine-id`, cada clone gera o seu; com o mesmo, todos pediriam o mesmo endereço à rede.
 const LIMPEZA = 'apt-get clean && truncate -s 0 /etc/machine-id && rm -f /var/lib/dbus/machine-id';
 
+// A publicação acompanha a aplicação pelo registro. Com o disco do host saturado, o journald travou 96 s ao
+// gravar, e a linha esperada chegou atrasada; em memória, ele não depende do disco.
+const REGISTRO_EM_MEMORIA =
+  'mkdir -p /etc/systemd/journald.conf.d && ' +
+  "printf '%s\\n' '[Journal]' 'Storage=volatile' 'RuntimeMaxUse=64M' 'RateLimitIntervalSec=0' " +
+  '> /etc/systemd/journald.conf.d/sala.conf';
+
 export function nomeDaImagemBase(projetoId: string): string {
   return `api-base-${projetoId}`;
 }
@@ -78,6 +85,8 @@ export async function construirImagemBase(
   await prepararCodigo(incus, nome, receita, obterCodigo, aoAvancar);
   await prepararAgente(incus, nome, empacotarAgente, aoAvancar);
 
+  aoAvancar('configurando o registro da VM');
+  await incus.executarComSucesso(nome, REGISTRO_EM_MEMORIA);
   aoAvancar('limpando a VM');
   await incus.executarComSucesso(nome, LIMPEZA);
   aoAvancar('parando a VM');

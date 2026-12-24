@@ -30,6 +30,10 @@ const receita: Receita = {
 };
 
 const LIMPEZA = 'apt-get clean && truncate -s 0 /etc/machine-id && rm -f /var/lib/dbus/machine-id';
+const REGISTRO_EM_MEMORIA =
+  'mkdir -p /etc/systemd/journald.conf.d && ' +
+  "printf '%s\\n' '[Journal]' 'Storage=volatile' 'RuntimeMaxUse=64M' 'RateLimitIntervalSec=0' " +
+  '> /etc/systemd/journald.conf.d/sala.conf';
 const semInstancias = listagem([]);
 const comImagemAnterior = listagem([{ name: 'api-base-x', status: 'Stopped', config: {}, state: null }]);
 
@@ -80,6 +84,7 @@ const sequencia = () => [
     'PLAYWRIGHT_BROWSERS_PATH=/srv/navegadores node node_modules/playwright-core/cli.js install --with-deps --only-shell chromium',
   ),
   comoRoot('chmod -R u=rwX,go=rX /srv/agente /srv/navegadores && install -d -m 700 -o sala -g sala /srv/agente-dados'),
+  comoRoot(REGISTRO_EM_MEMORIA),
   comoRoot(LIMPEZA),
   ['stop', 'api-base-x'],
   ['snapshot', 'create', 'api-base-x', 'pronta'],
@@ -162,7 +167,8 @@ describe('imagem base', () => {
     ['o aquecimento', 11, 'compilar'],
     ['o npm ci do agente', 16, 'npm ci'],
     ['o navegador', 17, 'install --with-deps'],
-    ['a limpeza', 19, LIMPEZA],
+    ['a configuração do registro', 19, 'journald'],
+    ['a limpeza', 20, LIMPEZA],
   ])('não cria o snapshot quando %s falha', async (_caso, posicao, comando) => {
     const { cliente, chamadas } = falhandoEm(posicao, { codigo: 1, saida: '', erro: 'quebrou' });
     const erro = await erroDe(construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente));
@@ -192,10 +198,11 @@ describe('imagem base', () => {
       [14, 'instalando o serviço do agente'],
       [17, 'instalando as dependências do agente'],
       [18, 'instalando o navegador do agente'],
-      [20, 'limpando a VM'],
-      [21, 'parando a VM'],
-      [22, 'criando o snapshot'],
-      [23, 'imagem base pronta'],
+      [20, 'configurando o registro da VM'],
+      [21, 'limpando a VM'],
+      [22, 'parando a VM'],
+      [23, 'criando o snapshot'],
+      [24, 'imagem base pronta'],
     ]);
   });
 

@@ -101,6 +101,8 @@ incus exec <sala> -- su - sala                                # terminal dentro 
 incus storage info api                                        # espaço usado
 ```
 
+O registro da sala (`journalctl`) fica só em memória, até 64 MB, e não sobrevive a um reinício da VM.
+
 **Sala parada em "Subindo a aplicação".** Veja o log da aplicação. Se ela caiu ao iniciar, o `dotnet watch` fica esperando um arquivo mudar e a sala só falha ao fim do prazo da receita (10 minutos). Corrigida a causa antes desse prazo, `systemctl restart api-app` retoma: a plataforma reconhece a aplicação assim que ela responde. Depois que a sala falhou, reiniciar a aplicação não a recupera: use "Tentar de novo" na tela, que apaga a sala e cria outra.
 
 **Imagem base.** Refaça com `npm run imagem-base` quando a receita mudar em `preparo` ou em `aquecimento`, quando o log da plataforma avisar que as dependências do agente mudaram, ou quando o projeto tiver andado muito desde a última vez: a sala recebe o código atual, mas recompila e baixa tudo o que mudou. Uma imagem criada antes desta versão da plataforma também precisa ser refeita. Mudanças em `servicos`, `variaveis` e `comando` valem para as próximas salas depois de reiniciar a plataforma.
