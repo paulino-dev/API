@@ -127,6 +127,35 @@ describe('mudança sem reinício', () => {
     expect(segundo()).toBe(14);
   });
 
+  it.each(['updated', 'added', 'deleted'])('nota vários arquivos num lote só ("Files %s")', async (acao) => {
+    registro = [{ em: 1, linha: `dotnet watch ⌚ Files ${acao}: ./a.razor, ./b.razor` }, { em: 2, linha: APLICOU }];
+    expect(await criar().mudancaChegou(COMECO, 'c')).toBe(true);
+    expect(segundo()).toBe(5);
+    expect(reinicios).toEqual([]);
+  });
+
+  it('com dois lotes, o sucesso do primeiro não esconde a queda do segundo', async () => {
+    registro = [
+      { em: 1, linha: MUDOU },
+      { em: 2, linha: APLICOU },
+      { em: 3, linha: 'dotnet watch ⌚ Files updated: ./b.razor, ./c.cs' },
+      { em: 11, linha: 'dotnet watch ⌚ Restart is needed to apply the changes.' },
+      { em: 30, linha: 'dotnet watch ❌ Exited with error code 134' },
+    ];
+    expect(await criar().mudancaChegou(COMECO, 'c')).toBe(false);
+    expect(segundo()).toBe(30);
+    expect(reinicios).toEqual([]);
+  });
+
+  it('mudança que o runtime recusou não conta como aplicada', async () => {
+    registro = [
+      { em: 1, linha: MUDOU },
+      { em: 2, linha: 'dotnet watch ⌚ No changes applied to Web because they are not supported by the runtime.' },
+    ];
+    expect(await criar().mudancaChegou(COMECO, 'c')).toBe(true);
+    expect(reinicios).toHaveLength(1);
+  });
+
   it('ignora o que o registro tinha antes da mudança', async () => {
     registro = [
       { em: -5, linha: 'Exited with error code 134' }, { em: -4, linha: MUDOU }, { em: -3, linha: APLICOU },
