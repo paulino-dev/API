@@ -23,7 +23,10 @@ const receita: Receita = {
   porta: 5133,
   prontidao: { caminho: '/', status: 200, limiteSegundos: 60 },
   aquecimento: ['compilar', 'restaurar'],
-  agente: { compilar: 'compilar', reiniciarQuando: 'x', desfazerBanco: 'voltar', instrucoes: 'siga' },
+  agente: {
+    compilar: 'compilar', reiniciarQuando: 'x', desfazerBanco: 'voltar', instrucoes: 'siga',
+    sinais: { percebida: 'p', aplicada: 'a', caiu: 'c' },
+  },
 };
 
 const LIMPEZA = 'apt-get clean && truncate -s 0 /etc/machine-id && rm -f /var/lib/dbus/machine-id';

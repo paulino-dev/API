@@ -1,0 +1,134 @@
+import { setTimeout as esperar } from 'node:timers/promises';
+import type { AmbienteDaPublicacao } from './publicacao.ts';
+
+export interface PrazosDoAcompanhamento {
+  percepcaoMs: number; // sem reinício, até o observador de arquivos notar a mudança
+  desfechoMs: number; // depois de notada, até ela chegar à aplicação
+  comReinicioMs: number; // depois do reinício, até a aplicação subir
+  acomodacaoMs: number; // por quanto tempo ela precisa responder sem falhar
+  intervaloMs: number; // entre uma consulta e outra
+  consultaMs: number; // limite de cada pedido à aplicação
+}
+
+export interface Relogio {
+  agora(): number; // em ms, na hora do sistema, a mesma do registro
+  esperar(ms: number): Promise<void>;
+}
+
+const PRAZOS: PrazosDoAcompanhamento = {
+  percepcaoMs: 20_000, // logo depois de um reinício, o `dotnet watch` leva uns 12 s para começar a observar
+  desfechoMs: 90_000, // quando o hot reload não basta, ele recompila e sobe de novo em uns 45 s
+  comReinicioMs: 120_000,
+  acomodacaoMs: 3000,
+  intervaloMs: 1000,
+  consultaMs: 10_000,
+};
+
+const RELOGIO: Relogio = { agora: () => Date.now(), esperar: (ms) => esperar(ms) };
+
+const REINICIAR = 'sudo systemctl restart api-app';
+const LIMITE_DO_REINICIO_MS = 120_000;
+const LIMITE_DO_COMANDO_MS = 15_000;
+
+/** Diz, pelo registro da aplicação e pelas respostas dela, se o código que está no projeto chegou à tela. */
+export class Acompanhamento {
+  private readonly ambiente: AmbienteDaPublicacao;
+  private readonly prazos: PrazosDoAcompanhamento;
+  private readonly relogio: Relogio;
+  private readonly sinais: { percebida: RegExp; aplicada: RegExp; caiu: RegExp };
+
+  constructor(ambiente: AmbienteDaPublicacao, prazos: Partial<PrazosDoAcompanhamento> = {}, relogio = RELOGIO) {
+    const { percebida, aplicada, caiu } = ambiente.receita.sinais;
+    this.ambiente = ambiente;
+    this.prazos = { ...PRAZOS, ...prazos };
+    this.relogio = relogio;
+    this.sinais = { percebida: new RegExp(percebida), aplicada: new RegExp(aplicada), caiu: new RegExp(caiu) };
+  }
+
+  /** Para guardar antes de mudar o código e passar a `mudancaChegou`. */
+  agora(): number {
+    return this.relogio.agora();
+  }
+
+  /** Espera a aplicação aplicar sozinha a mudança. Só reinicia se ela não der sinal; se ela cair, desiste na hora. */
+  async mudancaChegou(desde: number, outraVersao: string): Promise<boolean> {
+    const desfecho = await this.acompanhar(desde, false);
+    return desfecho === 'sem-desfecho' ? this.reiniciar(outraVersao) : desfecho === 'chegou';
+  }
+
+  /** `outraVersao` é o commit de que o projeto acabou de sair, ou em que poderia estar uma compilação em andamento. */
+  async reiniciar(outraVersao: string): Promise<boolean> {
+    await this.renovarDatas(outraVersao);
+    const { codigo } = await this.ambiente.executar(REINICIAR, {
+      pasta: this.ambiente.projeto,
+      limiteMs: LIMITE_DO_REINICIO_MS,
+    });
+    // Se o reinício falhou, quem responde pode ser a versão antiga.
+    if (codigo !== 0) return false;
+    // Só depois do reinício, para não ler o encerramento da antiga como uma queda.
+    const desde = this.agora();
+    // De novo, porque uma compilação da antiga pode ter terminado entre a primeira vez e o encerramento.
+    await this.renovarDatas(outraVersao);
+    return (await this.acompanhar(desde, true)) === 'chegou';
+  }
+
+  /** Nunca rejeita, e desiste de uma resposta que não vem. */
+  responde(): Promise<boolean> {
+    return Promise.race([
+      this.ambiente.responde().catch(() => false),
+      esperar(this.prazos.consultaMs, false, { ref: false }),
+    ]);
+  }
+
+  private async acompanhar(desde: number, reiniciada: boolean): Promise<'chegou' | 'caiu' | 'sem-desfecho'> {
+    const { percepcaoMs, desfechoMs, comReinicioMs, acomodacaoMs, intervaloMs } = this.prazos;
+    let fim = this.agora() + (reiniciada ? comReinicioMs : percepcaoMs);
+    let notada = false;
+    let aplicadaAntes = -1;
+    let respondeDesde: number | undefined;
+    for (;;) {
+      const linhas = await this.lerRegistro(desde);
+      if (linhas.some((linha) => this.sinais.caiu.test(linha))) return 'caiu';
+      const percebida = linhas.findLastIndex((linha) => this.sinais.percebida.test(linha));
+      const aplicada = linhas.findLastIndex((linha) => this.sinais.aplicada.test(linha));
+      if (!reiniciada && !notada && percebida >= 0) {
+        notada = true;
+        fim = this.agora() + desfechoMs;
+      }
+
+      // Com vários arquivos, vale o desfecho do último notado. Cada desfecho recomeça a acomodação.
+      const chegou = reiniciada ? aplicada >= 0 : notada && aplicada > percebida;
+      if (aplicada !== aplicadaAntes) respondeDesde = undefined;
+      aplicadaAntes = aplicada;
+      if (chegou && (await this.responde())) respondeDesde ??= this.agora();
+      else respondeDesde = undefined;
+
+      const agora = this.agora();
+      if (respondeDesde !== undefined && agora - respondeDesde >= acomodacaoMs) return 'chegou';
+      // Uma acomodação já começada termina, mesmo que passe um pouco do prazo.
+      if (agora >= fim && respondeDesde === undefined) return 'sem-desfecho';
+      await this.relogio.esperar(intervaloMs);
+    }
+  }
+
+  private async lerRegistro(desde: number): Promise<string[]> {
+    const { saida } = await this.ambiente.executar(
+      `journalctl -u api-app --since @${(desde / 1000).toFixed(3)} --no-pager -o cat`,
+      { pasta: this.ambiente.projeto, limiteMs: LIMITE_DO_COMANDO_MS },
+    );
+    return saida.split('\n');
+  }
+
+  /**
+   * Uma compilação em andamento quando o código muda grava a DLL com data mais nova que a dos arquivos, e a aplicação
+   * seguiria na versão antiga mesmo reiniciada.
+   */
+  private async renovarDatas(outraVersao: string): Promise<void> {
+    // `--diff-filter=d` deixa de fora o que não existe na versão atual.
+    const { codigo, saida } = await this.ambiente.executar(
+      `set -o pipefail; git diff --name-only --no-renames --diff-filter=d -z ${outraVersao} HEAD | xargs -0 -r touch -c --`,
+      { pasta: this.ambiente.projeto, limiteMs: LIMITE_DO_COMANDO_MS },
+    );
+    if (codigo !== 0) console.error('As datas dos arquivos alterados não puderam ser renovadas:', saida);
+  }
+}

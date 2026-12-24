@@ -1,14 +1,15 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Publicador, type AmbienteDaPublicacao, type PrazosDaPublicacao } from '../../agente/src/publicacao.ts';
+import type { PrazosDoAcompanhamento } from '../../agente/src/acompanhamento.ts';
+import { Publicador, type AmbienteDaPublicacao } from '../../agente/src/publicacao.ts';
 
 const REINICIO = 'sudo systemctl restart api-app';
 const REGISTRO = 'journalctl -u api-app -n 40 --no-pager -o cat';
 const MIGRATION = 'src/Dados/Migrations/1_Campo.cs';
-const PRAZOS: PrazosDaPublicacao = { semReinicioMs: 60, comReinicioMs: 60, acomodacaoMs: 10, intervaloMs: 2, consultaMs: 30 };
+const SINAIS = { percebida: 'File updated', aplicada: 'changes applied|Application started', caiu: 'Exited with error code' };
 
 type Resposta = { codigo: number; saida: string };
 type Opcoes = Parameters<AmbienteDaPublicacao['executar']>[1];
@@ -20,6 +21,9 @@ let inicio: string;
 let chamadas: { comando: string; opcoes: Opcoes }[];
 let simulados: Record<string, (opcoes: Opcoes) => Resposta | Promise<Resposta>>;
 let responde: () => boolean | Promise<boolean>;
+let sinais: () => string; // o que o registro mostra desde a mudança ou o reinício
+let agora: number;
+let aoRenovar: () => void; // antes de renovar as datas dos arquivos
 
 const ok = (saida = ''): Resposta => ({ codigo: 0, saida });
 
@@ -57,18 +61,21 @@ const travarProjeto = () => gravar(projeto, '.git/index.lock', '');
 const destravarProjeto = () => rmSync(join(projeto, '.git/index.lock'), { force: true });
 const vezes = (comando: string) => chamadas.filter((c) => c.comando === comando).length;
 
-function criar(prazos: Partial<PrazosDaPublicacao> = {}): Publicador {
+function criar(prazos: Partial<PrazosDoAcompanhamento> = {}): Publicador {
   const ambiente: AmbienteDaPublicacao = {
     projeto,
     rascunho,
-    receita: { compilar: 'compilar', reiniciarQuando: '/Migrations/', desfazerBanco: 'voltar-banco' },
+    receita: { compilar: 'compilar', reiniciarQuando: '/Migrations/', desfazerBanco: 'voltar-banco', sinais: SINAIS },
     async executar(comando, opcoes) {
       chamadas.push({ comando, opcoes });
+      if (comando.includes('touch')) aoRenovar();
+      if (comando.startsWith('journalctl') && comando.includes('--since')) return ok(sinais());
       return simulados[comando]?.(opcoes) ?? noShell(comando, opcoes);
     },
     responde: async () => responde(),
   };
-  return new Publicador(ambiente, { ...PRAZOS, ...prazos });
+  const relogio = { agora: () => agora, esperar: async (ms: number) => void (agora += ms) };
+  return new Publicador(ambiente, prazos, relogio);
 }
 
 async function tudoVoltouAo(commit: string): Promise<void> {
@@ -101,6 +108,9 @@ beforeEach(async () => {
     [REGISTRO]: () => ok('linha do registro'),
   };
   responde = () => true;
+  sinais = () => 'File updated: x\nchanges applied\nApplication started';
+  agora = Date.now();
+  aoRenovar = () => {};
   vi.spyOn(console, 'error').mockImplementation(() => {}); // o motivo de um desfazer que falha
 });
 
@@ -300,52 +310,50 @@ describe('repositório git dentro do rascunho', () => {
   });
 });
 
-describe('espera pela aplicação', () => {
-  it('sem a acomodação completa no prazo, reinicia', async () => {
+describe('chegada à aplicação', () => {
+  it('se a mudança derruba a aplicação, volta sem tentar reiniciar a quebrada', async () => {
     gravar(rascunho, 'tela.txt', 'x');
-    expect(await criar({ acomodacaoMs: 10_000 }).publicar('x')).toEqual({ situacao: 'publicada' });
+    sinais = () => (ler(projeto, 'tela.txt') === 'x' ? 'File updated: x\nExited with error code 134' : 'Application started');
+    responde = () => ler(projeto, 'tela.txt') !== 'x';
+    let noReinicio: string | undefined;
+    simulados[REINICIO] = () => ((noReinicio = ler(projeto, 'tela.txt')), ok());
+    expect(await criar().publicar('x')).toEqual({ situacao: 'nao-subiu', registro: 'linha do registro', voltou: true });
     expect(vezes(REINICIO)).toBe(1);
-  });
-
-  it('sem reinício, não se contenta com a resposta da versão velha', async () => {
-    gravar(rascunho, 'tela.txt', 'x');
-    let consultas = 0;
-    responde = () => ++consultas === 1; // a velha responde uma vez e sai do ar
-    expect(await criar().publicar('x')).toMatchObject({ situacao: 'nao-subiu' });
-    expect(vezes(REINICIO)).toBeGreaterThan(0);
-  });
-
-  it('aceita a aplicação que cai e volta dentro do prazo, sem reiniciar', async () => {
-    gravar(rascunho, 'tela.txt', 'x');
-    let consultas = 0;
-    responde = () => ++consultas === 1 || consultas > 4;
-    expect(await criar({ semReinicioMs: 5000 }).publicar('x')).toEqual({ situacao: 'publicada' });
-    expect(vezes(REINICIO)).toBe(0);
-  });
-
-  it('se não responde, reinicia e aceita a primeira resposta', async () => {
-    gravar(rascunho, 'tela.txt', 'x');
-    responde = () => vezes(REINICIO) > 0;
-    expect(await criar().publicar('x')).toEqual({ situacao: 'publicada' });
-    expect(vezes(REINICIO)).toBe(1);
-  });
-
-  it('consulta que lança ou não termina conta como sem resposta', async () => {
-    gravar(rascunho, 'tela.txt', 'x');
-    let consultas = 0;
-    responde = () => {
-      if (vezes(REINICIO) > 0) return true;
-      if (++consultas === 1) throw new Error('recusada');
-      return new Promise<boolean>(() => {});
-    };
-    expect(await criar().publicar('x')).toEqual({ situacao: 'publicada' });
-  });
-
-  it('se o reinício falha, a resposta da versão velha não vale', async () => {
-    gravar(rascunho, MIGRATION, 'campo');
-    simulados[REINICIO] = () => ({ codigo: 1, saida: '' });
-    expect(await criar().publicar('x')).toMatchObject({ situacao: 'nao-subiu' });
+    expect(noReinicio).toBe('título\n');
     await tudoVoltouAo(inicio);
+  });
+
+  it('acompanha o registro desde antes de mudar o código', async () => {
+    gravar(rascunho, 'tela.txt', 'x');
+    const antes = agora;
+    await criar().publicar('x');
+    const leitura = chamadas.find((c) => c.comando.includes('--since'))!;
+    expect(leitura.comando).toBe(`journalctl -u api-app --since @${(antes / 1000).toFixed(3)} --no-pager -o cat`);
+    expect(leitura.opcoes.pasta).toBe(projeto);
+  });
+
+  it('antes de reiniciar na volta, renova a data dos arquivos restaurados, seja qual for o nome', async () => {
+    const estranhos = ['-rf.txt', `com espaço "e' $(id) \n ação.txt`];
+    const antiga = new Date('2020-01-01');
+    const publicador = criar();
+    for (const nome of estranhos) gravar(rascunho, nome, 'antes');
+    await publicador.publicar('antes');
+    for (const nome of estranhos) gravar(rascunho, nome, 'quebrado');
+    gravar(rascunho, 'nova.txt', 'quebrado');
+    responde = () => ler(projeto, '-rf.txt') === 'antes';
+    // Faz de conta que uma compilação em andamento gravou depois de os arquivos serem restaurados.
+    aoRenovar = () => {
+      for (const nome of estranhos) utimesSync(join(projeto, nome), antiga, antiga);
+    };
+    let renovados: boolean[] = [];
+    simulados[REINICIO] = () => {
+      renovados = estranhos.map((nome) => statSync(join(projeto, nome)).mtime > antiga);
+      return ok();
+    };
+    expect(await publicador.publicar('quebra')).toMatchObject({ situacao: 'nao-subiu', voltou: true });
+    expect(renovados).toEqual([true, true]);
+    expect(existe(projeto, 'nova.txt')).toBe(false);
+    expect(await situacaoDoGit(projeto)).toBe('');
   });
 });
 
@@ -370,7 +378,7 @@ describe('volta automática', () => {
     responde = () => ler(projeto, 'tela.txt') !== 'x';
     expect(await criar().publicar('x')).toEqual({ situacao: 'nao-subiu', registro: 'linha do registro', voltou: true });
     expect(vezes('voltar-banco')).toBe(0);
-    expect(vezes(REINICIO)).toBe(1); // só o de reserva, na ida
+    expect(vezes(REINICIO)).toBe(2); // o de reserva, na ida, e o da volta
     await tudoVoltouAo(inicio);
   });
 
@@ -521,6 +529,17 @@ describe('desfazer', () => {
     expect(await situacaoDoGit(projeto)).toBe('');
     expect(ler(rascunho, 'nova.txt')).toBe('em andamento');
     expect(existe(rascunho, MIGRATION)).toBe(true);
+  });
+
+  it('se o git falha sem ter mexido no banco, não reinicia a aplicação que responde', async () => {
+    const publicador = criar();
+    gravar(rascunho, 'tela.txt', 'x');
+    await publicador.publicar('x');
+    travarProjeto();
+    expect(await publicador.desfazer()).toBe('falhou');
+    destravarProjeto();
+    expect(vezes(REINICIO)).toBe(0);
+    await tudoVoltouAo(await cabeca(projeto));
   });
 
   it('se o banco não volta e a aplicação não responde, devolve fora-do-ar', async () => {

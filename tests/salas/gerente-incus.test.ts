@@ -24,7 +24,10 @@ const receita: Receita = {
   porta: 5133,
   prontidao: { caminho: '/entrar', status: 200, limiteSegundos: 10 },
   aquecimento: [],
-  agente: { compilar: 'compilar', reiniciarQuando: 'x', desfazerBanco: 'voltar', instrucoes: 'siga' },
+  agente: {
+    compilar: 'compilar', reiniciarQuando: 'x', desfazerBanco: 'voltar', instrucoes: 'siga',
+    sinais: { percebida: 'p', aplicada: 'a', caiu: 'c' },
+  },
 };
 const COMMIT = 'a'.repeat(40);
 const CHEGADA =

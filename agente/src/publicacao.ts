@@ -1,9 +1,14 @@
-import { setTimeout as esperar } from 'node:timers/promises';
+import { Acompanhamento, type PrazosDoAcompanhamento, type Relogio } from './acompanhamento.ts';
 
 export interface AmbienteDaPublicacao {
   projeto: string; // /srv/projeto, de onde a aplicação roda
   rascunho: string; // /srv/rascunho, worktree do mesmo repositório em que o agente trabalha
-  receita: { compilar: string; reiniciarQuando: string; desfazerBanco: string };
+  receita: {
+    compilar: string;
+    reiniciarQuando: string;
+    desfazerBanco: string;
+    sinais: { percebida: string; aplicada: string; caiu: string }; // expressões sobre as linhas do registro
+  };
   executar(
     comando: string,
     opcoes: { pasta: string; ambiente?: Record<string, string>; limiteMs: number },
@@ -18,23 +23,6 @@ export type ResultadoDaPublicacao =
   // `voltou`: o código anterior foi restaurado e a aplicação voltou a responder.
   | { situacao: 'nao-subiu'; registro: string; voltou: boolean };
 
-export interface PrazosDaPublicacao {
-  semReinicioMs: number; // quanto o `dotnet watch` tem para aplicar a mudança sozinho
-  comReinicioMs: number; // quanto a aplicação tem para responder depois de reiniciada
-  acomodacaoMs: number; // sem reinício, por quanto tempo ela precisa responder sem falhar
-  intervaloMs: number; // entre uma consulta e outra
-  consultaMs: number; // limite de cada consulta
-}
-
-const PRAZOS: PrazosDaPublicacao = {
-  semReinicioMs: 15_000,
-  comReinicioMs: 120_000,
-  acomodacaoMs: 3000,
-  intervaloMs: 1000,
-  consultaMs: 10_000,
-};
-
-const REINICIAR = 'sudo systemctl restart api-app';
 const LER_REGISTRO = 'journalctl -u api-app -n 40 --no-pager -o cat';
 const INICIO_DA_SALA = 'refs/sala/inicio';
 const COMO_SALA = '-c user.name=sala -c user.email=sala@sala.invalid';
@@ -42,7 +30,6 @@ const COMO_SALA = '-c user.name=sala -c user.email=sala@sala.invalid';
 const LIMITE_DO_GIT_MS = 60_000;
 const LIMITE_DA_COMPILACAO_MS = 180_000;
 const LIMITE_DO_BANCO_MS = 180_000; // também compila
-const LIMITE_DO_REINICIO_MS = 120_000;
 const LIMITE_DO_REGISTRO_MS = 15_000;
 const LINHAS_DE_ERRO = 20;
 const TAMANHO_DO_RESUMO = 200;
@@ -50,18 +37,18 @@ const TAMANHO_DO_RESUMO = 200;
 /** `falhou`: tudo está como antes, e a aplicação responde. `fora-do-ar`: ela não responde. */
 export type ResultadoDeDesfazer = 'desfeita' | 'nada-a-desfazer' | 'falhou' | 'fora-do-ar';
 
-type Volta = { voltou: true } | { voltou: false; motivo: string; mexeuNoBanco: boolean };
+type Volta = { voltou: true; desde: number } | { voltou: false; motivo: string; mexeuNoBanco: boolean };
 
 /** Leva o rascunho do agente à aplicação e sabe voltar atrás. Cada publicação é um commit na branch do projeto. */
 export class Publicador {
   private readonly ambiente: AmbienteDaPublicacao;
-  private readonly prazos: PrazosDaPublicacao;
+  private readonly aplicacao: Acompanhamento;
   private readonly reiniciarQuando: RegExp;
   private fila: Promise<unknown> = Promise.resolve();
 
-  constructor(ambiente: AmbienteDaPublicacao, prazos: Partial<PrazosDaPublicacao> = {}) {
+  constructor(ambiente: AmbienteDaPublicacao, prazos?: Partial<PrazosDoAcompanhamento>, relogio?: Relogio) {
     this.ambiente = ambiente;
-    this.prazos = { ...PRAZOS, ...prazos };
+    this.aplicacao = new Acompanhamento(ambiente, prazos, relogio);
     this.reiniciarQuando = new RegExp(ambiente.receita.reiniciarQuando);
   }
 
@@ -89,10 +76,12 @@ export class Publicador {
       });
       const reiniciar = await this.pedeReinicio(anterior, commit);
       // Só a branch e o índice: o que mudou durante a compilação continua no rascunho, como não publicado.
+      // Se a versão não subir, porém, a volta automática descarta também isso.
       await this.git(rascunho, `reset -q ${commit}`);
+      const desde = this.aplicacao.agora();
       await this.git(projeto, `merge -q --ff-only ${commit}`);
 
-      if (await this.conferir(reiniciar)) return { situacao: 'publicada' };
+      if (await this.conferir(reiniciar, desde, anterior)) return { situacao: 'publicada' };
       return { situacao: 'nao-subiu', ...(await this.voltarDaFalha(commit, anterior, reiniciar)) };
     });
   }
@@ -210,7 +199,7 @@ export class Publicador {
     const reiniciar = await this.pedeReinicio(anterior, commit);
     const volta = await this.voltar(anterior, reiniciar);
     if (volta.voltou) {
-      if (await this.conferir(reiniciar)) return 'desfeita';
+      if (await this.conferir(reiniciar, volta.desde, commit)) return 'desfeita';
       console.error('A versão anterior não subiu; voltando à publicada.');
       try {
         await this.git(projeto, `merge -q --ff-only ${commit}`);
@@ -220,9 +209,11 @@ export class Publicador {
       }
     } else {
       console.error('A publicação não pôde ser desfeita:', volta.motivo);
+      // Nada mudou para a aplicação: basta ela responder.
+      if (!volta.mexeuNoBanco && (await this.aplicacao.responde())) return 'falhou';
     }
     // Ao subir, a aplicação reaplica as migrations revertidas.
-    return (await this.conferir(volta.voltou ? reiniciar : volta.mexeuNoBanco)) ? 'falhou' : 'fora-do-ar';
+    return (await this.aplicacao.reiniciar(anterior)) ? 'falhou' : 'fora-do-ar';
   }
 
   /**
@@ -247,25 +238,29 @@ export class Publicador {
       }
       await this.git(rascunho, `reset -q --hard ${anterior}`);
       // Ao contrário de `--hard`, `--keep` se recusa a perder mudança local.
+      const desde = this.aplicacao.agora();
       await this.git(projeto, `reset -q --keep ${anterior}`);
-      return { voltou: true };
+      return { voltou: true, desde };
     } catch (erro) {
       return { voltou: false, motivo: erro instanceof Error ? erro.message : String(erro), mexeuNoBanco };
     }
   }
 
-  /** O registro é o da versão que não subiu, com o que o agente precisa saber da volta. */
+  /**
+   * O registro é o da versão que não subiu, com o que o agente precisa saber da volta. Sempre reinicia, porque pode
+   * haver uma compilação dela em andamento.
+   */
   private async voltarDaFalha(
     commit: string,
     anterior: string,
-    reiniciar: boolean,
+    comBanco: boolean,
   ): Promise<{ registro: string; voltou: boolean }> {
     const { projeto, rascunho } = this.ambiente;
     const { saida } = await this.ambiente.executar(LER_REGISTRO, { pasta: projeto, limiteMs: LIMITE_DO_REGISTRO_MS });
     const registro = saida.trim();
-    const volta = await this.voltar(anterior, reiniciar);
+    const volta = await this.voltar(anterior, comBanco);
     if (volta.voltou) {
-      if (await this.conferir(reiniciar)) return { registro, voltou: true };
+      if (await this.aplicacao.reiniciar(commit)) return { registro, voltou: true };
       const aviso = 'O código voltou à versão anterior, mas a aplicação está fora do ar.';
       return { registro: `${registro}\n\n${aviso}`.trim(), voltou: false };
     }
@@ -277,42 +272,13 @@ export class Publicador {
       motivo += `\n${erro instanceof Error ? erro.message : String(erro)}`;
     }
     // Ao subir, a aplicação reaplica as migrations revertidas.
-    const situacao = (await this.conferir(volta.mexeuNoBanco)) ? 'está respondendo' : 'está fora do ar';
+    const situacao = (await this.aplicacao.reiniciar(anterior)) ? 'está respondendo' : 'está fora do ar';
     const aviso = `O código NÃO voltou à versão anterior: a mudança continua publicada. A aplicação ${situacao}.`;
     return { registro: `${registro}\n\n${aviso}\nMotivo: ${motivo}`.trim(), voltou: false };
   }
 
-  private async conferir(reiniciar: boolean): Promise<boolean> {
-    const { semReinicioMs, comReinicioMs, acomodacaoMs } = this.prazos;
-    if (!reiniciar && (await this.aguardarResposta(semReinicioMs, acomodacaoMs))) return true;
-    const { codigo } = await this.ambiente.executar(REINICIAR, {
-      pasta: this.ambiente.projeto,
-      limiteMs: LIMITE_DO_REINICIO_MS,
-    });
-    // Se o reinício falhou, quem responde pode ser a versão velha.
-    return codigo === 0 && this.aguardarResposta(comReinicioMs, 0);
-  }
-
-  /** Logo depois da mudança, quem responde ainda pode ser a versão velha: por isso a acomodação. */
-  private async aguardarResposta(limiteMs: number, acomodacaoMs: number): Promise<boolean> {
-    const fim = performance.now() + limiteMs;
-    let respondeDesde: number | undefined;
-    for (;;) {
-      const respondeu = await this.consultar();
-      const agora = performance.now();
-      if (respondeu) respondeDesde ??= agora;
-      else respondeDesde = undefined;
-      if (respondeDesde !== undefined && agora - respondeDesde >= acomodacaoMs) return true;
-      if (agora >= fim) return false;
-      await esperar(Math.min(this.prazos.intervaloMs, fim - agora));
-    }
-  }
-
-  private consultar(): Promise<boolean> {
-    return Promise.race([
-      this.ambiente.responde().catch(() => false),
-      esperar(this.prazos.consultaMs, false, { ref: false }),
-    ]);
+  private conferir(reiniciar: boolean, desde: number, outraVersao: string): Promise<boolean> {
+    return reiniciar ? this.aplicacao.reiniciar(outraVersao) : this.aplicacao.mudancaChegou(desde, outraVersao);
   }
 }
 

@@ -14,6 +14,12 @@ export interface Receita {
     reiniciarQuando: string;          // expressão regular sobre os caminhos alterados
     desfazerBanco: string;            // roda em /srv/rascunho antes de desfazer; recebe COMMIT_ANTERIOR no ambiente
     instrucoes: string;               // o que só vale para este projeto
+    // Expressões regulares sobre as linhas do registro da aplicação, depois de uma mudança no código.
+    sinais: {
+      percebida: string;              // o observador de arquivos notou a mudança
+      aplicada: string;               // ela chegou à aplicação, com ou sem reinício
+      caiu: string;                   // a aplicação não vai subir sozinha
+    };
   };
 }
 
@@ -67,6 +73,7 @@ export function lerReceita(caminho: string): Receita {
 
   const prontidao = objeto(campos.prontidao, 'prontidao');
   const agente = objeto(campos.agente, 'agente');
+  const sinais = objeto(agente.sinais, 'agente.sinais');
 
   return {
     imagemBase: texto(campos.imagemBase, 'imagemBase'),
@@ -86,6 +93,11 @@ export function lerReceita(caminho: string): Receita {
       reiniciarQuando: expressao(agente.reiniciarQuando, 'agente.reiniciarQuando'),
       desfazerBanco: texto(agente.desfazerBanco, 'agente.desfazerBanco'),
       instrucoes: texto(agente.instrucoes, 'agente.instrucoes'),
+      sinais: {
+        percebida: expressao(sinais.percebida, 'agente.sinais.percebida'),
+        aplicada: expressao(sinais.aplicada, 'agente.sinais.aplicada'),
+        caiu: expressao(sinais.caiu, 'agente.sinais.caiu'),
+      },
     },
   };
 }

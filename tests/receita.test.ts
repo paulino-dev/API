@@ -14,7 +14,10 @@ const receita = {
   porta: 5133,
   prontidao: { caminho: '/', status: 200, limiteSegundos: 60 },
   aquecimento: ['npm run build'],
-  agente: { compilar: 'npm run build', reiniciarQuando: '/migracoes/', desfazerBanco: 'voltar-banco', instrucoes: 'Siga o guia.' },
+  agente: {
+    compilar: 'npm run build', reiniciarQuando: '/migracoes/', desfazerBanco: 'voltar-banco', instrucoes: 'Siga o guia.',
+    sinais: { percebida: 'mudou', aplicada: 'aplicou', caiu: 'caiu' },
+  },
 };
 
 const pastas: string[] = [];
@@ -120,6 +123,23 @@ describe('lerReceita', () => {
 
   it('recusa agente.reiniciarQuando que não é expressão regular', () => {
     recusa({ ...receita, agente: { ...receita.agente, reiniciarQuando: '(' } }, 'agente.reiniciarQuando');
+  });
+
+  it('recusa a falta de agente.sinais', () => {
+    recusa({ ...receita, agente: { ...receita.agente, sinais: undefined } }, 'agente.sinais');
+  });
+
+  it.each(['percebida', 'aplicada', 'caiu'])('recusa agente.sinais.%s ausente ou inválido, citando o campo', (campo) => {
+    for (const valor of [undefined, '', 1, '(']) {
+      const sinais = { ...receita.agente.sinais, [campo]: valor };
+      recusa({ ...receita, agente: { ...receita.agente, sinais } }, `agente.sinais.${campo}`);
+    }
+  });
+
+  it('o primeiro projeto reinicia com migration e com estilo isolado de componente', () => {
+    const reiniciarQuando = new RegExp(lerReceita('receitas/atividades-juridicas.json').agente.reiniciarQuando);
+    expect(['a/Migrations/1.cs', 'a/Tela.razor.css', 'a/Tela.razor', 'a/app.css'].map((c) => reiniciarQuando.test(c)))
+      .toEqual([true, true, false, false]);
   });
 
   it('o banco do primeiro projeto volta à última migration do commit anterior, com a conexão do arquivo', async () => {
