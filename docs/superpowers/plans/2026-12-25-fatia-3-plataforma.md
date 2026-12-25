@@ -112,10 +112,10 @@ export class Sessoes {
 Decisões:
 - Cookie `plataforma_sessao`: 32 bytes aleatórios, `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` quando o pedido chegou por HTTPS. No banco fica só o SHA-256. Vale 7 dias, renovados no uso, com no máximo uma gravação por hora.
 - O login do navegador (Basic) sai por completo. Sem sessão: página → 302 para `/_plataforma/entrar.html?volta=<caminho>`; API, WebSocket e o resto → 401. `volta` só aceita caminho iniciado por uma única barra.
-- O proxy tira `plataforma_sessao` do `Cookie` que vai à aplicação e descarta um `Set-Cookie` com esse nome vindo dela; os outros cookies passam sem mudança. `Authorization` passa a ser repassado, porque deixou de ser da plataforma.
+- O proxy tira `plataforma_sessao` do `Cookie` que vai à aplicação e descarta um `Set-Cookie` com esse nome vindo dela; os outros cookies passam sem mudança. `Authorization` passa a ser repassado, porque deixou de ser da plataforma, menos o esquema `Basic`: um navegador que entrou pelo login antigo ainda manda a senha sozinho.
 - Limite: 10 falhas em 5 minutos por origem e, à parte, por e-mail. A origem IPv6 conta pelo prefixo /64. E-mail inexistente gasta o mesmo tempo de uma senha errada, e a mensagem é a mesma: "E-mail ou senha incorretos.".
 - Senha de 10 a 200 caracteres. Não há redefinição por e-mail: o administrador define outra.
-- Primeira subida, sem nenhum usuário: cria o administrador com `API_ADMIN_EMAIL` e `API_ADMIN_SENHA`. Depois, as duas são ignoradas e podem sair do `.env`. `API_USUARIO` e `API_SENHA` deixam de existir.
+- Primeira subida, sem nenhum usuário: cria o administrador com `API_USUARIO` (um e-mail) e `API_SENHA`, a pedido do dono do produto. Depois, as duas são ignoradas e podem sair do `.env`.
 
 - [ ] **Step 1: Testes** de usuários e sessões: e-mail com maiúsculas; e-mail repetido; sessão vencida; desativar e trocar a senha derrubam as sessões e chamam `aoCair`; o banco não contém o token.
 - [ ] **Step 2: Testes do servidor:** sem sessão, cada tipo de pedido recebe o que está acima; `volta` com `//fora.com`, `/\fora.com` e endereço absoluto cai no início; o cookie não chega à aplicação, e os dela chegam intactos; WebSocket e SSE abertos se encerram quando a sessão cai; limites por origem, por e-mail e por /64.
@@ -265,7 +265,7 @@ Decisões: três abas. **Projetos:** cadastro e edição; chaves em campos de se
 
 **Files:** Create `docs/medicoes/fatia-3.md`. Modify `infra/README.md`, `CLAUDE.md`, o desenho.
 
-- [ ] **Step 1 [workstation]:** encerrar as salas da fatia 2, subir o banco, importar o projeto e refazer a imagem base. O dono do produto preenche `API_ADMIN_EMAIL` e `API_ADMIN_SENHA` no `.env`.
+- [ ] **Step 1 [workstation]:** encerrar as salas da fatia 2, subir o banco, importar o projeto e refazer a imagem base.
 - [ ] **Step 2 [workstation] [gasta a chave]:** duas pessoas, em navegadores diferentes, cada uma na sua sala, pedindo mudanças ao mesmo tempo. Medir abertura, tempo dos pedidos e gasto contra o que o SDK informa.
 - [ ] **Step 3 [workstation]:** provocar cada item do Review Focus nas salas reais, mais o banco fora do ar por um minuto: a tela explica, e tudo volta sem reiniciar a plataforma.
 - [ ] **Step 4:** registrar as medições. README: banco, cópia da chave mestra, primeiro administrador, cadastro, prazos, teto e como atualizar da fatia 2. Desenho: portão pelo caminho inverso, pausa por congelamento com limite total, conversa ainda em arquivo e o patch das alterações, com o motivo de cada um.
