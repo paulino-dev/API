@@ -51,6 +51,9 @@ const REGISTRO_EM_MEMORIA =
   "printf '%s\\n' '[Journal]' 'Storage=volatile' 'RuntimeMaxUse=64M' 'RateLimitIntervalSec=0' " +
   '> /etc/systemd/journald.conf.d/sala.conf';
 
+// Por padrão, o git não espera os objetos chegarem ao disco: numa queda da VM logo depois de um commit, ele ficaria vazio.
+const COMMIT_NO_DISCO = 'git config --system core.fsync committed';
+
 const PREFIXO_DA_IMAGEM = 'api-base-';
 
 export function nomeDaImagemBase(projetoId: string): string {
@@ -89,6 +92,8 @@ export async function construirImagemBase(
     await incus.executarComSucesso(nome, comando);
   }
 
+  aoAvancar('configurando o git da VM');
+  await incus.executarComSucesso(nome, COMMIT_NO_DISCO); // depois do preparo, que instala o git
   await prepararCodigo(incus, nome, receita, obterCodigo, aoAvancar);
   await prepararAgente(incus, nome, empacotarAgente, aoAvancar);
 
