@@ -10,16 +10,19 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type { EventoGuardado } from '../agente/src/protocolo.ts';
 import { Chat } from '../src/chat/chat.js';
 import { ClienteDoAgente } from '../src/chat/cliente-do-agente.js';
+import { abrirBanco, type Banco } from '../src/banco/banco.js';
 import type { Configuracao } from '../src/config.js';
 import { LimiteDeTentativas } from '../src/limite-de-tentativas.js';
 import { ErroDeSalaExistente, type Endereco, type GerenteDeSalas, type Sala, type SalaComEndereco } from '../src/salas/gerente.js';
 import { criarServidor, type DependenciasDoServidor } from '../src/servidor.js';
+import { Sessoes } from '../src/usuarios/sessoes.js';
+import { Usuarios, type Usuario } from '../src/usuarios/usuarios.js';
+import { criarEsquemaDeTeste, type EsquemaDeTeste } from './apoio/banco-de-teste.js';
 import { ConversaFalsa, pedido as eventoDePedido, subirServico, TOKEN } from './apoio/servico-falso.js';
 
 const configuracao: Configuracao = {
   porta: 0,
-  usuario: 'joão',
-  senha: 'se:nha ção',
+  primeiroAdministrador: {},
   tokenDoGitHub: 'token',
   pastaDeDados: './dados',
   chaveDaAnthropic: 'chave',
@@ -30,8 +33,29 @@ const configuracao: Configuracao = {
   },
 };
 
-const codificar = (texto: string) => `Basic ${Buffer.from(texto).toString('base64')}`;
-const CREDENCIAIS = codificar('joão:se:nha ção');
+const ANA = { nome: 'Ana', email: 'ana@exemplo.com', senha: 'senha da ana ção' };
+
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 }); // conferir uma senha custa caro de propósito
+
+let esquema: EsquemaDeTeste | undefined;
+let banco: Banco;
+let sessoes: Sessoes;
+let usuarios: Usuarios;
+let ana: Usuario;
+let COOKIE: string; // de uma sessão da Ana
+beforeAll(async () => {
+  esquema = await criarEsquemaDeTeste();
+  banco = await abrirBanco(esquema.url);
+  sessoes = new Sessoes(banco);
+  usuarios = new Usuarios(banco, sessoes);
+  ana = await usuarios.criar({ ...ANA, papel: 'administrador' });
+  COOKIE = await novoCookie();
+});
+afterAll(async () => {
+  await banco?.fechar();
+  await esquema?.apagar();
+});
+const novoCookie = async (id = ana.id) => `plataforma_sessao=${await sessoes.abrir(id)}`;
 
 function novaSala(campos: Partial<Sala> = {}): Sala {
   return {
@@ -82,7 +106,7 @@ beforeAll(() => {
   writeFileSync(join(raiz, 'src/config.ts'), 'segredo');
   writeFileSync(join(raiz, 'public-vizinha/a.js'), 'segredo');
   writeFileSync(join(pastaPublica, 'sala.html'), '<h1>Sala</h1>');
-  for (const nome of ['a.js', 'a.css', 'a.svg', 'a.bin', 'com espaço.js', 'pasta/b.js']) {
+  for (const nome of ['entrar.html', 'entrar-na-plataforma.js', 'volta.js', 'a.js', 'a.css', 'a.svg', 'a.bin', 'com espaço.js', 'pasta/b.js']) {
     writeFileSync(join(pastaPublica, nome), nome);
   }
   symlinkSync(join(raiz, 'src/config.ts'), join(pastaPublica, 'fora.js'));
@@ -126,13 +150,13 @@ const subir = (
   outras: Partial<DependenciasDoServidor> = {},
 ) =>
   escutar(criarServidor({
-    configuracao, gerente, verificarProntidao, pastaPublica, prazoDaConsultaMs, chat: semAgente(),
+    configuracao, gerente, verificarProntidao, pastaPublica, prazoDaConsultaMs, chat: semAgente(), usuarios, sessoes,
     caminhoDeProntidao: '/conta/entrar', statusDeProntidao: 200, ...outras,
   }));
 
 async function pedir({ host, porta }: Endereco, path: string, opcoes: http.RequestOptions = {}, corpo = '') {
   const pedido = http.request({
-    host, port: porta, path, agent: false, headers: { authorization: CREDENCIAIS }, ...opcoes,
+    host, port: porta, path, agent: false, headers: { cookie: COOKIE }, ...opcoes,
   });
   pedido.end(corpo);
   const [resposta] = (await once(pedido, 'response')) as [IncomingMessage];
@@ -147,66 +171,286 @@ async function trocarBytes({ host, porta }: Endereco, bytes: string): Promise<st
   return (await buffer(socket)).toString('latin1');
 }
 
-const upgrade = (caminho: string, autorizacao = '') =>
-  `GET ${caminho} HTTP/1.1\r\nHost: sala\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n${autorizacao}` +
+const upgrade = (caminho: string, cabecalho = '') =>
+  `GET ${caminho} HTTP/1.1\r\nHost: sala\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n${cabecalho}` +
   'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n';
 
 const API = '/_plataforma/api/sala';
 const SAUDE = `${API}/saude`;
 
-describe('login', () => {
-  it('sem credenciais: 401 com WWW-Authenticate: Basic realm="API"', async () => {
+const SESSAO = '/_plataforma/api/sessao';
+const pagina = { accept: 'text/html,application/xhtml+xml' };
+const entrar = (servidor: Endereco, dados: unknown, headers: http.OutgoingHttpHeaders = {}) =>
+  pedir(servidor, SESSAO, { method: 'POST', headers }, typeof dados === 'string' ? dados : JSON.stringify(dados));
+
+describe('sem sessão', () => {
+  const invalidos = () => [undefined, 'plataforma_sessao=', 'plataforma_sessao=inventado', `outro=1; x${COOKIE}`];
+
+  it('a página vai para a entrada, com o caminho de volta', async () => {
     const gerente = new GerenteFalso([novaSala()], await subirAplicacao());
     const servidor = await subir(gerente);
-    for (const caminho of ['/_plataforma/', '/_plataforma/nao-existe', API, '/conta/entrar']) {
-      const { status, cabecalhos, texto } = await pedir(servidor, caminho, { headers: {} });
-      expect(status, caminho).toBe(401);
-      expect(cabecalhos['www-authenticate']).toBe('Basic realm="API"');
-      expect(texto).not.toContain('app');
+    for (const caminho of ['/_plataforma/', '/_plataforma', '/_plataforma/sala.html?a=1&b=2', '/', '/conta?volta=/x#y', '//fora.com']) {
+      for (const cookie of invalidos()) {
+        const { status, cabecalhos, texto } = await pedir(servidor, caminho, { headers: { ...pagina, ...(cookie && { cookie }) } });
+        expect({ status, texto, destino: cabecalhos.location }, caminho).toEqual({
+          status: 302, texto: '', destino: `/_plataforma/entrar.html?volta=${encodeURIComponent(caminho)}`,
+        });
+        expect(cabecalhos['cache-control']).toBe('no-store');
+      }
     }
-    await pedir(servidor, API, { method: 'DELETE', headers: {} });
+    const formulario = await pedir(servidor, '/salvar', { method: 'POST', headers: pagina }, 'a=1');
+    expect(formulario).toMatchObject({ status: 302, cabecalhos: { location: '/_plataforma/entrar.html' } });
+    expect(gerente.consultasDeEndereco).toBe(0);
+  });
+
+  it('a API, os outros arquivos e o que não é página recebem 401', async () => {
+    const gerente = new GerenteFalso([novaSala()], await subirAplicacao());
+    const servidor = await subir(gerente);
+    for (const caminho of [
+      '/_plataforma/', '/_plataforma/a.js', '/_plataforma/nao-existe', '/_plataforma/entrar%2Ehtml', '/x.css', '/api/x',
+      API, SAUDE, SESSAO, `${API}/chat/eventos?sala=0a1b2c3d`,
+    ]) {
+      for (const cookie of invalidos()) {
+        const { status, cabecalhos, texto } = await pedir(servidor, caminho, { headers: cookie ? { cookie } : {} });
+        expect(status, caminho).toBe(401);
+        expect(JSON.parse(texto)).toEqual({ erro: expect.any(String) });
+        expect(cabecalhos).not.toHaveProperty('www-authenticate');
+      }
+    }
+    expect((await pedir(servidor, API, { headers: pagina })).status).toBe(401); // da API, nem para o navegador
+    for (const caminho of [API, SESSAO]) expect((await pedir(servidor, caminho, { method: 'DELETE', headers: {} })).status).toBe(401);
     expect(gerente.destruidas).toEqual([]);
     expect(gerente.consultasDeEndereco).toBe(0);
   });
 
-  it('com usuário ou senha errados: 401', async () => {
+  it('o login do navegador não vale mais', async () => {
+    const authorization = `Basic ${Buffer.from(`${ANA.email}:${ANA.senha}`).toString('base64')}`;
+    expect((await pedir(await subir(), API, { headers: { authorization } })).status).toBe(401);
+  });
+
+  it('a tela de entrada e o que ela carrega são servidos', async () => {
     const servidor = await subir();
-    for (const par of ['joao:se:nha ção', 'joão:se', 'joão:', ':', 'joão:se:nha ção ', `joão:${'x'.repeat(5000)}`]) {
-      const { status } = await pedir(servidor, '/_plataforma/', { headers: { authorization: codificar(par) } });
-      expect(status, par).toBe(401);
+    for (const nome of ['entrar.html', 'entrar-na-plataforma.js', 'volta.js']) {
+      expect(await pedir(servidor, `/_plataforma/${nome}?volta=%2F`, { headers: pagina })).toMatchObject({ status: 200, texto: nome });
     }
   });
 
-  it('cabeçalho malformado: 401', async () => {
-    const servidor = await subir();
-    const base64 = CREDENCIAIS.slice('Basic '.length);
-    for (const authorization of ['', 'Basic', 'Basic ', 'Basic %%%', `Bearer ${base64}`, base64, `Basic ${base64}!`, codificar('sem-separador')]) {
-      const { status } = await pedir(servidor, '/_plataforma/', { headers: { authorization } });
-      expect(status, authorization).toBe(401);
-    }
-  });
-
-  it('aceita senha com dois-pontos e acentos, e o esquema em qualquer caixa', async () => {
-    const servidor = await subir();
-    expect((await pedir(servidor, '/_plataforma/')).status).toBe(200);
-    const authorization = CREDENCIAIS.replace('Basic', 'basic');
-    expect((await pedir(servidor, '/_plataforma/', { headers: { authorization } })).status).toBe(200);
-  });
-
-  it('upgrade de WebSocket sem credenciais: resposta 401 e socket fechado', async () => {
+  it('upgrade de WebSocket: resposta 401 e socket fechado', async () => {
     const gerente = new GerenteFalso([novaSala()], await subirAplicacao());
     const servidor = await subir(gerente);
     for (const caminho of ['/ws', '/_plataforma/ws']) {
-      const resposta = await trocarBytes(servidor, upgrade(caminho));
-      expect(resposta).toMatch(/^HTTP\/1\.1 401 /);
-      expect(resposta).toContain('WWW-Authenticate: Basic realm="API"');
+      for (const cookie of invalidos()) {
+        expect(await trocarBytes(servidor, upgrade(caminho, cookie && `Cookie: ${cookie}\r\n`))).toMatch(/^HTTP\/1\.1 401 /);
+      }
     }
     expect(gerente.consultasDeEndereco).toBe(0);
   });
 });
 
+describe('sessão', () => {
+  it('entrar devolve o nome, o papel e o cookie; sair o apaga e encerra a sessão', async () => {
+    const servidor = await subir();
+    const { status, cabecalhos, texto } = await entrar(servidor, { email: ' ANA@exemplo.com', senha: ANA.senha });
+    expect({ status, dados: JSON.parse(texto) }).toEqual({ status: 200, dados: { nome: 'Ana', papel: 'administrador' } });
+    const [cookie] = cabecalhos['set-cookie']!;
+    expect(cookie).toMatch(/^plataforma_sessao=[\w-]{43}; Path=\/; Max-Age=\d+; HttpOnly; SameSite=Lax$/);
+
+    const headers = { cookie: `a=1; ${cookie!.split(';')[0]}` };
+    expect(JSON.parse((await pedir(servidor, SESSAO, { headers })).texto)).toEqual({ nome: 'Ana', papel: 'administrador' });
+    const saida = await pedir(servidor, SESSAO, { method: 'DELETE', headers });
+    expect(saida).toMatchObject({ status: 204, texto: '' });
+    expect(saida.cabecalhos['set-cookie']).toEqual(['plataforma_sessao=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax']);
+    expect((await pedir(servidor, SESSAO, { headers })).status).toBe(401);
+    expect((await pedir(servidor, SESSAO)).status).toBe(200); // a outra sessão da Ana continua
+  });
+
+  it('por HTTPS, o cookie é Secure, conforme o protocolo que o túnel acrescentou', async () => {
+    const servidor = await subir();
+    for (const [protocolo, seguro] of [['https', true], ['http,https', true], ['https, http', false], ['http', false]] as const) {
+      const { cabecalhos } = await entrar(servidor, ANA, { 'x-forwarded-proto': protocolo });
+      expect(cabecalhos['set-cookie']![0]!.endsWith('; Secure'), protocolo).toBe(seguro);
+    }
+  });
+
+  it('entrar de novo encerra a sessão que o navegador tinha', async () => {
+    const servidor = await subir();
+    const cookie = await novoCookie();
+    expect((await entrar(servidor, { ...ANA, senha: 'senha errada' }, { cookie })).status).toBe(401);
+    expect((await pedir(servidor, SESSAO, { headers: { cookie } })).status).toBe(200);
+    expect((await entrar(servidor, ANA, { cookie })).status).toBe(200);
+    expect((await pedir(servidor, SESSAO, { headers: { cookie } })).status).toBe(401);
+  });
+
+  it('senha errada, e-mail inexistente e usuário desativado recebem a mesma resposta, sem cookie', async () => {
+    const servidor = await subir();
+    const bia = await usuarios.criar({ nome: 'Bia', email: 'bia@exemplo.com', senha: ANA.senha, papel: 'cliente' });
+    await usuarios.alterar(bia.id, { ativo: false });
+    for (const dados of [{ ...ANA, senha: 'senha errada' }, { ...ANA, email: 'ninguem@exemplo.com' }, { ...ANA, email: bia.email }]) {
+      const { status, cabecalhos, texto } = await entrar(servidor, dados);
+      expect({ status, texto }).toEqual({ status: 401, texto: '{"erro":"E-mail ou senha incorretos."}' });
+      expect(cabecalhos).not.toHaveProperty('set-cookie');
+    }
+  });
+
+  it('pedido malformado, grande demais ou de outro site não chega a conferir a senha', async () => {
+    const autenticar = vi.spyOn(usuarios, 'autenticar');
+    const servidor = await subir();
+    for (const dados of ['', '{', 'null', '[]', {}, { email: ANA.email }, { ...ANA, email: ' ' }, { ...ANA, senha: 1 }, { ...ANA, email: `${'a'.repeat(300)}@x.com` }]) {
+      expect((await entrar(servidor, dados)).status).toBe(400);
+    }
+    expect((await entrar(servidor, { ...ANA, senha: 'x'.repeat(70_000) })).status).toBe(413);
+    for (const cabecalhos of [{ 'sec-fetch-site': 'cross-site' }, { origin: 'https://outro.exemplo' }, { origin: 'null' }]) {
+      expect((await entrar(servidor, ANA, cabecalhos)).status).toBe(403);
+      expect((await pedir(servidor, SESSAO, { method: 'DELETE', headers: { cookie: COOKIE, ...cabecalhos } })).status).toBe(403);
+    }
+    expect(autenticar).not.toHaveBeenCalled();
+    expect(await pedir(servidor, SESSAO, { method: 'PUT' })).toMatchObject({ status: 405, cabecalhos: { allow: 'GET, HEAD, POST, DELETE' } });
+  });
+
+  it('a aplicação recebe os cookies e o Authorization dela, sem a sessão', async () => {
+    const servidor = await subir(new GerenteFalso([novaSala()], await subirAplicacao((req, res) => {
+      res.setHeader('Set-Cookie', ['plataforma_sessao=trocada; Path=/', 'dela=2']);
+      res.end(JSON.stringify([req.headers.cookie, req.headers.authorization]));
+    })));
+    const { cabecalhos, texto } = await pedir(servidor, '/x', { headers: { cookie: `a=1; ${COOKIE}; b=2`, authorization: 'Bearer z' } });
+    expect(JSON.parse(texto)).toEqual(['a=1; b=2', 'Bearer z']);
+    expect(cabecalhos['set-cookie']).toEqual(['dela=2']);
+  });
+});
+
+describe('sessão que cai durante o uso', () => {
+  /** Aplicação com um WebSocket de eco e uma resposta que não termina. */
+  async function subirComAplicacaoAberta() {
+    const aplicacao = http.createServer((_req, res) => { res.write('início'); });
+    new WebSocketServer({ server: aplicacao }).on('connection', (ws) => ws.on('message', (dados) => ws.send(`eco ${dados}`)));
+    return subir(new GerenteFalso([novaSala()], await escutar(aplicacao)));
+  }
+
+  it.each(['desativar', 'trocar a senha', 'sair'])('%s encerra o WebSocket e a resposta sem fim, e só os dela', async (como) => {
+    const servidor = await subirComAplicacaoAberta();
+    const caio = await usuarios.criar({ nome: 'Caio', email: `caio-${como.length}@exemplo.com`, senha: ANA.senha, papel: 'cliente' });
+    const cookie = await novoCookie(caio.id);
+    const abrir = async (cookieDeQuem: string) => {
+      const headers = { cookie: cookieDeQuem };
+      const ws = new WebSocket(`ws://127.0.0.1:${servidor.porta}/ws`, { headers });
+      encerramentos.push(() => ws.terminate());
+      await once(ws, 'open');
+      const pedido = http.get({ host: servidor.host, port: servidor.porta, path: '/eventos', agent: false, headers });
+      pedido.on('error', () => {});
+      const [resposta] = (await once(pedido, 'response')) as [IncomingMessage];
+      resposta.on('error', () => {}).resume();
+      return { ws, resposta };
+    };
+    const [dele, daAna] = [await abrir(cookie), await abrir(COOKIE)];
+    const fechados = Promise.all([dele.ws, dele.resposta].map((conexao) => new Promise((resolver) => conexao.once('close', resolver))));
+    if (como === 'desativar') await usuarios.alterar(caio.id, { ativo: false });
+    else if (como === 'sair') expect((await pedir(servidor, SESSAO, { method: 'DELETE', headers: { cookie } })).status).toBe(204);
+    else await usuarios.alterar(caio.id, { senha: 'outra senha longa' });
+    await fechados;
+    expect((await pedir(servidor, '/x', { headers: { cookie } })).status).toBe(401);
+    daAna.ws.send('oi');
+    expect(String((await once(daAna.ws, 'message'))[0])).toBe('eco oi');
+    expect(daAna.resposta.destroyed).toBe(false);
+  });
+
+  it('a que cai logo depois de ser consultada não deixa o WebSocket abrir', async () => {
+    const servidor = await subirComAplicacaoAberta();
+    const token = await sessoes.abrir(ana.id);
+    const obter = sessoes.obter.bind(sessoes);
+    vi.spyOn(sessoes, 'obter').mockImplementationOnce(async (dela) => {
+      const sessao = await obter(dela);
+      await sessoes.encerrar(dela);
+      return sessao;
+    });
+    expect(await trocarBytes(servidor, upgrade('/ws', `Cookie: plataforma_sessao=${token}\r\n`))).toMatch(/^HTTP\/1\.1 401 /);
+  });
+
+  it('a que cai enquanto o endereço da sala é procurado também não', async () => {
+    const gerente = new GerenteFalso([novaSala()], await subirAplicacao());
+    const servidor = await subir(gerente);
+    const pendente = Promise.withResolvers<SalaComEndereco[]>();
+    const consulta = vi.spyOn(gerente, 'listarComEndereco').mockReturnValueOnce(pendente.promise);
+    const token = await sessoes.abrir(ana.id);
+    const resposta = trocarBytes(servidor, upgrade('/ws', `Cookie: plataforma_sessao=${token}\r\n`));
+    await vi.waitFor(() => expect(consulta).toHaveBeenCalledOnce());
+    await sessoes.encerrar(token);
+    expect(await resposta).toBe('');
+    pendente.resolve([{ sala: novaSala(), endereco: gerente.destino }]);
+    expect((await pedir(servidor, '/x')).status).toBe(200);
+  });
+
+  it('não guarda avisos dos pedidos que já terminaram', async () => {
+    const aoCair = sessoes.aoCair.bind(sessoes);
+    let abertos = 0;
+    vi.spyOn(sessoes, 'aoCair').mockImplementation((...argumentos) => {
+      const desistir = aoCair(...argumentos);
+      abertos++;
+      return () => { abertos--; desistir(); };
+    });
+    const servidor = await subir(new GerenteFalso([novaSala()], await subirAplicacao()));
+    for (const caminho of ['/x', API, '/_plataforma/nada']) await pedir(servidor, caminho);
+    await trocarBytes(servidor, upgrade('/_plataforma/ws', `Cookie: ${COOKIE}\r\n`));
+    await trocarBytes(servidor, upgrade('/ws', 'Cookie: plataforma_sessao=inventado\r\n'));
+    await vi.waitFor(() => expect(abertos).toBe(0));
+  });
+});
+
+describe('banco fora do ar', () => {
+  /** Fica entre a plataforma e o banco, para tirá-lo do ar sem tocar no contêiner. */
+  async function subirComBancoInstavel() {
+    const url = new URL(esquema!.url);
+    const [host, porta] = [url.hostname, Number(url.port)];
+    let noAr = true;
+    const abertos = new Set<net.Socket>();
+    const meio = await escutar(net.createServer((cliente) => {
+      if (!noAr) return void cliente.destroy();
+      const real = net.connect(porta, host);
+      for (const [um, outro] of [[cliente, real], [real, cliente]] as const) {
+        abertos.add(um);
+        um.on('error', () => {}).on('close', () => { abertos.delete(um); outro.destroy(); }).pipe(outro);
+      }
+    }));
+    url.port = String(meio.porta);
+    const instavel = await abrirBanco(url.href);
+    encerramentos.push(() => void instavel.fechar());
+    const dele = new Sessoes(instavel);
+    return {
+      dependencias: { sessoes: dele, usuarios: new Usuarios(instavel, dele) },
+      derrubar() { noAr = false; for (const socket of abertos) socket.destroy(); },
+      voltar() { noAr = true; },
+    };
+  }
+
+  it('503 com texto claro, sem derrubar a plataforma, que volta sozinha com ele', async () => {
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { dependencias, derrubar, voltar } = await subirComBancoInstavel();
+    const limite = new LimiteDeTentativas(2);
+    const servidor = await subir(new GerenteFalso([novaSala()], await subirAplicacao()), undefined, undefined, { ...dependencias, limite });
+    expect((await pedir(servidor, API)).status).toBe(200);
+    derrubar();
+    const erro = 'A plataforma está sem acesso ao banco de dados. Tente de novo em instantes.';
+    for (const caminho of [API, '/x.js', SESSAO]) {
+      const { status, texto } = await pedir(servidor, caminho);
+      expect({ status, dados: JSON.parse(texto) }, caminho).toEqual({ status: 503, dados: { erro } });
+    }
+    for (const caminho of ['/', '/_plataforma/']) {
+      const { status, cabecalhos, texto } = await pedir(servidor, caminho, { headers: { cookie: COOKIE, ...pagina } });
+      expect({ status, tipo: cabecalhos['content-type'] }).toEqual({ status: 503, tipo: 'text/html; charset=utf-8' });
+      expect(texto).toContain(erro);
+    }
+    for (let i = 0; i < 3; i++) expect((await entrar(servidor, ANA)).status).toBe(503); // não contam como senha errada
+    expect(await trocarBytes(servidor, upgrade('/ws', `Cookie: ${COOKIE}\r\n`))).toMatch(/^HTTP\/1\.1 503 /);
+    expect((await pedir(servidor, '/_plataforma/entrar.html', { headers: pagina })).status).toBe(200);
+    expect(JSON.stringify(registro.mock.calls)).not.toContain(COOKIE.split('=')[1]);
+    voltar();
+    expect((await pedir(servidor, API)).status).toBe(200);
+    expect((await entrar(servidor, ANA)).status).toBe(200);
+  });
+});
+
 describe('arquivos da plataforma', () => {
-  it('/_plataforma sem a barra redireciona, depois do login, preservando a consulta', async () => {
+  it('/_plataforma sem a barra redireciona, preservando a consulta', async () => {
     const servidor = await subir(new GerenteFalso([novaSala()], await subirAplicacao()));
     for (const [caminho, destino] of [
       ['/_plataforma', '/_plataforma/'],
@@ -214,7 +458,6 @@ describe('arquivos da plataforma', () => {
     ] as const) {
       const { status, cabecalhos } = await pedir(servidor, caminho);
       expect({ status, destino: cabecalhos.location }).toEqual({ status: 302, destino });
-      expect((await pedir(servidor, caminho, { headers: {} })).status).toBe(401);
     }
     expect((await pedir(servidor, '/_plataforma%2F')).texto).toBe('app GET /_plataforma%2F');
   });
@@ -349,7 +592,7 @@ describe('API da sala', () => {
       const gerente = new GerenteFalso([novaSala()]);
       const criar = vi.spyOn(gerente, 'criar');
       const servidor = await subir(gerente);
-      const headers = { authorization: CREDENCIAIS, ...cabecalhos };
+      const headers = { cookie: COOKIE, ...cabecalhos };
       const respostas = [
         await pedir(servidor, API, { method: 'POST', headers }),
         await pedir(servidor, API, { method: 'DELETE', headers }),
@@ -386,7 +629,7 @@ describe('API da sala', () => {
     });
 
     it('a consulta continua permitida', async () => {
-      const headers = { authorization: CREDENCIAIS, 'sec-fetch-site': 'cross-site' };
+      const headers = { cookie: COOKIE, 'sec-fetch-site': 'cross-site' };
       expect((await pedir(await subir(), API, { headers })).status).toBe(200);
     });
   });
@@ -478,7 +721,7 @@ describe('entrega ao proxy', () => {
 
   it('sem sala, leva a página à plataforma', async () => {
     const { status, cabecalhos } = await pedir(await subir(), '/', {
-      headers: { authorization: CREDENCIAIS, accept: 'text/html' },
+      headers: { cookie: COOKIE, accept: 'text/html' },
     });
     expect({ status, destino: cabecalhos.location }).toEqual({ status: 302, destino: '/_plataforma/' });
   });
@@ -491,13 +734,13 @@ describe('entrega ao proxy', () => {
     expect((await pedir(servidor, 'http://sala?a=1')).texto).toBe('app GET /?a=1');
   });
 
-  it('WebSocket com credenciais chega à aplicação', async () => {
+  it('WebSocket com sessão chega à aplicação', async () => {
     const aplicacao = http.createServer();
     new WebSocketServer({ server: aplicacao }).on('connection', (ws) => {
       ws.on('message', (dados) => ws.send(`eco ${dados}`));
     });
     const { porta } = await subir(new GerenteFalso([novaSala()], await escutar(aplicacao)));
-    const cliente = new WebSocket(`ws://127.0.0.1:${porta}/ws`, { headers: { authorization: CREDENCIAIS } });
+    const cliente = new WebSocket(`ws://127.0.0.1:${porta}/ws`, { headers: { cookie: COOKIE } });
     await once(cliente, 'open');
     cliente.send('oi');
     expect(String((await once(cliente, 'message'))[0])).toBe('eco oi');
@@ -509,7 +752,7 @@ describe('entrega ao proxy', () => {
     const gerente = new GerenteFalso([novaSala()], await subirAplicacao());
     const servidor = await subir(gerente);
     for (const caminho of ['/_plataforma/', API, '/_plataforma/../ws', 'http://sala/_plataforma/ws']) {
-      expect(await trocarBytes(servidor, upgrade(caminho, `Authorization: ${CREDENCIAIS}\r\n`)))
+      expect(await trocarBytes(servidor, upgrade(caminho, `Cookie: ${COOKIE}\r\n`)))
         .toMatch(/^HTTP\/1\.1 404 /);
     }
     expect(gerente.consultasDeEndereco).toBe(0);
@@ -668,67 +911,68 @@ describe('destino memorizado', () => {
 });
 
 describe('limite de tentativas de login', () => {
-  const ERRADA = codificar('joão:errada');
-  const vindoDe = (origem: string, authorization?: string) => ({
-    headers: { 'x-forwarded-for': origem, ...(authorization && { authorization }) },
-  });
+  const de = (origem: string) => ({ 'x-forwarded-for': origem });
+  const errada = (email = ANA.email) => ({ email, senha: 'senha errada' });
 
-  it('10 falhas em 5 minutos bloqueiam só aquela origem, também no upgrade', async () => {
+  function comRelogio() {
     const relogio = { agora: 0 };
-    const servidor = await subir(undefined, undefined, undefined, {
-      limite: new LimiteDeTentativas(undefined, undefined, () => relogio.agora),
-    });
+    return { relogio, limite: new LimiteDeTentativas(undefined, undefined, () => relogio.agora) };
+  }
+
+  it('10 falhas em 5 minutos bloqueiam a origem, qualquer que seja o e-mail', async () => {
+    const { relogio, limite } = comRelogio();
+    const servidor = await subir(undefined, undefined, undefined, { limite });
     for (let i = 0; i < 10; i++) {
       // O começo do cabeçalho é escolhido por quem pede; só o fim é do túnel.
-      expect((await pedir(servidor, '/_plataforma/', vindoDe(`9.9.9.${i}, 1.1.1.1`, ERRADA))).status).toBe(401);
+      expect((await entrar(servidor, errada(`e${i}@exemplo.com`), de(`9.9.9.${i}, 1.1.1.1`))).status).toBe(401);
     }
-    for (const autorizacao of [ERRADA, CREDENCIAIS, undefined]) {
-      const { status, cabecalhos, texto } = await pedir(servidor, '/_plataforma/', vindoDe('1.1.1.1', autorizacao));
-      expect({ status, espera: cabecalhos['retry-after'] }).toEqual({ status: 429, espera: '300' });
-      expect(JSON.parse(texto)).toEqual({ erro: expect.any(String) });
-    }
-    const recusa = await trocarBytes(
-      servidor, upgrade('/ws', `X-Forwarded-For: 1.1.1.1\r\nAuthorization: ${CREDENCIAIS}\r\n`),
-    );
-    expect(recusa).toMatch(/^HTTP\/1\.1 429 /);
-    expect(recusa).toContain('Retry-After: 300\r\n');
-    expect((await pedir(servidor, '/_plataforma/', vindoDe('1.1.1.2', CREDENCIAIS))).status).toBe(200);
-    expect((await pedir(servidor, '/_plataforma/')).status).toBe(200); // sem o cabeçalho, vale o endereço da conexão
+    const autenticar = vi.spyOn(usuarios, 'autenticar');
+    const { status, cabecalhos, texto } = await entrar(servidor, ANA, de('1.1.1.1'));
+    expect({ status, espera: cabecalhos['retry-after'] }).toEqual({ status: 429, espera: '300' });
+    expect(JSON.parse(texto)).toEqual({ erro: 'Muitas tentativas de login. Espere alguns minutos e tente de novo.' });
+    expect(autenticar).not.toHaveBeenCalled();
+    expect((await pedir(servidor, API, { headers: { cookie: COOKIE, ...de('1.1.1.1') } })).status).toBe(200); // quem já entrou continua
+    expect((await entrar(servidor, ANA, de('1.1.1.2'))).status).toBe(200);
+    expect((await entrar(servidor, ANA)).status).toBe(200); // sem o cabeçalho, vale o endereço da conexão
     relogio.agora = 300_000;
-    expect((await pedir(servidor, '/_plataforma/', vindoDe('1.1.1.1', CREDENCIAIS))).status).toBe(200);
+    expect((await entrar(servidor, ANA, de('1.1.1.1'))).status).toBe(200);
   });
 
-  it('falhas no upgrade contam, e o login certo depois de 9 zera a conta', async () => {
+  it('10 falhas no mesmo e-mail o bloqueiam, qualquer que seja a origem ou a caixa', async () => {
     const servidor = await subir();
-    const falhar = async () => {
-      for (let i = 0; i < 9; i++) {
-        expect(await trocarBytes(servidor, upgrade('/ws', `Authorization: ${ERRADA}\r\n`))).toMatch(/^HTTP\/1\.1 401 /);
-      }
-    };
-    await falhar();
-    expect((await pedir(servidor, '/_plataforma/')).status).toBe(200);
-    await falhar();
-    expect((await pedir(servidor, '/_plataforma/')).status).toBe(200);
-  });
-
-  it('só senha errada conta: outro esquema de Authorization é da aplicação da sala', async () => {
-    const servidor = await subir();
-    for (const authorization of ['Bearer abc', 'Negotiate xyz', 'Basica abc']) {
-      for (let i = 0; i < 5; i++) {
-        expect((await pedir(servidor, '/api/x', { headers: { authorization } })).status).toBe(401);
-        await trocarBytes(servidor, upgrade('/ws', `Authorization: ${authorization}\r\n`));
-      }
+    for (let i = 0; i < 10; i++) {
+      expect((await entrar(servidor, errada(i % 2 ? ANA.email : ' ANA@Exemplo.com'), de(`1.1.1.${i}`))).status).toBe(401);
     }
-    expect((await pedir(servidor, '/_plataforma/')).status).toBe(200);
-    const errada = ERRADA.replace('Basic', 'bASIC');
-    for (let i = 0; i < 10; i++) await pedir(servidor, '/', { headers: { authorization: errada } });
-    expect((await pedir(servidor, '/_plataforma/')).status).toBe(429);
+    expect((await entrar(servidor, ANA, de('2.2.2.2'))).status).toBe(429);
+    expect((await entrar(servidor, errada('outro@exemplo.com'), de('2.2.2.2'))).status).toBe(401);
   });
 
-  it('a visita sem Authorization não conta como falha', async () => {
+  it('IPv6 conta pelo /64', async () => {
     const servidor = await subir();
-    for (let i = 0; i < 12; i++) expect((await pedir(servidor, '/_plataforma/', { headers: {} })).status).toBe(401);
-    expect((await pedir(servidor, '/_plataforma/')).status).toBe(200);
+    for (let i = 0; i < 10; i++) await entrar(servidor, errada(`e${i}@exemplo.com`), de(`2001:db8:1:2:${i}::1`));
+    expect((await entrar(servidor, ANA, de('2001:0db8:1:2:ffff::9'))).status).toBe(429);
+    expect((await entrar(servidor, ANA, de('2001:db8:1:3::1'))).status).toBe(200);
+  });
+
+  it('tentativas simultâneas não passam juntas pelo limite', async () => {
+    const autenticar = vi.spyOn(usuarios, 'autenticar');
+    const servidor = await subir();
+    const respostas = await Promise.all(Array.from({ length: 15 }, () => entrar(servidor, errada())));
+    expect(respostas.map(({ status }) => status).sort()).toEqual([...Array(10).fill(401), ...Array(5).fill(429)]);
+    expect(autenticar).toHaveBeenCalledTimes(10);
+  });
+
+  it('o login certo zera a conta do e-mail, mas não a da origem', async () => {
+    const servidor = await subir();
+    const falhar = async (vezes: number, origem: string, email?: string) => {
+      for (let i = 0; i < vezes; i++) await entrar(servidor, errada(email), de(origem));
+    };
+    await falhar(9, '1.1.1.1');
+    expect((await entrar(servidor, ANA, de('1.1.1.1'))).status).toBe(200);
+    await falhar(9, '1.1.1.2');
+    expect((await entrar(servidor, ANA, de('1.1.1.2'))).status).toBe(200);
+    await falhar(1, '1.1.1.1', 'outro@exemplo.com'); // a décima daquela origem
+    expect((await entrar(servidor, ANA, de('1.1.1.1'))).status).toBe(429);
   });
 });
 
@@ -758,7 +1002,7 @@ describe('chat', () => {
 
   /** Abre o SSE e junta o que chegar. */
   async function abrir({ host, porta }: Endereco, path = EVENTOS, headers: http.OutgoingHttpHeaders = {}) {
-    const pedido = http.get({ host, port: porta, path, agent: false, headers: { authorization: CREDENCIAIS, ...headers } });
+    const pedido = http.get({ host, port: porta, path, agent: false, headers: { cookie: COOKIE, ...headers } });
     encerramentos.push(() => pedido.destroy());
     const [resposta] = (await once(pedido, 'response')) as [IncomingMessage];
     const tela = { texto: '', resposta, terminou: false, sair: () => pedido.destroy() };
@@ -771,7 +1015,7 @@ describe('chat', () => {
 
   const bloco = (evento: EventoGuardado) => `id: ${evento.n}\ndata: ${JSON.stringify(evento)}\n\n`;
   const postar = (servidor: Endereco, corpo: string, headers: http.OutgoingHttpHeaders = {}) =>
-    pedir(servidor, CHAT, { method: 'POST', headers: { authorization: CREDENCIAIS, ...headers } }, corpo);
+    pedir(servidor, CHAT, { method: 'POST', headers: { cookie: COOKIE, ...headers } }, corpo);
 
   it('SSE: cabeçalhos, algo logo ao abrir, conexão, guardados com id e passageiros sem', async () => {
     const { conversa, servidor } = await montar();
@@ -823,6 +1067,36 @@ describe('chat', () => {
     expect((await pedir(servidor, EVENTOS)).status).toBe(409);
   });
 
+  it('o SSE termina quando a sessão cai, e só o dela', async () => {
+    const { conversa, servidor } = await montar();
+    const token = await sessoes.abrir(ana.id);
+    const [dela, outra] = [await abrir(servidor, EVENTOS, { cookie: `plataforma_sessao=${token}` }), await abrir(servidor)];
+    await sessoes.encerrar(token);
+    await vi.waitFor(() => expect(dela.terminou).toBe(true));
+    conversa.emitir(eventoDePedido(1));
+    await vi.waitFor(() => expect(outra.texto).toContain('id: 1\n'));
+    expect(dela.texto).not.toContain('id: 1\n');
+  });
+
+  it('a sessão que cai enquanto a sala é consultada recebe 401, sem chegar ao agente', async () => {
+    const { conversa, gerente, servidor } = await montar();
+    for (const [id, caminho, method, corpo] of [
+      ['11111111', EVENTOS, 'GET', ''], ['22222222', CHAT, 'POST', '{"texto":"oi"}'], ['33333333', INTERROMPER, 'POST', ''],
+    ] as const) {
+      const pendente = Promise.withResolvers<SalaComEndereco[]>();
+      const consulta = vi.spyOn(gerente, 'listarComEndereco').mockReturnValue(pendente.promise);
+      const token = await sessoes.abrir(ana.id);
+      const outra = caminho.replace(novaSala().id, id); // não está na memória: consulta de novo
+      const resposta = pedir(servidor, outra, { method, headers: { cookie: `plataforma_sessao=${token}` } }, corpo);
+      await vi.waitFor(() => expect(consulta).toHaveBeenCalled());
+      await sessoes.encerrar(token);
+      pendente.resolve([{ sala: novaSala({ id }), endereco: gerente.destino }]);
+      expect((await resposta).status, caminho).toBe(401);
+      consulta.mockRestore();
+    }
+    expect(conversa).toMatchObject({ pedidos: [], interrupcoes: 0, desdes: [] });
+  });
+
   it('se a sala não pôde ser encerrada, o chat continua', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const { gerente, servidor } = await montar();
@@ -838,7 +1112,7 @@ describe('chat', () => {
     const socket = net.connect(porta, host);
     encerramentos.push(() => socket.destroy());
     socket.on('error', () => {});
-    socket.write(`GET ${EVENTOS} HTTP/1.1\r\nHost: x\r\nAuthorization: ${CREDENCIAIS}\r\n\r\n`);
+    socket.write(`GET ${EVENTOS} HTTP/1.1\r\nHost: x\r\nCookie: ${COOKIE}\r\n\r\n`);
     await once(socket, 'readable');
     await vi.waitFor(() => expect(conversa.assinantes.size).toBe(1));
     const normal = await abrir(servidor);
@@ -885,7 +1159,7 @@ describe('chat', () => {
     expect((await postar(servidor, JSON.stringify({ texto: 'x'.repeat(70_000) }))).status).toBe(413);
     expect((await postar(servidor, '{"texto":"oi"}', { 'sec-fetch-site': 'cross-site' })).status).toBe(403);
     const interromper = await pedir(servidor, INTERROMPER, {
-      method: 'POST', headers: { authorization: CREDENCIAIS, 'sec-fetch-site': 'cross-site' },
+      method: 'POST', headers: { cookie: COOKIE, 'sec-fetch-site': 'cross-site' },
     });
     expect(interromper.status).toBe(403);
     expect(conversa).toMatchObject({ pedidos: [], interrupcoes: 0 });
@@ -923,7 +1197,7 @@ describe('chat', () => {
     const [chat, interromper, eventos] = [CHAT, INTERROMPER, EVENTOS].map((rota) => rota.replace(SALA, ''));
     const responder = async (consulta: string) => {
       const respostas = [
-        await pedir(servidor, `${eventos}${consulta}`, { headers: { authorization: CREDENCIAIS, 'last-event-id': '57' } }),
+        await pedir(servidor, `${eventos}${consulta}`, { headers: { cookie: COOKIE, 'last-event-id': '57' } }),
         await pedir(servidor, `${chat}${consulta}`, { method: 'POST' }, '{"texto":"oi"}'),
         await pedir(servidor, `${interromper}${consulta}`, { method: 'POST' }),
       ];
@@ -1007,7 +1281,7 @@ describe('dados fictícios e usuários de demonstração', () => {
     });
   });
 
-  it('exige o login e a sala pronta que a tela informa', async () => {
+  it('exige sessão e a sala pronta que a tela informa', async () => {
     const pronta = await montar([novaSala()]);
     expect((await pedir(pronta, ROTA, { headers: {} })).status).toBe(401);
     expect((await pedir(pronta, `${API}/demonstracao`)).status).toBe(400);

@@ -59,6 +59,13 @@ function desistirSeBloqueada(evento) {
   esconderAviso();
 }
 
+/** Dizer que uma alteração está sendo aplicada seria falso. A próxima página que a pessoa abrir já pede o login. */
+function desistirSemSessao() {
+  bloqueada = true;
+  esconderAviso();
+  if (paginaDeEspera) location.reload(); // aqui não há mais nada a fazer: leva logo à entrada
+}
+
 function agendar() {
   proximaConsulta = setTimeout(acompanhar, INTERVALO_MS);
 }
@@ -84,6 +91,7 @@ async function acompanhar() {
 async function consultarSaude() {
   try {
     const resposta = await fetch(SAUDE, { cache: 'no-store', signal: AbortSignal.timeout(LIMITE_DA_CONSULTA_MS) });
+    if (resposta.status === 401) desistirSemSessao();
     return resposta.ok && (await resposta.json()).pronta === true;
   } catch {
     return false;

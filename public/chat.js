@@ -193,7 +193,7 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminar, aoEntra
     } catch (erro) {
       if (erro.status) aplicar({ tipo: 'recusado', id, erro: erro.message, status: erro.status });
       else desistirDoEnvio(id, SEM_RESPOSTA, ESPERA_DO_EVENTO_MS);
-      if (erro.status === 409) conferirSala();
+      if ([401, 409].includes(erro.status)) conferirSala();
     }
   }
 
@@ -213,7 +213,7 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminar, aoEntra
       await postar('/interromper');
     } catch (erro) {
       aplicar({ tipo: 'pararFalhou', erro: erro.status ? erro.message : PARAR_SEM_RESPOSTA });
-      if (erro.status === 409) conferirSala();
+      if ([401, 409].includes(erro.status)) conferirSala();
     }
   }
 

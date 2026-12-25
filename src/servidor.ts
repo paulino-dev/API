@@ -1,20 +1,25 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { extname, join, sep } from 'node:path';
 import type { Duplex } from 'node:stream';
+import { ErroDoBanco } from './banco/banco.js';
 import type { Chat } from './chat/chat.js';
-import { rotasDoChat, type SalaPronta } from './chat/rotas.js';
+import { rotasDoChat, SEM_SESSAO, type SalaPronta } from './chat/rotas.js';
 import type { Configuracao } from './config.js';
 import { LimiteDeTentativas } from './limite-de-tentativas.js';
-import { criarProxy } from './proxy/proxy.js';
+import { aceitaHtml, criarProxy } from './proxy/proxy.js';
 import { responderJson } from './resposta-json.js';
+import { rotasDaSessao, tokenDe, type Acesso } from './rotas/sessao.js';
 import { ErroDeSalaExistente, type Endereco, type GerenteDeSalas, type Sala, type SalaComEndereco } from './salas/gerente.js';
+import type { Sessoes } from './usuarios/sessoes.js';
+import type { Usuarios } from './usuarios/usuarios.js';
 
 export interface DependenciasDoServidor {
   configuracao: Configuracao;
   gerente: GerenteDeSalas;
   chat: Chat;
+  usuarios: Usuarios;
+  sessoes: Sessoes;
   verificarProntidao: (endereco: Endereco, caminho: string) => Promise<number | undefined>; // status HTTP
   caminhoDeProntidao: string;
   statusDeProntidao: number;
@@ -24,11 +29,28 @@ export interface DependenciasDoServidor {
   limite?: LimiteDeTentativas; // de login
 }
 
-interface Recusa { status: string; erro: string; cabecalhos: Record<string, string> }
-
 const PREFIXO = '/_plataforma/';
 const PAGINA_INICIAL = 'sala.html';
-const DESAFIO = 'Basic realm="API"';
+const ENTRADA = 'entrar.html';
+// O que a tela de entrada carrega. Todo o resto, inclusive os outros arquivos, exige sessão.
+const ARQUIVOS_LIVRES = new Set([ENTRADA, 'entrar-na-plataforma.js', 'volta.js']);
+
+const BANCO_FORA_DO_AR = 'A plataforma está sem acesso ao banco de dados. Tente de novo em instantes.';
+const PAGINA_SEM_BANCO = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="refresh" content="5">
+<title>Plataforma indisponível</title>
+<style>
+body { margin: 0; padding: 1.5rem; min-height: 100vh; box-sizing: border-box; display: grid; place-items: center; font: 1.125rem/1.5 system-ui, sans-serif; text-align: center; }
+</style>
+</head>
+<body><p role="status">${BANCO_FORA_DO_AR}</p></body>
+</html>
+`;
 
 const VALIDADE_DO_DESTINO_MS = 1000;
 const PRAZO_DA_CONSULTA_MS = 10_000;
@@ -43,10 +65,9 @@ const TIPOS: Record<string, string> = {
 
 type Metodos = Record<string, () => Promise<void>>;
 
-/** Tudo exige o login. O que está sob `/_plataforma/` é daqui; o resto é da aplicação da sala ativa. */
+/** Tudo exige sessão, menos a tela de entrada. O que está sob `/_plataforma/` é daqui; o resto é da aplicação da sala ativa. */
 export function criarServidor(d: DependenciasDoServidor): Server {
   const { gerente, configuracao } = d;
-  const autorizado = criarVerificadorDeLogin(configuracao.usuario, configuracao.senha);
   const limite = d.limite ?? new LimiteDeTentativas();
   // A memória é uma só porque a sala ativa é a mesma para todos; com uma sala por sessão, será uma por sala.
   const destino = memorizarDestino(VALIDADE_DO_DESTINO_MS, consultarDestino);
@@ -119,33 +140,45 @@ export function criarServidor(d: DependenciasDoServidor): Server {
     return status === d.statusDeProntidao;
   }
 
-  /** O motivo de não atender, ou `undefined` se o login está certo. */
-  function recusaDoLogin(req: IncomingMessage): Recusa | undefined {
-    const origem = origemDe(req);
-    if (limite.bloqueado(origem)) {
-      return {
-        status: '429 Too Many Requests',
-        erro: 'Muitas tentativas de login. Espere alguns minutos e tente de novo.',
-        cabecalhos: { 'Retry-After': String(limite.segundosDeEspera(origem)) },
-      };
-    }
-    if (autorizado(req)) {
-      limite.acertou(origem);
-      return undefined;
-    }
-    // Só senha errada é tentativa: a primeira visita vem sem o cabeçalho, e a aplicação da sala pode usar outro
-    // esquema, como Bearer, nos pedidos dela.
-    if (/^basic(\s|$)/i.test(req.headers.authorization ?? '')) limite.falhou(origem);
-    return { status: '401 Unauthorized', erro: 'Informe usuário e senha.', cabecalhos: { 'WWW-Authenticate': DESAFIO } };
+  /**
+   * Quem está pedindo, ou `undefined` sem sessão. O aviso de queda vem antes da consulta: a sessão que caísse entre as
+   * duas deixaria aberto o WebSocket, ou a conexão de eventos, que está começando.
+   */
+  async function identificar(req: IncomingMessage, conexao: ServerResponse | Duplex): Promise<Acesso | undefined> {
+    const token = tokenDe(req);
+    if (!token) return undefined;
+    const queda = new AbortController();
+    conexao.once('close', d.sessoes.aoCair(token, () => queda.abort()));
+    const sessao = await d.sessoes.obter(token);
+    return sessao && !queda.signal.aborted ? { sessao, token, queda: queda.signal } : undefined;
   }
 
-  function rotasDaApi(req: IncomingMessage, res: ServerResponse): Record<string, Metodos> {
+  /** Só páginas vão para a tela de entrada: num pedido de dados, o HTML dela seria tomado pela resposta. */
+  function recusarSemSessao(req: IncomingMessage, res: ServerResponse, caminho: string): void {
+    if (!ePagina(req, caminho)) return responderJson(res, 401, { erro: SEM_SESSAO });
+    // Quem enviava um formulário volta ao início: abrir o endereço dele não o reenviaria.
+    const volta = ['GET', 'HEAD'].includes(req.method!) ? `?volta=${encodeURIComponent(caminho)}` : '';
+    res.writeHead(302, { Location: `${PREFIXO}${ENTRADA}${volta}`, 'Cache-Control': 'no-store', 'Content-Length': 0 }).end();
+  }
+
+  function responderSemBanco(req: IncomingMessage, res: ServerResponse): void {
+    if (!ePagina(req, tirarOrigem(req.url!))) return responderJson(res, 503, { erro: BANCO_FORA_DO_AR });
+    res.writeHead(503, {
+      'Content-Type': TIPOS['.html'],
+      'Content-Length': Buffer.byteLength(PAGINA_SEM_BANCO),
+      'Cache-Control': 'no-store',
+    });
+    res.end(PAGINA_SEM_BANCO);
+  }
+
+  function rotasDaApi(req: IncomingMessage, res: ServerResponse, { queda }: Acesso): Record<string, Metodos> {
     return {
       ...rotasDoChat(
         {
           chat: d.chat,
           salaPronta: () => destino.obter(req),
           consultarSalaPronta: () => destino.renovar(req),
+          queda,
           intervaloDoComentarioMs: d.intervaloDoComentarioMs,
           demonstracao,
         },
@@ -192,8 +225,13 @@ export function criarServidor(d: DependenciasDoServidor): Server {
     };
   }
 
-  async function atenderPlataforma(req: IncomingMessage, res: ServerResponse, recurso: string): Promise<void> {
-    const rotas = rotasDaApi(req, res);
+  async function atenderPlataforma(
+    req: IncomingMessage, res: ServerResponse, recurso: string, acesso?: Acesso,
+  ): Promise<void> {
+    const rotas: Record<string, Metodos> = {
+      ...rotasDaSessao({ usuarios: d.usuarios, sessoes: d.sessoes, limite, acesso }, req, res),
+      ...(acesso && rotasDaApi(req, res, acesso)),
+    };
     const metodos = Object.hasOwn(rotas, recurso) ? rotas[recurso] : await rotaDoArquivo(d.pastaPublica, recurso, res);
     if (!metodos) return responderJson(res, 404, { erro: 'Não encontrado.' });
 
@@ -211,37 +249,46 @@ export function criarServidor(d: DependenciasDoServidor): Server {
 
   async function atender(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
-      const recusa = recusaDoLogin(req);
-      if (recusa) return responderJson(res, parseInt(recusa.status), { erro: recusa.erro }, recusa.cabecalhos);
       const caminho = tirarOrigem(req.url!);
-      if (caminho.startsWith(PREFIXO)) {
-        return await atenderPlataforma(req, res, caminho.slice(PREFIXO.length).replace(/[?#].*$/s, ''));
-      }
+      const recurso = caminho.startsWith(PREFIXO) ? caminho.slice(PREFIXO.length).replace(/[?#].*$/s, '') : undefined;
+      if (recurso !== undefined && dispensaSessao(req, recurso)) return await atenderPlataforma(req, res, recurso);
+
+      const acesso = await identificar(req, res);
+      if (!acesso) return recusarSemSessao(req, res, caminho);
+      if (recurso !== undefined) return await atenderPlataforma(req, res, recurso, acesso);
       if (/^\/_plataforma(\?|$)/.test(caminho)) {
         const consulta = caminho.slice(PREFIXO.length - 1);
         return void res.writeHead(302, { Location: PREFIXO + consulta, 'Content-Length': 0 }).end();
       }
+      // A resposta da aplicação pode não ter fim, como a de eventos.
+      acesso.queda.addEventListener('abort', () => res.destroy());
       req.url = caminho;
       await proxy.tratarRequisicao(req, res);
     } catch (erro) {
-      console.error('Falha ao atender %s %s:', req.method, req.url, erro);
+      const semBanco = erro instanceof ErroDoBanco;
+      console.error('Falha ao atender %s %s:', req.method, req.url, semBanco ? erro.message : erro);
       if (res.headersSent) res.destroy();
+      else if (semBanco) responderSemBanco(req, res);
       else responderJson(res, 500, { erro: 'Erro interno da plataforma. Tente de novo em instantes.' });
     }
   }
 
   async function atenderUpgrade(req: IncomingMessage, socket: Duplex, cabeca: Buffer): Promise<void> {
     socket.on('error', () => {}); // sem ouvinte, a queda do cliente derrubaria o processo
+    socket.setMaxListeners(20); // o repasse nos dois sentidos passa dos 10 a partir dos quais o Node avisa de vazamento
     try {
-      const recusa = recusaDoLogin(req);
-      if (recusa) return recusarUpgrade(socket, recusa.status, recusa.cabecalhos);
+      const acesso = await identificar(req, socket);
+      if (!acesso) return recusarUpgrade(socket, '401 Unauthorized');
       const caminho = tirarOrigem(req.url!);
       if (caminho.startsWith(PREFIXO)) return recusarUpgrade(socket, '404 Not Found');
+      acesso.queda.addEventListener('abort', () => socket.destroy());
       req.url = caminho;
       await proxy.tratarUpgrade(req, socket, cabeca);
     } catch (erro) {
-      console.error('Falha no upgrade de %s:', req.url, erro);
-      socket.destroy();
+      const semBanco = erro instanceof ErroDoBanco;
+      console.error('Falha no upgrade de %s:', req.url, semBanco ? erro.message : erro);
+      if (semBanco) recusarUpgrade(socket, '503 Service Unavailable');
+      else socket.destroy();
     }
   }
 
@@ -250,28 +297,18 @@ export function criarServidor(d: DependenciasDoServidor): Server {
   return servidor;
 }
 
-/** Compara hashes porque `timingSafeEqual` exige tamanhos iguais, e o tamanho também é segredo. */
-function criarVerificadorDeLogin(usuario: string, senha: string): (req: IncomingMessage) => boolean {
-  const hash = (dados: string | Buffer) => createHash('sha256').update(dados).digest();
-  // O par inteiro é comparado de uma vez: não é preciso separá-lo, e a senha pode ter dois-pontos.
-  const esperado = hash(`${usuario}:${senha}`);
-  return (req) => {
-    const [, base64] = /^Basic +([a-z\d+/]+={0,2})$/i.exec(req.headers.authorization ?? '') ?? [];
-    return base64 !== undefined && timingSafeEqual(hash(Buffer.from(base64, 'base64')), esperado);
-  };
+/** O login não tem como exigir sessão; consultar e encerrar a que existe, sim. */
+function dispensaSessao({ method }: IncomingMessage, recurso: string): boolean {
+  return ARQUIVOS_LIVRES.has(recurso) || (recurso === 'api/sessao' && method === 'POST');
+}
+
+function ePagina(req: IncomingMessage, caminho: string): boolean {
+  return !caminho.startsWith(`${PREFIXO}api/`) && aceitaHtml(req);
 }
 
 /**
- * O último endereço de X-Forwarded-For é o que o túnel acrescentou; os anteriores, quem pede escolhe. Só dá para
- * confiar nele porque a plataforma escuta em 127.0.0.1: de fora, ninguém chega aqui sem passar pelo túnel.
- */
-function origemDe({ headers, socket }: IncomingMessage): string {
-  return String(headers['x-forwarded-for'] ?? '').split(',').at(-1)!.trim() || (socket.remoteAddress ?? '');
-}
-
-/**
- * O navegador reenvia o login guardado também nos pedidos que outro site dispara. Quem não manda
- * nenhum dos dois cabeçalhos não é navegador e precisou informar o login.
+ * O SameSite do cookie não basta: ele deixa passar um subdomínio do mesmo site, e no login ainda não há cookie, e outro
+ * site poderia entrar aqui com a conta dele. Quem não manda nenhum dos dois cabeçalhos não é navegador.
  */
 function veioDeOutraOrigem({ headers }: IncomingMessage): boolean {
   const relacao = headers['sec-fetch-site'];
@@ -380,7 +417,6 @@ async function comLimite<T>(limiteMs: number, tarefa: () => Promise<T>, aoVencer
   }
 }
 
-function recusarUpgrade(socket: Duplex, status: string, cabecalhos: Record<string, string> = {}): void {
-  const linhas = Object.entries(cabecalhos).map(([nome, valor]) => `${nome}: ${valor}\r\n`).join('');
-  socket.end(`HTTP/1.1 ${status}\r\n${linhas}Connection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
+function recusarUpgrade(socket: Duplex, status: string): void {
+  socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
 }

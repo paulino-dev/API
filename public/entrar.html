@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Entrar</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --fundo: #ffffff;
+  --fundo-da-pagina: #eef0f3;
+  --texto: #1c2430;
+  --linha: #d5d9e0;
+  --borda-do-campo: #7b8594;
+  --destaque: #1d5a9e;
+  --sobre-destaque: #ffffff;
+  --ruim: #b3261e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fundo: #181c22;
+    --fundo-da-pagina: #101317;
+    --texto: #e6e9ee;
+    --linha: #333a45;
+    --destaque: #8fc0f5;
+    --sobre-destaque: #0f1f31;
+    --ruim: #ff9d94;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  font: 1rem/1.5 system-ui, sans-serif;
+  color: var(--texto);
+  background: var(--fundo-da-pagina);
+}
+main {
+  width: min(22rem, 100%);
+  padding: 1.5rem;
+  background: var(--fundo);
+  border: 1px solid var(--linha);
+  border-radius: 6px;
+}
+h1 { margin: 0 0 1.25rem; font-size: 1.25rem; line-height: 1.3; }
+form { display: grid; }
+label { margin-bottom: 0.25rem; font-size: 0.875rem; font-weight: 600; }
+input, button { min-height: 2.75rem; font: inherit; border-radius: 4px; } /* 16 px: com menos, o iOS dá zoom ao focar */
+input {
+  width: 100%;
+  margin-bottom: 1rem;
+  padding: 0.5rem 0.75rem;
+  color: var(--texto);
+  background: var(--fundo);
+  border: 1px solid var(--borda-do-campo);
+}
+button {
+  margin-top: 0.5rem;
+  font-weight: 600;
+  color: var(--sobre-destaque);
+  background: var(--destaque);
+  border: 1px solid var(--destaque);
+  cursor: pointer;
+}
+button:hover:enabled { background: color-mix(in srgb, var(--destaque) 88%, var(--texto)); }
+button:disabled { opacity: 0.6; cursor: default; }
+:focus-visible { outline: 3px solid var(--destaque); outline-offset: 2px; }
+.erro { margin: 0; font-size: 0.875rem; color: var(--ruim); }
+.erro:not(:empty) { margin-bottom: 0.5rem; }
+</style>
+</head>
+<body>
+<main hidden>
+  <h1>Entrar na plataforma</h1>
+  <!-- `method` e `action` só valem se o script falhar: sem eles, a senha iria para o endereço da página. -->
+  <form id="formulario" method="post" action="/_plataforma/api/sessao">
+    <label for="email">E-mail</label>
+    <input id="email" name="email" type="email" autocomplete="username" maxlength="254" required>
+    <label for="senha">Senha</label>
+    <input id="senha" name="senha" type="password" autocomplete="current-password" required aria-describedby="erro">
+    <p class="erro" id="erro" role="alert"></p>
+    <button id="entrar">Entrar</button>
+  </form>
+</main>
+<script type="module" src="/_plataforma/entrar-na-plataforma.js"></script>
+</body>
+</html>

@@ -117,8 +117,20 @@ describe('requisição repassada', () => {
     expect((await cabecalhosRecebidos({}))['x-forwarded-for']).toBe('127.0.0.1');
   });
 
-  it('não repassa o cabeçalho authorization', async () => {
-    expect(await cabecalhosRecebidos({ authorization: 'Basic abc' })).not.toHaveProperty('authorization');
+  it('repassa o authorization, que é da aplicação', async () => {
+    expect(await cabecalhosRecebidos({ authorization: 'Bearer abc' })).toMatchObject({ authorization: 'Bearer abc' });
+  });
+
+  it.each([
+    ['plataforma_sessao=t', undefined],
+    ['a=1; plataforma_sessao=t; b="x y"; c', 'a=1; b="x y"; c'],
+    ['plataforma_sessao=t; a=1', 'a=1'],
+    ['a=1;plataforma_sessao=t', 'a=1'],
+    ['a=1; plataforma_sessao=t; plataforma_sessao=u', 'a=1'],
+    ['plataforma_sessao', undefined],
+    ['a=1;b=2;  c=plataforma_sessao=3; plataforma_sessao2=4; Plataforma_Sessao=5', 'a=1;b=2;  c=plataforma_sessao=3; plataforma_sessao2=4; Plataforma_Sessao=5'],
+  ])('do cookie "%s" chega "%s"', async (enviado, recebido) => {
+    expect((await cabecalhosRecebidos({ cookie: enviado })).cookie).toBe(recebido);
   });
 
   it('pede accept-encoding: identity à aplicação', async () => {
@@ -389,6 +401,16 @@ describe('resposta repassada', () => {
     expect(cabecalhos['set-cookie']).toEqual(['a=1; Path=/', 'b=2; HttpOnly']);
   });
 
+  it('descarta o set-cookie com o nome do cookie da plataforma, e só ele', async () => {
+    const outros = ['a=plataforma_sessao; Path=/', 'plataforma_sessao2=1', 'b=2; HttpOnly'];
+    const proxy = await subirProxy(await subirAplicacao((_req, res) => {
+      // Sem nome, o navegador guarda só o valor e o devolve como se fosse o cookie da plataforma.
+      const daPlataforma = ['plataforma_sessao=x; Path=/', ' plataforma_sessao =x', '=plataforma_sessao=x', 'plataforma_sessao'];
+      res.writeHead(200, { 'set-cookie': [...daPlataforma, ...outros] }).end();
+    }));
+    expect((await pedir(proxy)).cabecalhos['set-cookie']).toEqual(outros);
+  });
+
   it('não repassa cabeçalhos de conexão da aplicação', async () => {
     const aplicacao = await subirAplicacao((_req, res) => {
       res.writeHead(200, { connection: 'close, x-interno', 'x-interno': '1', 'proxy-authenticate': 'Basic', 'x-app': '1' });
@@ -556,12 +578,12 @@ describe('WebSocket', () => {
     async (quemFecha) => {
       const { aplicacao, conexao } = await subirEco();
       const cliente = new WebSocket(urlDe(await subirProxy(aplicacao)), {
-        headers: { authorization: 'Basic abc', 'x-forwarded-proto': 'https' },
+        headers: { authorization: 'Bearer abc', cookie: 'plataforma_sessao=t; a=1', 'x-forwarded-proto': 'https' },
       });
       await once(cliente, 'open');
       const [ladoDaAplicacao, req] = await conexao;
       expect(req.url).toBe('/_blazor?id=1');
-      expect(req.headers).not.toHaveProperty('authorization');
+      expect(req.headers).toMatchObject({ authorization: 'Bearer abc', cookie: 'a=1' });
       expect(req.headers).toMatchObject({ 'x-forwarded-proto': 'https', 'x-forwarded-for': '127.0.0.1' });
 
       for (const mensagem of ['olá', 'x'.repeat(300_000)]) {
@@ -605,7 +627,7 @@ describe('WebSocket', () => {
 
   it('aplicação que recusa o upgrade: a resposta dela chega ao cliente e a conexão se encerra', async () => {
     const aplicacao = await subirAplicacao((_req, res) => {
-      res.writeHead(401, { 'x-motivo': 'sessao', 'set-cookie': ['a=1', 'b=2'] });
+      res.writeHead(401, { 'x-motivo': 'sessao', 'set-cookie': ['a=1', 'plataforma_sessao=x', 'b=2'] });
       res.write('não ');
       res.end('autorizado');
     });

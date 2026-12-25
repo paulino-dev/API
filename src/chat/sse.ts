@@ -12,11 +12,11 @@ export const CABECALHOS_DO_SSE = {
   'X-Accel-Buffering': 'no',
 };
 
-/** Entrega a conversa à tela até ela sair ou a sala acabar. Os guardados levam `id`, de onde o navegador retoma. */
+/** Entrega a conversa à tela até ela sair, a sala acabar ou a sessão cair. Os guardados levam `id`, de onde o navegador retoma. */
 export function transmitir(
   res: ServerResponse,
   assinar: (receber: (evento: Evento) => void, avisos: AvisosDaTela) => () => void,
-  intervaloMs = INTERVALO_DO_SINAL_MS,
+  { queda, intervaloMs = INTERVALO_DO_SINAL_MS }: { queda?: AbortSignal; intervaloMs?: number } = {},
 ): void {
   // A reposição sai de uma vez e pode passar do limite sem que a tela esteja atrasada.
   let repondo = true;
@@ -28,6 +28,12 @@ export function transmitir(
     if (!repondo && res.writableLength > folga + LIMITE_DO_PENDENTE) return void res.destroy();
     res.write(`${bloco}\n\n`);
   };
+  const terminar = () => {
+    res.end();
+    // Quem não lê nunca receberia o fim, e a conexão ficaria aberta.
+    clearTimeout(prazoParaTerminar);
+    prazoParaTerminar = setTimeout(() => res.destroy(), PRAZO_PARA_TERMINAR_MS).unref();
+  };
   res.on('drain', () => (folga = 0));
 
   res.writeHead(200, CABECALHOS_DO_SSE);
@@ -36,13 +42,10 @@ export function transmitir(
     (evento) => enviar(`${'n' in evento ? `id: ${evento.n}\n` : ''}data: ${JSON.stringify(evento)}`),
     {
       conexao: (agente) => enviar(`event: conexao\ndata: ${JSON.stringify({ agente })}`),
-      encerrar: () => {
-        res.end();
-        // Quem não lê nunca receberia o fim, e a conexão ficaria aberta.
-        prazoParaTerminar = setTimeout(() => res.destroy(), PRAZO_PARA_TERMINAR_MS).unref();
-      },
+      encerrar: terminar,
     },
   );
+  queda?.addEventListener('abort', terminar);
   repondo = false;
   folga = res.writableLength;
 

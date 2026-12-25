@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { lerCorpo } from '../corpo-do-pedido.js';
 import { eObjeto } from '../json.js';
 import { responderJson } from '../resposta-json.js';
 import { eIdDeSala } from '../salas/configuracao-da-sala.js';
@@ -7,9 +8,9 @@ import type { Chat } from './chat.js';
 import type { Demonstracao } from '../demonstracao.js';
 import { CABECALHOS_DO_SSE, transmitir } from './sse.js';
 
-const LIMITE_DO_CORPO = 64 * 1024;
 const LIMITE_DO_TEXTO = 8000; // o mesmo do serviço do agente
 
+export const SEM_SESSAO = 'Entre na plataforma para continuar.';
 const RECUSAS = {
   ocupado: [409, 'O agente ainda está trabalhando no pedido anterior.'],
   teto: [402, 'O limite de uso desta sala foi atingido.'],
@@ -22,6 +23,7 @@ export interface DependenciasDasRotas {
   chat: Chat;
   salaPronta: () => Promise<SalaPronta | undefined>; // pode vir da memória
   consultarSalaPronta: () => Promise<SalaPronta | undefined>; // sempre consulta
+  queda: AbortSignal; // a sessão de quem pede caiu
   intervaloDoComentarioMs?: number;
   demonstracao?: Demonstracao; // só o que a tela usa
 }
@@ -31,7 +33,7 @@ export function rotasDoChat(d: DependenciasDasRotas, req: IncomingMessage, res: 
 
   /**
    * A tela diz de que sala é: os números dos eventos recomeçam em cada uma. Se ela não for a que está pronta,
-   * responde e devolve `undefined`.
+   * responde e devolve `undefined`. A sessão pode cair durante a espera: quem a perdeu não é mais atendido.
    */
   async function exigirSala(): Promise<SalaPronta | undefined> {
     const id = lerConsulta(req).get('sala') ?? '';
@@ -45,6 +47,7 @@ export function rotasDoChat(d: DependenciasDasRotas, req: IncomingMessage, res: 
       // Quem consulta já registrou a falha.
       return void recusar(503, 'Não foi possível consultar a sala. Tente de novo em instantes.');
     }
+    if (d.queda.aborted) return void recusar(401, SEM_SESSAO);
     if (pronta?.sala.id === id) return pronta;
     recusar(409, pronta ? 'Esta conversa é de uma sala que já foi encerrada.' : 'Não há sala pronta para conversar.');
     return undefined;
@@ -98,7 +101,7 @@ export function rotasDoChat(d: DependenciasDasRotas, req: IncomingMessage, res: 
         transmitir(
           res,
           (receber, avisos) => d.chat.assinar(pronta.sala, pronta.endereco, desde, receber, avisos),
-          d.intervaloDoComentarioMs,
+          { queda: d.queda, intervaloMs: d.intervaloDoComentarioMs },
         );
       },
     },
@@ -114,17 +117,6 @@ function lerDesde(req: IncomingMessage): number | undefined {
   const valor = req.headers['last-event-id'] || lerConsulta(req).get('desde') || '0';
   const desde = Number(valor);
   return /^\d+$/.test(String(valor)) && Number.isSafeInteger(desde) ? desde : undefined;
-}
-
-/** Devolve `undefined` se passar do limite; lê até o fim mesmo assim, para o cliente receber a resposta. */
-async function lerCorpo(req: IncomingMessage): Promise<string | undefined> {
-  const partes: Buffer[] = [];
-  let tamanho = 0;
-  for await (const parte of req as AsyncIterable<Buffer>) {
-    tamanho += parte.length;
-    if (tamanho <= LIMITE_DO_CORPO) partes.push(parte);
-  }
-  return tamanho > LIMITE_DO_CORPO ? undefined : Buffer.concat(partes).toString();
 }
 
 function lerTexto(corpo: string): string | undefined {

@@ -17,8 +17,7 @@ export interface Projeto {
 
 export interface Configuracao {
   porta: number;
-  usuario: string;
-  senha: string;
+  primeiroAdministrador: { email?: string; senha?: string }; // só usado enquanto não há nenhum usuário
   tokenDoGitHub: string;
   chaveDaAnthropic: string;
   banco: string;                      // URL do PostgreSQL, com a senha
@@ -37,8 +36,7 @@ const FORMATO_DO_ID = /^[a-z0-9-]{1,20}$/;
 export function carregarConfiguracao(ambiente: NodeJS.ProcessEnv, caminhoDoProjeto: string): Configuracao {
   const configuracao: Configuracao = {
     porta: lerPorta(ambiente.API_PORTA),
-    usuario: exigirVariavel(ambiente, 'API_USUARIO'),
-    senha: exigirVariavel(ambiente, 'API_SENHA'),
+    primeiroAdministrador: { email: ambiente.API_USUARIO, senha: ambiente.API_SENHA },
     tokenDoGitHub: exigirVariavel(ambiente, 'GITHUB_TOKEN'),
     chaveDaAnthropic: exigirVariavel(ambiente, 'ANTHROPIC_API_KEY'),
     banco: exigirVariavel(ambiente, 'API_BANCO'),

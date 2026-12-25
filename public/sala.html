@@ -51,6 +51,7 @@ h1, h2, p, ol, ul, pre { margin: 0; }
 :focus-visible { outline: 3px solid var(--destaque); outline-offset: 2px; }
 
 .painel {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
@@ -125,11 +126,12 @@ button.principal { color: var(--sobre-destaque); background: var(--destaque); bo
 button.principal:hover:enabled { background: color-mix(in srgb, var(--destaque) 88%, var(--texto)); }
 button:disabled { opacity: 0.6; cursor: default; }
 .painel > button { align-self: flex-start; }
+#sair { position: absolute; top: 0.5rem; right: 0.5rem; padding: 0.5rem 0.75rem; font-size: 0.875rem; color: var(--texto-suave); border-color: transparent; }
 
 /* Com a sala pronta, o espaço é do chat e da aplicação: a identificação, o estado e o botão dividem duas linhas. */
 [data-estado='pronta'] .painel {
   display: grid;
-  grid-template: repeat(5, auto) minmax(0, 1fr) / auto minmax(0, 1fr) auto;
+  grid-template: repeat(5, auto) minmax(0, 1fr) / auto minmax(0, 1fr) auto auto;
   gap: 0;
   padding: 0;
   overflow: hidden;
@@ -154,7 +156,8 @@ button:disabled { opacity: 0.6; cursor: default; }
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-[data-estado='pronta'] #encerrar { grid-area: 1 / 3 / 3 / 4; align-self: center; margin: 0.5rem 1rem 0.5rem 0.5rem; padding: 0.5rem 0.75rem; font-size: 0.875rem; }
+[data-estado='pronta'] #encerrar { grid-area: 1 / 3 / 3 / 4; align-self: center; margin: 0.5rem 0 0.5rem 0.5rem; padding: 0.5rem 0.75rem; font-size: 0.875rem; }
+[data-estado='pronta'] #sair { position: static; grid-area: 1 / 4 / 3 / 5; align-self: center; margin-right: 0.25rem; }
 [data-estado='pronta'] #erro { grid-row: 3; padding: 0 1rem 0.5rem; }
 [data-estado='pronta'] #conexao:not(:empty) { grid-row: 4; padding: 0 1rem 0.5rem; }
 
@@ -297,6 +300,7 @@ dialog form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.
     border-bottom: 1px solid var(--linha);
   }
   .projeto { font-size: 1.125rem; }
+  #sair { top: 0; }
   .demonstracao summary { min-height: 2.75rem; padding-block: 0.6875rem; }
   .credencial button { min-height: 2.75rem; }
   .etapas li { padding: 0.375rem 0; }
@@ -324,6 +328,7 @@ dialog form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.
   <p class="erro" id="erro" role="alert"></p>
   <button type="button" class="principal" id="abrir"></button>
   <button type="button" id="encerrar">Encerrar sala</button>
+  <button type="button" id="sair">Sair</button>
   <p class="conexao" id="conexao" role="status"></p>
   <div class="vistas" id="vistas" role="group" aria-label="O que mostrar" hidden>
     <button type="button" id="ver-conversa" aria-pressed="true">Conversa</button>

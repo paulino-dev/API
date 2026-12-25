@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { PORTA_DO_AGENTE } from '../agente/src/servidor.ts';
+import { abrirBanco, type Banco } from './banco/banco.js';
 import { Chat } from './chat/chat.js';
 import { ClienteDoAgente, tokenDoAgente } from './chat/cliente-do-agente.js';
 import { executarProcesso } from './comando.js';
@@ -13,6 +14,8 @@ import { GerenteIncus } from './salas/gerente-incus.js';
 import { ClienteIncus } from './salas/incus.js';
 import { obterSegredo } from './seguranca/segredo.js';
 import { criarServidor } from './servidor.js';
+import { Sessoes } from './usuarios/sessoes.js';
+import { criarPrimeiroAdministrador, Usuarios } from './usuarios/usuarios.js';
 
 const CAMINHO_DO_PROJETO = 'config/projeto.json';
 const PASTA_PUBLICA = fileURLToPath(new URL('../public', import.meta.url));
@@ -21,12 +24,19 @@ const HOST = '127.0.0.1';
 
 const mensagemDe = (erro: unknown) => (erro instanceof Error ? erro.message : String(erro));
 
+let banco: Banco | undefined;
 try {
   const configuracao = carregarConfiguracao(process.env, CAMINHO_DO_PROJETO);
   const { porta, projeto, tokenDoGitHub, chaveDaAnthropic, pastaDeDados } = configuracao;
   const receita = lerReceita(projeto.receita);
   conferirDadosFicticios(projeto, receita);
   const segredo = obterSegredo(pastaDeDados, 'segredo-do-agente');
+  // Criada já na primeira subida, para entrar na cópia de segurança antes de cifrar alguma coisa.
+  obterSegredo(pastaDeDados, 'chave-mestra');
+  banco = await abrirBanco(configuracao.banco);
+  const sessoes = new Sessoes(banco);
+  const usuarios = new Usuarios(banco, sessoes);
+  await criarPrimeiroAdministrador(usuarios, configuracao.primeiroAdministrador);
   const clienteDoAgente = (host: string, salaId: string) =>
     new ClienteDoAgente({ host, porta: PORTA_DO_AGENTE }, tokenDoAgente(segredo, salaId));
   const chat = new Chat({ pastaDeDados, conectar: (sala, { host }) => clienteDoAgente(host, sala.id) });
@@ -48,6 +58,8 @@ try {
     configuracao,
     gerente,
     chat,
+    usuarios,
+    sessoes,
     verificarProntidao,
     caminhoDeProntidao: receita.prontidao.caminho,
     statusDeProntidao: receita.prontidao.status,
@@ -70,6 +82,7 @@ try {
 } catch (erro) {
   console.error(mensagemDe(erro));
   process.exitCode = 1;
+  await banco?.fechar(); // as conexões abertas segurariam o processo
 }
 
 async function escutar(servidor: ReturnType<typeof criarServidor>, porta: number): Promise<void> {

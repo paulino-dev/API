@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LimiteDeTentativas } from '../src/limite-de-tentativas.js';
+import { LimiteDeTentativas, redeDe } from '../src/limite-de-tentativas.js';
 
 function montar(maximo?: number, janelaMs?: number) {
   const relogio = { agora: 1000 };
@@ -34,6 +34,19 @@ describe('LimiteDeTentativas', () => {
     expect(limite.bloqueado('a')).toBe(false);
   });
 
+  it('desfazer tira uma falha só, a mais recente', () => {
+    const { limite, falhar } = montar();
+    falhar('a', 10);
+    limite.desfazer('a');
+    expect(limite.bloqueado('a')).toBe(false);
+    falhar('a', 1);
+    expect(limite.bloqueado('a')).toBe(true);
+    limite.desfazer('b');
+    limite.falhou('b');
+    limite.desfazer('b');
+    expect(limite.tamanho).toBe(1);
+  });
+
   it('a janela desliza: falhas antigas deixam de contar uma a uma', () => {
     const { limite, relogio, falhar } = montar(3, 100);
     falhar('a', 1);
@@ -56,4 +69,19 @@ describe('LimiteDeTentativas', () => {
     limite.falhou('nova');
     expect(limite.tamanho).toBe(1);
   });
+});
+
+describe('redeDe', () => {
+  it.each([
+    ['203.0.113.7', '203.0.113.7'],
+    ['::ffff:203.0.113.7', '203.0.113.7'],
+    ['::FFFF:cb00:7107', '203.0.113.7'],
+    ['2001:db8:1:2:3:4:5:6', '2001:db8:1:2::/64'],
+    ['2001:0DB8:0001:0002::9', '2001:db8:1:2::/64'],
+    ['2001:db8::1', '2001:db8:0:0::/64'],
+    ['fe80::1%eth0', 'fe80:0:0:0::/64'],
+    ['::1', '0:0:0:0::/64'],
+    ['não é endereço', 'não é endereço'],
+    ['', ''],
+  ])('%s conta como %s', (ip, rede) => expect(redeDe(ip)).toBe(rede));
 });

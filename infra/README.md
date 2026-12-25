@@ -56,7 +56,7 @@ cp -n .env.exemplo .env
 cp -n config/projeto.exemplo.json config/projeto.json
 ```
 
-Preencha os dois arquivos; nenhum deles é versionado. No `.env`, `ANTHROPIC_API_KEY` é a chave da API da Anthropic, usada pelo agente das salas; sem ela, a plataforma e a imagem base não iniciam. No `config/projeto.json`, `modelo` e `tetoPorSalaUsd` (gasto máximo de cada sala, em dólares) são opcionais. Nesta máquina a porta 8080 já é de outro serviço, por isso use `API_PORTA=8480` no `.env`.
+Preencha os dois arquivos; nenhum deles é versionado. No `.env`, `ANTHROPIC_API_KEY` é a chave da API da Anthropic, usada pelo agente das salas; sem ela, a plataforma e a imagem base não iniciam. `API_USUARIO` (um e-mail) e `API_SENHA` (de 10 a 200 caracteres) são o login do primeiro administrador, criado na primeira subida; depois dela, são ignoradas e podem ser apagadas do arquivo. No `config/projeto.json`, `modelo` e `tetoPorSalaUsd` (gasto máximo de cada sala, em dólares) são opcionais. Nesta máquina a porta 8080 já é de outro serviço, por isso use `API_PORTA=8480` no `.env`.
 
 **Dados fictícios.** Dois arquivos, apontados no `config/projeto.json`, fazem toda sala abrir preenchida: `dadosFicticios`, um script SQL aplicado depois que a aplicação cria as tabelas (com o `aplicarDados` da receita; use uma transação só), e `demonstracao`, os usuários que a tela mostra em "Entrar como" e com que o agente fotografa a aplicação. Eles não são versionados porque revelam o banco e os usuários do projeto: crie o `.sql` a partir das tabelas do projeto, só com dados inventados, e copie `config/demonstracao.exemplo.json` para `config/demonstracao.json`, ajustando a tela de entrada (seletores CSS) e os usuários que o script cria. Sem eles, apague as duas linhas do `config/projeto.json`, e a sala abre com o banco vazio. Uma mudança no `demonstracao.json` vale depois de reiniciar a plataforma.
 
@@ -98,7 +98,7 @@ ngrok http --url=https://<domínio> 8480
 
 A plataforma fica em `https://<domínio>/_plataforma/`. Na primeira visita, o plano gratuito do ngrok mostra uma página de aviso; toque em "Visit Site".
 
-O túnel deixa a plataforma acessível pela internet, protegida pelo login do `.env`. Feche-o (`Ctrl+C`) quando não estiver usando. A cota gratuita do ngrok conta requisições, e a tela da sala consulta o estado enquanto está visível: feche a aba quando terminar.
+O túnel deixa a plataforma acessível pela internet, protegida pelo login de cada usuário. Feche-o (`Ctrl+C`) quando não estiver usando. A cota gratuita do ngrok conta requisições, e a tela da sala consulta o estado enquanto está visível: feche a aba quando terminar.
 
 ## 5. Operar no dia a dia
 
@@ -134,7 +134,7 @@ incus exec <sala> -- systemctl restart api-agente             # reiniciar; um pe
 
 **Gasto.** Cada pedido custou de US$ 0,03 a US$ 1,00 nas medições (`docs/medicoes/fatia-2.md`). Quando a sala chega ao `tetoPorSalaUsd`, o chat recusa novos pedidos, e a aplicação continua no ar. Para liberar, aumente o valor, reinicie a plataforma e abra outra sala.
 
-**Login.** Depois de 10 senhas erradas em 5 minutos, a origem fica bloqueada até as falhas saírem dessa janela. Reiniciar a plataforma também libera.
+**Login.** Cada pessoa entra com o e-mail e a senha dela, e a sessão vale por 7 dias desde o último uso; reiniciar a plataforma não a derruba. Depois de 10 senhas erradas em 5 minutos, a origem fica bloqueada até as falhas saírem dessa janela, e o e-mail também, venham de onde vierem. Reiniciar a plataforma libera os dois. Com o banco fora do ar, a plataforma responde que está sem acesso a ele e volta sozinha quando ele voltar.
 
 **Chave mestra.** `dados/chave-mestra` cifra as chaves do GitHub e da Anthropic cadastradas nos projetos. Guarde uma cópia fora desta máquina e separada da cópia do banco. **Se ela for perdida, as chaves cadastradas não podem mais ser lidas**, e é preciso cadastrá-las de novo.
 

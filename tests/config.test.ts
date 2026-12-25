@@ -5,8 +5,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { carregarConfiguracao, conferirDadosFicticios } from '../src/config.js';
 
 const ambienteMinimo = {
-  API_USUARIO: 'equipe',
-  API_SENHA: 'segredo',
   GITHUB_TOKEN: 't',
   ANTHROPIC_API_KEY: 'chave',
   API_BANCO: 'postgres://banco',
@@ -37,13 +35,12 @@ afterEach(() => {
 describe('carregarConfiguracao', () => {
   it('lê as variáveis e o arquivo do projeto', () => {
     const c = carregarConfiguracao(
-      { ...ambienteMinimo, API_PORTA: '9090', API_DADOS: '/var/api' },
+      { ...ambienteMinimo, API_PORTA: '9090', API_DADOS: '/var/api', API_USUARIO: 'dono@exemplo.com', API_SENHA: 'segredo' },
       arquivo(projeto),
     );
     expect(c).toEqual({
       porta: 9090,
-      usuario: 'equipe',
-      senha: 'segredo',
+      primeiroAdministrador: { email: 'dono@exemplo.com', senha: 'segredo' },
       tokenDoGitHub: 't',
       pastaDeDados: '/var/api',
       chaveDaAnthropic: 'chave',
@@ -58,7 +55,11 @@ describe('carregarConfiguracao', () => {
     expect(c.pastaDeDados).toBe('./dados');
   });
 
-  it.each(['API_USUARIO', 'API_SENHA', 'GITHUB_TOKEN', 'ANTHROPIC_API_KEY', 'API_BANCO'])(
+  it('API_USUARIO e API_SENHA podem faltar: só o banco diz se ainda são necessárias', () => {
+    expect(carregarConfiguracao(ambienteMinimo, arquivo(projeto)).primeiroAdministrador).toEqual({});
+  });
+
+  it.each(['GITHUB_TOKEN', 'ANTHROPIC_API_KEY', 'API_BANCO'])(
     'recusa a falta de %s, citando a variável na mensagem',
     (variavel) => {
       const caminho = arquivo(projeto);

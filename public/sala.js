@@ -3,9 +3,11 @@ import { entrarNaAplicacao } from './entrar.js';
 import { escrever } from './escrever.js';
 import { avisoDaConsulta, etapaAparece, nomeDaTela } from './sala-estado.js';
 import { formatarTempo, tempoDaEtapaCorrente } from './sala-tempo.js';
+import { enderecoDaEntrada } from './volta.js';
 
 // Absoluto porque o fetch recusa endereços com credenciais, que a página pode ter recebido na URL.
 const API = `${location.origin}/_plataforma/api/sala`;
+const SESSAO = `${location.origin}/_plataforma/api/sessao`;
 const INTERVALO_CRIANDO_MS = 2000;
 const INTERVALO_MS = 5000;
 const LIMITE_DA_CONSULTA_MS = 10_000;
@@ -63,6 +65,7 @@ if (window.parent !== window) {
   elementos.confirmacao.addEventListener('close', () => {
     if (elementos.confirmacao.returnValue === 'encerrar') agir('DELETE', 'Encerrando a sala…');
   });
+  elementos.sair.addEventListener('click', sair);
   elementos['ver-conversa'].addEventListener('click', () => mostrarVista('conversa'));
   elementos['ver-aplicacao'].addEventListener('click', () => mostrarVista('aplicacao'));
   elementos.recarregar.addEventListener('click', () => {
@@ -140,6 +143,23 @@ async function agir(metodo, descricao) {
   if (document.activeElement === document.body) elementos.estado.focus();
 }
 
+/** A sala continua aberta. */
+async function sair() {
+  elementos.sair.disabled = true;
+  erroDaAcao = '';
+  try {
+    const resposta = await fetch(SESSAO, { method: 'DELETE', signal: AbortSignal.timeout(LIMITE_DA_CONSULTA_MS) });
+    // 401: a sessão já tinha acabado.
+    if (resposta.ok || resposta.status === 401) return location.replace('/_plataforma/entrar.html');
+    erroDaAcao = (await resposta.json().catch(() => undefined))?.erro;
+  } catch {
+    // Sem resposta: vale a mensagem abaixo.
+  }
+  erroDaAcao ||= 'Não foi possível sair. Confira a conexão e tente de novo.';
+  elementos.sair.disabled = false;
+  desenhar();
+}
+
 function atualizarSala(nova) {
   if (nova?.id !== sala?.id && elementos.confirmacao.open) elementos.confirmacao.close(''); // a pergunta era sobre outra sala
   if (nova?.id !== sala?.id || nova?.estado !== sala?.estado) erroDaAcao = '';
@@ -152,6 +172,7 @@ async function pedir(metodo, limiteMs) {
   const data = Date.parse(resposta.headers.get('Date'));
   if (data) adiantamentoDoServidor = data - Date.now();
   if (resposta.status === 204) return null;
+  if (resposta.status === 401) location.replace(enderecoDaEntrada(location)); // a sessão acabou
   const dados = await resposta.json().catch((erro) => {
     if (!(erro instanceof SyntaxError)) throw erro; // a conexão caiu, ou o prazo acabou, no meio do corpo
   });

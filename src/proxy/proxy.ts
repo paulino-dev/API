@@ -2,6 +2,7 @@ import { request, type ClientRequest, type IncomingMessage, type ServerResponse 
 import { connect, type Socket } from 'node:net';
 import { PassThrough, pipeline, type Duplex } from 'node:stream';
 import type { Endereco } from '../salas/gerente.js';
+import { COOKIE_DA_SESSAO } from '../usuarios/sessoes.js';
 import { injetarScript, TAG_DO_PREVIEW } from './injecao.js';
 
 export interface Proxy {
@@ -126,7 +127,7 @@ function repassarRequisicao(req: IncomingMessage, res: ServerResponse, conexao: 
 async function repassarResposta(req: IncomingMessage, res: ServerResponse, resposta: IncomingMessage): Promise<void> {
   try {
     const status = resposta.statusCode!;
-    const cabecalhos = semCabecalhosDeConexao(resposta);
+    const cabecalhos = cabecalhosDaResposta(resposta);
     const injeta = aceitaInjecao(req, resposta);
     if (!injeta && copiaAtual(req, resposta)) {
       resposta.resume(); // o corpo não interessa, e a conexão precisa terminar
@@ -208,7 +209,7 @@ function repassarUpgrade(req: IncomingMessage, socket: Duplex, cabeca: Buffer, c
   pedido.on('upgrade', (resposta, _conexao, inicio) => {
     respondeu = true;
     const aceite = ['Connection', 'Upgrade', 'Upgrade', resposta.headers.upgrade ?? 'websocket'];
-    socket.write(inicioDaResposta(resposta, [...semCabecalhosDeConexao(resposta), ...aceite]), 'latin1');
+    socket.write(inicioDaResposta(resposta, [...cabecalhosDaResposta(resposta), ...aceite]), 'latin1');
     socket.write(inicio);
     const encerrar = () => {
       socket.destroy();
@@ -221,7 +222,7 @@ function repassarUpgrade(req: IncomingMessage, socket: Duplex, cabeca: Buffer, c
   // iriam direto à aplicação, sem passar pelas regras do proxy.
   pedido.on('response', (resposta) => {
     respondeu = true;
-    const cabecalhos = [...semCabecalhosDeConexao(resposta), 'Connection', 'close'];
+    const cabecalhos = [...cabecalhosDaResposta(resposta), 'Connection', 'close'];
     socket.write(inicioDaResposta(resposta, cabecalhos), 'latin1');
     pipeline(resposta, socket, () => socket.destroy());
   });
@@ -267,7 +268,7 @@ function responderSemSala(req: IncomingMessage, res: ServerResponse): void {
   res.end();
 }
 
-function aceitaHtml(req: IncomingMessage): boolean {
+export function aceitaHtml(req: IncomingMessage): boolean {
   return /text\/html/i.test(req.headers.accept ?? '');
 }
 
@@ -275,8 +276,8 @@ function cabecalhosDoPedido(req: IncomingMessage): Cabecalhos {
   const { host = 'localhost', 'x-forwarded-for': origem, 'x-forwarded-proto': protocolo, 'x-forwarded-host': hostPublico } = req.headers;
   // `expect` fica de fora porque o servidor da plataforma já respondeu o 100-continue. A validação do cache, porque
   // o ASP.NET em desenvolvimento a compara com o arquivo da compilação: diria "não mudou" de um CSS que mudou.
-  const mantidos = sem(semCabecalhosDeConexao(req), [
-    'host', 'authorization', 'accept-encoding', 'expect', 'x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host',
+  const mantidos = sem(semCookieDaSessao(semCabecalhosDeConexao(req)), [
+    'host', 'accept-encoding', 'expect', 'x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host',
     ...(eLeitura(req) ? ['if-none-match', 'if-modified-since'] : []),
   ]);
   return [
@@ -287,6 +288,35 @@ function cabecalhosDoPedido(req: IncomingMessage): Cabecalhos {
     'X-Forwarded-Proto', String(protocolo ?? 'http'),
     'X-Forwarded-Host', String(hostPublico ?? host),
   ];
+}
+
+/** A sessão da plataforma não chega ao código da sala, que não é confiável. */
+function semCookieDaSessao(cabecalhos: Cabecalhos): Cabecalhos {
+  const mantidos: Cabecalhos = [];
+  for (let i = 0; i < cabecalhos.length; i += 2) {
+    const [nome, valor] = [cabecalhos[i]!, cabecalhos[i + 1]!];
+    if (nome.toLowerCase() !== 'cookie' || !valor.includes(COOKIE_DA_SESSAO)) {
+      mantidos.push(nome, valor);
+      continue;
+    }
+    const cookies = valor.split(';').filter((cookie) => cookie.split('=')[0]!.trim() !== COOKIE_DA_SESSAO);
+    if (cookies.length > 0) mantidos.push(nome, cookies.join(';').trimStart());
+  }
+  return mantidos;
+}
+
+// Num cookie sem nome ("=valor"), o navegador guarda o valor e o devolve sozinho: "=nome=valor" volta como "nome=valor".
+const COOKIE_IMITADO = new RegExp(`^[\\s=]*${COOKIE_DA_SESSAO}\\s*(=|;|$)`);
+
+/** A aplicação não pode trocar a sessão de quem a está vendo. */
+function cabecalhosDaResposta(resposta: IncomingMessage): Cabecalhos {
+  const cabecalhos = semCabecalhosDeConexao(resposta);
+  const mantidos: Cabecalhos = [];
+  for (let i = 0; i < cabecalhos.length; i += 2) {
+    if (cabecalhos[i]!.toLowerCase() === 'set-cookie' && COOKIE_IMITADO.test(cabecalhos[i + 1]!)) continue;
+    mantidos.push(cabecalhos[i]!, cabecalhos[i + 1]!);
+  }
+  return mantidos;
 }
 
 /** `transfer-encoding` vale só para um trecho; o corpo em blocos precisa ser declarado de novo. */
