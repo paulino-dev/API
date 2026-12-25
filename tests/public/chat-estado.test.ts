@@ -38,6 +38,12 @@ describe('reduzir: o que vem do servidor', () => {
     expect(estado).toMatchObject({ ocupado: false, parcial: '', atividade: undefined, ultimo: 4, gastoDaSalaUsd: 0.5 });
   });
 
+  it('o fim que chega ao cliente, sem o custo, também termina o pedido', () => {
+    const { custoUsd: _custo, custoDaSalaUsd: _total, ...semCusto } = fim(2) as EventoGuardado & { tipo: 'fim' };
+    const estado = [pedido(1), semCusto].reduce(reduzir, estadoInicial());
+    expect(estado).toMatchObject({ ocupado: false, ultimo: 2, gastoDaSalaUsd: 0 });
+  });
+
   it('durante o pedido: ocupado, com a atividade e o início', () => {
     const estado = aplicar([pedido(1), atividade('alterando')]);
     expect(estado).toMatchObject({ ocupado: true, atividade: 'alterando', inicio: Date.parse(quando(1)) });

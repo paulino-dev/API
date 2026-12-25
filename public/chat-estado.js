@@ -104,13 +104,13 @@ const MUDANCAS = {
   resposta: ({ mensagens }, { texto }) => ({ mensagens: [...mensagens, { de: 'agente', texto }], parcial: '' }),
   publicada: () => ({ mudou: 'publicada' }),
   desfeita: ({ mudou }) => ({ mudou: mudou ?? 'desfeita' }),
-  fim: ({ mensagens, mudou }, evento) => {
+  fim: ({ mensagens, mudou, gastoDaSalaUsd }, evento) => {
     const nota = notaDoFim(evento, mudou);
     return {
       mensagens: nota ? [...mensagens, nota] : mensagens,
       ocupado: false, parando: false, mudou: undefined, inicio: undefined, parcial: '', atividade: undefined,
       aviso: '', origemDoAviso: undefined,
-      gastoDaSalaUsd: evento.custoDaSalaUsd ?? estado.gastoDaSalaUsd, // só o administrador o recebe
+      gastoDaSalaUsd: evento.custoDaSalaUsd ?? gastoDaSalaUsd, // só o administrador o recebe
     };
   },
   parcial: ({ ocupado }, { texto }) => (ocupado ? { parcial: texto } : {}), // já vem acumulado
