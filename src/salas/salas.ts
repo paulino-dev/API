@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { ErroDoBanco, type Banco } from '../banco/banco.js';
 import { comLimite } from '../com-limite.js';
 import type { Projeto, Projetos } from '../projetos/projetos.js';
+import { eTetoValido, TETO_INVALIDO } from '../teto.js';
 import type { Usuario } from '../usuarios/usuarios.js';
 import { eIdDeSala, resumirFalha, temAlteracoes } from './configuracao-da-sala.js';
 import { Destinos } from './destinos.js';
@@ -20,7 +21,7 @@ export interface SalaDoUsuario extends Sala {
   demonstracao?: string;              // caminho do arquivo do projeto
 }
 
-/** Para o administrador. Sem `estado`, o Incus não pôde ser consultado. */
+/** Para o administrador. Sem `estado`, o Incus não pôde ser consultado, ou está criando ou removendo a instância. */
 export type SalaAberta = Omit<SalaDoUsuario, 'estado'> & { estado?: Sala['estado'] };
 export type SalaEncerrada = Pick<SalaDoUsuario, 'id' | 'projetoNome' | 'donoNome' | 'branch' | 'commit' | 'criadaEm' | 'tetoUsd' | 'gastoUsd'> &
   { encerradaEm: string };
@@ -192,13 +193,24 @@ export class Salas {
   }
 
   /** Todas as abertas, com as sem dono no fim. Com o Incus fora do ar, as do banco, sem o estado. */
-  async abertas(administrador: Usuario): Promise<{ salas: SalaAberta[]; semIncus: boolean }> {
+  async abertas(): Promise<{ salas: SalaAberta[]; semIncus: boolean }> {
     const panorama = await this.panoramaSePuder();
-    if (panorama) return { salas: await this.asDoUsuario(administrador, panorama), semIncus: false };
-    const salas = (await this.lerAbertas('true', [])).map((linha) => (
+    const linhas = await this.lerAbertas('true', []);
+    const semEstado = (linha: Linha): SalaAberta => (
       { ...juntar({ id: linha.id, commit: '', criadaEm: '', temposMs: {} }, linha), estado: undefined }
-    ));
-    return { salas, semIncus: true };
+    );
+    if (!panorama) return { salas: linhas.map(semEstado), semIncus: true };
+    const ocupantes = new Set(panorama.ocupantes);
+    const { comLinha, semLinha: outras } = cruzar(linhas, panorama);
+    const delas = comLinha.flatMap(({ linha, sala }) => {
+      if (sala) return [juntar(sala, linha)];
+      return ocupantes.has(linha.id) ? [semEstado(linha)] : []; // fora do Incus, foi reservada há pouco
+    });
+    // A consulta ao Incus vale por 2 s, e pode ser de antes do encerramento.
+    const encerradas = new Set((await this.d.banco.consultar<{ id: string }>(
+      'SELECT id FROM salas WHERE id = ANY($1) AND encerrada_em IS NOT NULL', [outras.map(({ id }) => id)],
+    )).map(({ id }) => id));
+    return { salas: [...delas, ...outras.filter(({ id }) => !encerradas.has(id)).map(semLinha)], semIncus: false };
   }
 
   /** Da última encerrada à primeira, em partes: `antes` é o id da última da parte anterior. */
@@ -230,9 +242,7 @@ export class Salas {
 
   /** Vale no próximo pedido. O gasto pode estar mudando: quem compara é o banco, ao gravar. */
   async mudarTeto(id: string, tetoUsd: unknown): Promise<void> {
-    if (typeof tetoUsd !== 'number' || !Number.isFinite(tetoUsd) || tetoUsd <= 0) {
-      throw new ErroDeTeto('Informe um valor em dólares maior que zero.');
-    }
+    if (!eTetoValido(tetoUsd)) throw new ErroDeTeto(TETO_INVALIDO);
     if (!eIdDeSala(id)) throw new ErroDeAcesso(SALA_NAO_ENCONTRADA);
     const mudadas = await this.d.banco.consultar(
       'UPDATE salas SET teto_usd = $2 WHERE id = $1 AND encerrada_em IS NULL AND gasto_usd < $2::numeric RETURNING id', [id, tetoUsd],
@@ -270,16 +280,12 @@ export class Salas {
     return this.recente;
   }
 
-  private async asDoUsuario(usuario: Usuario, { salas }: Panorama): Promise<SalaDoUsuario[]> {
+  private async asDoUsuario(usuario: Usuario, panorama: Panorama): Promise<SalaDoUsuario[]> {
     const administrador = usuario.papel === 'administrador';
     const linhas = await this.lerAbertas('($1 OR salas.usuario_id = $2)', [administrador, usuario.id]);
-    const porId = new Map(salas.map(({ sala }) => [sala.id, sala]));
-    const delas = linhas.flatMap((linha) => {
-      const sala = porId.get(linha.id);
-      porId.delete(linha.id);
-      return sala ? [juntar(sala, linha)] : [];
-    });
-    return administrador ? [...delas, ...[...porId.values()].map(semLinha)] : delas;
+    const { comLinha, semLinha: outras } = cruzar(linhas, panorama);
+    const delas = comLinha.flatMap(({ linha, sala }) => (sala ? [juntar(sala, linha)] : []));
+    return administrador ? [...delas, ...outras.map(semLinha)] : delas;
   }
 
   /** Todas as etapas cabem num prazo só, contado do pedido. Se não couberem, a sala fica, e pode-se tentar de novo. */
@@ -658,6 +664,14 @@ function protegido(id: string, avisar: () => void): void {
 
 function idsDe({ salas, ocupantes }: Panorama): Set<string> {
   return new Set([...salas.map(({ sala }) => sala.id), ...ocupantes]);
+}
+
+/** O que o banco e o Incus dizem de cada sala, na ordem das linhas, e as que só o Incus conhece. */
+function cruzar(linhas: Linha[], { salas }: Panorama): { comLinha: { linha: Linha; sala?: Sala }[]; semLinha: Sala[] } {
+  const porId = new Map(salas.map(({ sala }) => [sala.id, sala]));
+  const comLinha = linhas.map((linha) => ({ linha, sala: porId.get(linha.id) }));
+  for (const { id } of linhas) porId.delete(id);
+  return { comLinha, semLinha: [...porId.values()] };
 }
 
 function juntar<T extends Pick<Sala, 'id' | 'commit' | 'criadaEm' | 'temposMs'>>(sala: T, linha: Linha) {

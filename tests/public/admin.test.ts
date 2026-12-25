@@ -108,6 +108,7 @@ describe('projetos', () => {
     const { elemento, clicar, enviar, mudancas, pedidos } = await abrir('projetos', {}, { 'POST admin/projetos': { status: 201, dados: { id: 'novo' } } });
     await clicar(elemento('novo-projeto'));
     expect([elemento('projeto').open, elemento('projeto-area-do-id').hidden, elemento('projeto-branch').value]).toEqual([true, false, 'main']);
+    expect(elemento('projeto-repositorio-imagem').hidden).toBe(true); // ainda não há imagem
     expect(elemento('projeto-receita').children.map(({ value }) => value)).toEqual(['receitas/loja.json', 'receitas/outra.json']);
     await enviar('projeto', { id: 'novo', nome: 'Novo', repositorio: 'r', github: 'chave-a', anthropic: 'chave-b', receita: 'receitas/outra.json', tetoPorSalaUsd: '12,50' });
     expect(mudancas()).toEqual([['POST admin/projetos', {
@@ -124,6 +125,8 @@ describe('projetos', () => {
     await clicar(botao('Editar'));
     expect([elemento('projeto-github').value, elemento('projeto-github-dica').textContent]).toEqual(['', 'Cadastrada, termina em ab12. Deixe vazio para manter.']);
     expect([elemento('projeto-area-do-id').hidden, elemento('projeto-tetoPorSalaUsd').value]).toEqual([true, '2,5']);
+    expect(elemento('projeto-repositorio-imagem').hidden).toBe(false);
+    expect(lerPublico('admin.html')).toMatch(/id="projeto-repositorio-imagem">[^<]*refaça a imagem base/);
     await enviar('projeto', { nome: 'Loja nova' });
     expect(mudancas()).toEqual([['PATCH admin/projetos/loja', { nome: 'Loja nova' }]]);
   });

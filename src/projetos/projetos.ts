@@ -5,6 +5,7 @@ import { lerDemonstracao } from '../demonstracao.js';
 import { modeloTemPreco } from '../portao/precos.js';
 import { lerReceita, type Receita } from '../receita.js';
 import type { Cifra } from '../seguranca/cifra.js';
+import { eTetoValido, TETO_INVALIDO } from '../teto.js';
 import type { Usuario } from '../usuarios/usuarios.js';
 
 export interface Projeto {
@@ -100,7 +101,7 @@ export class Projetos {
       if (!atual) throw naoEncontrado();
       if (colunas.length === 0) return paraProjeto(atual);
       // A chave guardada não pode ser enviada a outro repositório, por engano ou por quem usa a sessão de outra pessoa.
-      const mudouDeRepositorio = valores.repositorio !== undefined && valores.repositorio !== atual.repositorio;
+      const mudouDeRepositorio = valores.repositorio !== undefined && !mesmoRepositorio(valores.repositorio, atual.repositorio);
       if (mudouDeRepositorio && atual.github !== null && valores.chave_do_github === undefined) {
         throw new ErroDeProjeto('Você mudou o repositório: informe de novo a chave do GitHub.', 'github');
       }
@@ -151,7 +152,7 @@ export class Projetos {
   async chaves(id: string, repositorio?: string): Promise<{ github: string; anthropic: string }> {
     const linha = await this.ler(id);
     if (!linha) throw naoEncontrado();
-    if (repositorio !== undefined && repositorio !== linha.repositorio) {
+    if (repositorio !== undefined && !mesmoRepositorio(repositorio, linha.repositorio)) {
       throw new ErroDeProjeto(`O repositório do projeto "${id}" mudou enquanto o código era obtido. Tente de novo.`);
     }
     const { github, anthropic } = linha;
@@ -367,6 +368,12 @@ function exigirRepositorio(valor: unknown): string {
   return repositorio;
 }
 
+/** Para o GitHub, maiúsculas e o `.git` do fim não mudam o repositório. Os dois já passaram por `exigirRepositorio`. */
+function mesmoRepositorio(a: string, b: string): boolean {
+  const normalizar = (repositorio: string) => repositorio.toLowerCase().replace(/\.git$/, '');
+  return normalizar(a) === normalizar(b);
+}
+
 function exigirBranch(valor: unknown): string {
   const branch = exigirTexto(valor, 'branch');
   if (branch.length > LIMITE_DA_BRANCH || BRANCH_INVALIDA.test(branch)) {
@@ -382,9 +389,7 @@ function exigirModelo(valor: unknown): string {
 }
 
 function exigirTeto(valor: unknown): number {
-  if (typeof valor !== 'number' || !Number.isFinite(valor) || valor <= 0) {
-    throw new ErroDeProjeto('Informe um valor em dólares maior que zero.', 'tetoPorSalaUsd');
-  }
+  if (!eTetoValido(valor)) throw new ErroDeProjeto(TETO_INVALIDO, 'tetoPorSalaUsd');
   return valor;
 }
 

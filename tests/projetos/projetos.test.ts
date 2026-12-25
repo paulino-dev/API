@@ -117,7 +117,7 @@ describe('validação', () => {
       'config/demonstracao.json', 'receitas/incompleta.json', 'receitas/atalho.json', 'receitas/loja', 4,
     ]],
     ['modelo', [undefined, '', 'claude-x', 'constructor', 4]],
-    ['tetoPorSalaUsd', [undefined, 0, -1, NaN, Infinity, '10', null]],
+    ['tetoPorSalaUsd', [undefined, 0, -1, NaN, Infinity, 1000.01, 1e308, '10', null]],
     ['dadosFicticios', [
       'config/nao-existe.sql', 'config/../fora.sql', 'fora.sql', '../fora.sql', '/etc/hostname', 'config/atalho-para-fora.sql',
       'config/pasta', 'config', 'config/dados.sql\0', 4,
@@ -229,6 +229,24 @@ describe('chaves', () => {
     expect(erro.message).toBe('O repositório do projeto "loja" mudou enquanto o código era obtido. Tente de novo.');
     expect(await projetos.chaves('loja', 'https://github.com/outro/loja')).toEqual({ ...CHAVES, github: 'ghp_outra-chave-falsa-ef56' });
   });
+
+  it('o mesmo repositório, escrito com outras maiúsculas ou sem o `.git`, não exige a chave de novo', async () => {
+    await projetos.criar({ ...DADOS, ...CHAVES });
+    for (const repositorio of ['https://github.com/Exemplo/LOJA.git', 'https://github.com/exemplo/loja', 'https://github.com/exemplo/Loja.GIT']) {
+      expect(await projetos.alterar('loja', { repositorio })).toMatchObject({ repositorio });
+      expect(await projetos.chaves('loja', DADOS.repositorio)).toEqual(CHAVES);
+    }
+  });
+
+  it.each(['exemplo/loja2', 'exemplo/loj', 'exemplo/loja-git', 'exemplo/loja.git.git', 'exemplo2/loja.git', 'exemplo/loja.github', 'loja/exemplo'])(
+    'um repositório de fato diferente exige a chave: %s', async (outro) => {
+      await projetos.criar({ ...DADOS, ...CHAVES });
+      const repositorio = `https://github.com/${outro}`;
+      expect(await campoRecusado(projetos.alterar('loja', { repositorio }))).toBe('github');
+      await expect(projetos.chaves('loja', repositorio)).rejects.toThrow('mudou enquanto o código era obtido');
+      expect((await projetos.obter('loja'))!.repositorio).toBe(DADOS.repositorio);
+    },
+  );
 
   it('com a chave mestra trocada, a lista ainda abre, para poderem ser cadastradas de novo', async () => {
     await projetos.criar({ ...DADOS, ...CHAVES });

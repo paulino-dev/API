@@ -495,11 +495,21 @@ describe('salas', () => {
 });
 
 describe('teto', () => {
+  const FORMATO_DO_TETO = 'Informe um valor em dólares maior que zero e até 1000, escrito como 1000 ou 12,50.';
+
+  it('o maior aceito é US$ 1.000, no projeto e na sala', async () => {
+    const { pedir } = await subir(new GerenteFalso([novaSala({ id: A })]));
+    for (const [caminho, campo] of [['projetos/demo', 'tetoPorSalaUsd'], [`salas/${A}`, 'tetoUsd']] as const) {
+      expect((await pedir('PATCH', caminho, { [campo]: 1000 })).status).toBe(204);
+      expect(semCabecalhos(await pedir('PATCH', caminho, { [campo]: 1000.01 }))).toEqual(comErro(400, FORMATO_DO_TETO, campo));
+    }
+  });
+
   it('precisa ser um valor maior que o gasto, e a sala precisa estar aberta', async () => {
     const { pedir } = await subir(new GerenteFalso([novaSala({ id: A })]));
     await banco.consultar('UPDATE salas SET gasto_usd = 10.004 WHERE id = $1', [A]);
-    for (const tetoUsd of [undefined, '20', 0, -1, null]) {
-      expect(semCabecalhos(await pedir('PATCH', `salas/${A}`, { tetoUsd }))).toEqual(comErro(400, 'Informe um valor em dólares maior que zero.', 'tetoUsd'));
+    for (const tetoUsd of [undefined, '20', 0, -1, null, 1000.01, 1e308]) {
+      expect(semCabecalhos(await pedir('PATCH', `salas/${A}`, { tetoUsd }))).toEqual(comErro(400, FORMATO_DO_TETO, 'tetoUsd'));
     }
     for (const tetoUsd of [10, 10.004]) {
       expect(semCabecalhos(await pedir('PATCH', `salas/${A}`, { tetoUsd })))

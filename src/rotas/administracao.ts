@@ -102,7 +102,7 @@ export const ROTAS_DA_ADMINISTRACAO: Record<string, Record<string, Tratar>> = {
         const { salas: encerradas, haMais } = await salas.encerradas(antes);
         return { dados: { encerradas, haMais } };
       }
-      const { salas: abertas, semIncus } = await salas.abertas(usuario); // antes: a consulta ao Incus encerra as que sumiram
+      const { salas: abertas, semIncus } = await salas.abertas(); // antes: a consulta ao Incus encerra as que sumiram
       const { salas: encerradas, haMais } = await salas.encerradas();
       return {
         dados: {

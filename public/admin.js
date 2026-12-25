@@ -334,6 +334,7 @@ function abrirProjeto(projeto) {
   const novo = !projeto;
   elementos['projeto-area-do-id'].hidden = !novo;
   elementos['projeto-github-repositorio'].hidden = novo;
+  elementos['projeto-repositorio-imagem'].hidden = novo;
   escrever(elementos['projeto-github-dica'], novo ? '' : dicaDaChave(projeto.chaves.github));
   escrever(elementos['projeto-anthropic-dica'], novo ? '' : dicaDaChave(projeto.chaves.anthropic));
   preencherOpcoes(elementos['projeto-receita'], opcoes.receitas, projeto?.receita);

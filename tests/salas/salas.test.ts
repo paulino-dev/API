@@ -409,6 +409,30 @@ describe('o que o Incus diz', () => {
     expect(await linhas()).toMatchObject([{ aberta: true }]);
   });
 
+  it('para o administrador, a que o Incus mostra sem configuração aparece sem estado, e pode ser encerrada', async () => {
+    await inserirSala(ID, ana);
+    const gerente = new GerenteFalso([novaSala({ id: '0000000f', projetoId: '' })]);
+    gerente.ocupantesSemSala = [ID];
+    const { salas } = montar(gerente);
+    const { salas: abertas, semIncus } = await salas.abertas();
+    expect(semIncus).toBe(false);
+    expect(abertas).toMatchObject([{ id: ID, donoNome: 'Ana', projetoNome: 'Demonstração', tetoUsd: 2.5 }, { id: '0000000f', donoNome: 'sem dono' }]);
+    expect(abertas[0]!.estado).toBeUndefined();
+    await salas.encerrar(dono, ID);
+    expect(gerente.destruidas).toEqual([ID]);
+    expect(await linhas()).toMatchObject([{ aberta: false }]);
+  });
+
+  it('a que acabou de ser encerrada não aparece como "sem dono", mesmo que o Incus ainda a mostre', async () => {
+    await inserirSala(ID, ana);
+    const gerente = new GerenteFalso([novaSala(), novaSala({ id: '0000000f', projetoId: '' })]);
+    const { salas } = montar(gerente);
+    expect((await salas.abertas()).salas.map(({ id }) => id)).toEqual([ID, '0000000f']);
+    await banco.consultar('UPDATE salas SET encerrada_em = now()');
+    expect((await salas.abertas()).salas.map(({ id }) => id)).toEqual(['0000000f']);
+    expect(gerente.consultas).toBe(1); // a mesma consulta ao Incus serviu às duas
+  });
+
   it('listagens simultâneas não encerram a sala que está sendo criada', async () => {
     const gerente = new GerenteFalso();
     const { salas } = montar(gerente);
