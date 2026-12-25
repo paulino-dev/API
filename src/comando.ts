@@ -29,7 +29,7 @@ export const executarProcesso: Executor = (programa, argumentos, ambiente, limit
         {
           maxBuffer: LIMITE_DA_SAIDA,
           env: { ...process.env, ...ambiente },
-          timeout: limiteMs,
+          timeout: limiteMs && Math.ceil(limiteMs), // o Node recusa fração, e o que sobra de um prazo costuma ter
           // O `incus exec` repassa o SIGTERM ao comando da VM em vez de terminar.
           killSignal: 'SIGKILL',
         },
@@ -67,7 +67,7 @@ export const gravarSaida: Gravador = async (programa, argumentos, destino, { byt
     // 'wx' só cria: não escreve no que já existe, nem segue um link.
     const arquivo = await open(destino, 'wx', 0o600);
     try {
-      const filho = spawn(programa, argumentos, { stdio: ['ignore', 'pipe', 'pipe'], timeout: ms, killSignal: 'SIGKILL' });
+      const filho = spawn(programa, argumentos, { stdio: ['ignore', 'pipe', 'pipe'], timeout: Math.ceil(ms), killSignal: 'SIGKILL' });
       let erro = '';
       filho.stderr.setEncoding('utf8').on('data', (texto: string) => (erro = (erro + texto).slice(-FIM_DO_ERRO)));
       const fim = new Promise<{ codigo: number | null }>((resolver, rejeitar) => {

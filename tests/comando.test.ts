@@ -65,6 +65,14 @@ describe('executarProcesso', () => {
     expect(() => process.kill(Number(resultado.saida), 0)).toThrow('ESRCH');
   });
 
+  it('aceita um limite com fração de milissegundo, como o que sobra de um prazo', async () => {
+    const limiteMs = 60_000.2451171875;
+    expect(await executarProcesso(process.execPath, ['-e', 'process.stdout.write("ok")'], undefined, limiteMs)).toEqual({ codigo: 0, saida: 'ok', erro: '' });
+    const destino = join(mkdtempSync(join(tmpdir(), 'api-limite-')), 'saida');
+    expect((await gravarSaida(process.execPath, ['-e', ''], destino, { bytes: 10, ms: limiteMs })).codigo).toBe(0);
+    rmSync(join(destino, '..'), { recursive: true });
+  });
+
   it('aceita saídas maiores que o limite padrão do execFile', async () => {
     const resultado = await node('process.stdout.write("a".repeat(4 * 1024 * 1024))');
     expect(resultado.codigo).toBe(0);
