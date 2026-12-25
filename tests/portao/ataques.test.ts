@@ -132,16 +132,18 @@ describe('corpos que pesam', () => {
   it('com elementos demais, 413, sem travar a plataforma nem chamar a Anthropic', async () => {
     const { pedir, recebidos } = await montar();
     const corpo = `{"model":"${OPUS}","a":[${'[],'.repeat(10_000_000)}0]}`;
+    // Em tempo de processador desta linha de execução: por fora, com a máquina carregada, a espera pela vez também conta.
+    const trabalhado = () => { const { user, system } = process.threadCpuUsage(); return (user + system) / 1000; };
     let maior = 0;
-    let ultimo = performance.now();
-    const relogio = setInterval(() => { const agora = performance.now(); maior = Math.max(maior, agora - ultimo); ultimo = agora; }, 5);
+    let ultimo = trabalhado();
+    const relogio = setInterval(() => { const agora = trabalhado(); maior = Math.max(maior, agora - ultimo); ultimo = agora; }, 5);
     await esperar(20);
     maior = 0;
     const respostas = await Promise.all([1, 2, 3, 4, 5, 6].map((i) => pedir(corpo, { sala: i % 2 ? A : B })));
     clearInterval(relogio);
     expect(respostas.map(({ status }) => status)).toEqual([413, 413, 413, 413, 413, 413]);
     expect(respostas[0]!.erro().type).toBe('request_too_large');
-    expect(maior).toBeLessThan(1000); // folga para a máquina carregada: antes eram vários segundos
+    expect(maior).toBeLessThan(1000); // conferidos aqui, os seis levam vários segundos
     expect(recebidos).toEqual([]);
     expect((await pedir()).status).toBe(200);
   }, 60_000);
@@ -206,33 +208,36 @@ describe('corpos que pesam', () => {
     expect((await pedir()).status).toBe(200);
   }, 10_000);
 
-  it('depois de enviado, o corpo não fica na memória enquanto a resposta não vem', async () => {
+  it('depois de enviados, os corpos não ficam na memória enquanto as respostas não vêm', async () => {
     const { setFlagsFromString } = await import('node:v8');
     const { runInNewContext } = await import('node:vm');
+    const { Worker } = await import('node:worker_threads');
     setFlagsFromString('--expose-gc');
     const coletar = runInNewContext('gc') as () => void;
-    const liberar = preso();
-    let chegou = false;
+    const ocupada = () => { coletar(); const { heapUsed, external } = process.memoryUsage(); return heapUsed + external; };
     const TAMANHO = 30 * 1024 * 1024;
-    const { abrir, recebidos } = await montar(async (req, res) => {
-      req.corpo = ''; // o da Anthropic falsa também ocupa
-      chegou = true;
-      return quando(liberar.promise)(req, res);
-    }, {}, {});
-    const antes = process.memoryUsage();
-    const pedido = abrir({ x: 'x'.repeat(TAMANHO) });
-    const resposta = once(pedido, 'response');
-    await vi.waitFor(() => expect(chegou).toBe(true), 10_000);
-    recebidos.length = 0;
-    // A coleta e a entrega ao sistema não têm hora certa: espera, e só o corpo ainda preso faz passar do prazo.
-    await vi.waitFor(() => {
-      coletar();
-      const depois = process.memoryUsage();
-      expect(depois.heapUsed + depois.external - antes.heapUsed - antes.external).toBeLessThan(TAMANHO / 2);
-    }, { timeout: 15_000, interval: 100 });
-    liberar.resolve();
-    ((await resposta) as [IncomingMessage])[0].resume();
-  }, 40_000);
+    // Quem pede e a Anthropic, que nunca responde, ficam noutra linha de execução: a memória medida é só a do portão.
+    const deFora = new Worker(`
+      const http = require('node:http');
+      const { parentPort, workerData: { model, tamanho } } = require('node:worker_threads');
+      const anthropic = http.createServer((req) => req.resume().on('end', () => parentPort.postMessage('chegou')));
+      anthropic.listen(0, '127.0.0.1', () => parentPort.postMessage(anthropic.address().port));
+      parentPort.on('message', (port) => {
+        const corpo = JSON.stringify({ model, stream: true, messages: [], x: 'x'.repeat(tamanho) });
+        http.request({ host: '127.0.0.1', port, path: '/v1/messages', method: 'POST', agent: false }).on('error', () => {}).end(corpo);
+      });
+    `, { eval: true, workerData: { model: OPUS, tamanho: TAMANHO } });
+    encerramentos.push(() => deFora.terminate());
+    const [anthropic] = await once(deFora, 'message');
+    const { porta } = await montar(undefined, { tetoUsd: 1e6 }, { destino: `http://127.0.0.1:${anthropic}` });
+    const antes = ocupada();
+    for (let i = 0; i < 8; i++) {
+      deFora.postMessage(porta[i % 2 ? A : B]);
+      await once(deFora, 'message');
+    }
+    // A coleta não tem hora certa: espera, e só os corpos ainda presos fazem passar do prazo.
+    await vi.waitFor(() => expect(ocupada() - antes).toBeLessThan(TAMANHO / 2), { timeout: 15_000, interval: 100 });
+  }, 60_000);
 });
 
 describe('bytes que não são um pedido', () => {
@@ -518,7 +523,10 @@ describe('o que já foi gerado não se perde', () => {
     expect(saidaDe(m.gastos[A]!)).toBeLessThan(1002 + 0.3 * (performance.now() - inicio));
     await vi.waitFor(() => expect(m.cortadas).toHaveLength(1));
     const pedido = m.abrir();
-    const [fim] = await Promise.race([once(pedido, 'response'), once(pedido, 'close')]) as [IncomingMessage | undefined];
+    // A queda também serve: `once` a tomaria por falha, porque o cliente a informa com 'error'.
+    const fim = await new Promise<IncomingMessage | undefined>((resolver) => {
+      pedido.once('response', resolver).once('close', () => resolver(undefined));
+    });
     if (fim) expect(fim.statusCode).toBe(503);
     expect(m.recebidos).toHaveLength(1);
   });

@@ -2,8 +2,8 @@ import http, { type IncomingMessage, type OutgoingHttpHeaders, type ServerRespon
 import type { Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { comLimite } from '../com-limite.js';
-import { Chamada, mensagemDe, recusar } from './chamada.js';
-import { custoMaximoUsd } from './corpo.ts';
+import { Chamada, mensagemDe, recusar, type DadosDaChamada } from './chamada.js';
+import { custoMaximoUsd, type CorpoPronto } from './corpo.ts';
 import { Interprete } from './interprete.js';
 import { Livro } from './livro.js';
 import { motivoNosCabecalhos } from './regras.js';
@@ -130,7 +130,7 @@ export function criarPortao(d: DependenciasDoPortao): Portao {
   ): Promise<void> {
     const pronto = await interprete.preparar(await lerCorpo(req, tamanho, prazos.corpoMs), modelo);
     if ('motivo' in pronto) return recusar(res, pronto.status, pronto.tipo, pronto.motivo);
-    const { corpo, entradaMaxima, maiorSaida } = pronto;
+    const { entradaMaxima, maiorSaida } = pronto;
     // Lida de novo: enquanto o corpo chegava, outra chamada pode ter gasto o saldo.
     const conta = await ler(salaId);
     const recusa = recusaDaConta(conta);
@@ -145,8 +145,8 @@ export function criarPortao(d: DependenciasDoPortao): Portao {
       return recusar(res, 429, 'rate_limit_error', 'O saldo da sala não cobre outra chamada ao mesmo tempo.', TENTE_DE_NOVO);
     }
     if (cobrada) mesa.reservas.add(reserva);
-    const chamada = new Chamada({
-      ...pronto, corpo, salaId, chave, cobrada, prazos, aoEnviar, url: destino + req.url, cabecalhos: req.headers,
+    const chamada = criarChamada(pronto, {
+      salaId, chave, cobrada, prazos, aoEnviar, url: destino + req.url, cabecalhos: req.headers,
       gravar: (usd) => livro.somar(salaId, usd),
       // A entrada já está no gasto. O preço da saída pode depender do tamanho dela.
       aoContarEntrada: () => (reserva.usd -= custoMaximoUsd(modelo, entradaMaxima, 0)),
@@ -217,6 +217,16 @@ export function criarPortao(d: DependenciasDoPortao): Portao {
     },
     fechar,
   };
+}
+
+/**
+ * Uma função comum, que apaga o corpo de `pronto`: suspensa até a resposta terminar, uma `async` guardaria na memória
+ * tudo o que passou pelas variáveis dela.
+ */
+function criarChamada(pronto: Omit<CorpoPronto, 'corpo'> & { corpo?: Uint8Array }, dados: Omit<DadosDaChamada, keyof CorpoPronto>, res: ServerResponse): Chamada {
+  const { corpo, ...medidas } = pronto;
+  pronto.corpo = undefined;
+  return new Chamada({ ...medidas, ...dados, corpo }, res);
 }
 
 type RecusaDaConta = [status: number, tipo: string, motivo: string, cabecalhos?: OutgoingHttpHeaders];

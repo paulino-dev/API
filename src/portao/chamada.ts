@@ -47,21 +47,7 @@ export class Chamada {
   /** Termina com a conta fechada. */
   async levar(): Promise<void> {
     const { d, res } = this;
-    const beta = d.cabecalhos['anthropic-beta'];
-    const betas = [beta ?? []].flat().join(',');
-    const { request } = d.url.startsWith('https:') ? https : http;
-    const pedido = (this.pedido = request(d.url, {
-      method: 'POST',
-      timeout: d.prazos.silencioMs,
-      headers: {
-        ...semOsDaConexao(d.cabecalhos, CREDENCIAIS),
-        'x-api-key': d.chave, 'accept-encoding': 'identity', 'content-length': d.corpo!.length,
-        // Sem ela, quem interrompe um pensamento não deixa saber quanto ele custou.
-        ...(d.cobrada && !betas.includes(ESTIMATIVA_DO_PENSAMENTO) && {
-          'anthropic-beta': betas ? `${betas},${ESTIMATIVA_DO_PENSAMENTO}` : ESTIMATIVA_DO_PENSAMENTO,
-        }),
-      },
-    }));
+    const pedido = (this.pedido = this.abrirPedido());
     pedido.on('error', () => {}); // quem espera a resposta, ou a lê, recebe a falha
     pedido.on('timeout', () => this.cancelar('a Anthropic parou de responder', 'máxima'));
     pedido.once('finish', () => {
@@ -70,8 +56,7 @@ export class Chamada {
     }).once('close', d.aoEnviar);
     if (res.destroyed) return void pedido.destroy();
     res.once('close', () => !res.writableFinished && this.abandonar());
-    pedido.end(d.corpo);
-    d.corpo = undefined;
+    this.enviarCorpo(pedido);
 
     try {
       const [resposta] = (await once(pedido, 'response')) as [IncomingMessage];
@@ -88,6 +73,32 @@ export class Chamada {
       for (const espera of Object.values(this.esperas)) clearTimeout(espera);
       await this.fecharConta();
     }
+  }
+
+  private abrirPedido(): http.ClientRequest {
+    const { d } = this;
+    const beta = d.cabecalhos['anthropic-beta'];
+    const betas = [beta ?? []].flat().join(',');
+    const { request } = d.url.startsWith('https:') ? https : http;
+    return request(d.url, {
+      method: 'POST',
+      timeout: d.prazos.silencioMs,
+      headers: {
+        ...semOsDaConexao(d.cabecalhos, CREDENCIAIS),
+        'x-api-key': d.chave, 'accept-encoding': 'identity', 'content-length': d.corpo!.length,
+        // Sem ela, quem interrompe um pensamento não deixa saber quanto ele custou.
+        ...(d.cobrada && !betas.includes(ESTIMATIVA_DO_PENSAMENTO) && {
+          'anthropic-beta': betas ? `${betas},${ESTIMATIVA_DO_PENSAMENTO}` : ESTIMATIVA_DO_PENSAMENTO,
+        }),
+      },
+    });
+  }
+
+  /** Fora de `levar`, como `abrirPedido`: suspensa até o fim da resposta, ela guardaria o corpo na memória. */
+  private enviarCorpo(pedido: http.ClientRequest): void {
+    const { corpo } = this.d;
+    this.d.corpo = undefined;
+    pedido.end(corpo);
   }
 
   /** A sala não quer mais a resposta. O que ela já custou ainda precisa ser conhecido. */
