@@ -1,7 +1,7 @@
 {
-  "id": "atividades",
-  "nome": "Atividades Jurídicas",
-  "repositorio": "https://github.com/paulino-dev/SIstemaControleAtividadesJuridicas.git",
+  "id": "exemplo",
+  "nome": "Projeto de Exemplo",
+  "repositorio": "https://github.com/sua-organizacao/seu-repositorio.git",
   "branch": "main",
   "receita": "receitas/atividades-juridicas.json",
   "modelo": "claude-opus-5-6",

@@ -54,6 +54,7 @@ const ORDEM = 'ORDER BY lower(projetos.nome), projetos.id';
 const OBRIGATORIOS = ['id', 'nome', 'repositorio', 'branch', 'receita', 'modelo', 'tetoPorSalaUsd'] as const;
 const FORMATO_DO_ID = /^[a-z0-9-]{1,20}$/; // entra no nome da instância Incus
 const LIMITE_DO_NOME = 100;
+const LIMITE_DA_BRANCH = 200;
 // Só o GitHub, e com https: o token do projeto é enviado a este endereço.
 const FORMATO_DO_REPOSITORIO = /^https:\/\/github\.com\/[A-Za-z0-9][\w-]*\/(?!\.{1,2}$)[\w.-]+$/;
 // O que o git recusa num nome de branch (git-check-ref-format), e o `-` inicial, que ele leria como opção.
@@ -328,7 +329,7 @@ function exigirNome(valor: unknown): string {
 }
 
 function exigirRepositorio(valor: unknown): string {
-  const repositorio = exigirTexto(valor, 'repositorio');
+  const repositorio = exigirTexto(valor, 'repositorio').replace(/\/$/, ''); // copiado do navegador, pode vir com a barra
   if (!FORMATO_DO_REPOSITORIO.test(repositorio)) {
     throw new ErroDeProjeto(
       'Informe o endereço do repositório no GitHub, sem credenciais, como https://github.com/organizacao/repositorio.git.',
@@ -340,7 +341,9 @@ function exigirRepositorio(valor: unknown): string {
 
 function exigirBranch(valor: unknown): string {
   const branch = exigirTexto(valor, 'branch');
-  if (BRANCH_INVALIDA.test(branch)) throw new ErroDeProjeto('Informe um nome de branch válido, como "main".', 'branch');
+  if (branch.length > LIMITE_DA_BRANCH || BRANCH_INVALIDA.test(branch)) {
+    throw new ErroDeProjeto(`Informe um nome de branch válido, como "main", de até ${LIMITE_DA_BRANCH} caracteres.`, 'branch');
+  }
   return branch;
 }
 

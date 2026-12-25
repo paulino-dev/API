@@ -105,12 +105,12 @@ describe('validação', () => {
     ['nome', [undefined, '', '  ', 'n'.repeat(101), 'a\0b', 4]],
     ['repositorio', [
       undefined, '', '--upload-pack=x', 'loja', '/tmp/loja', 'http://github.com/exemplo/loja', 'ext::sh -c x',
-      'https://github.com/exemplo', 'https://github.com/exemplo/..', 'https://segredo-inventado@github.com/exemplo/loja',
+      'https://github.com/exemplo', 'https://github.com/exemplo/', 'https://github.com/exemplo/loja//', 'https://github.com/exemplo/..', 'https://segredo-inventado@github.com/exemplo/loja',
       'https://exemplo.com/exemplo/loja.git', 'https://github.com/exemplo/loja.git?x=1', 'https://github.com/exemplo/loja\nx',
     ]],
     ['branch', [
       undefined, '', '-b', '--mirror', 'a b', 'a..b', 'a:b', 'a~1', 'a^', 'a?', 'a*', 'a[', 'a\\b', 'a@{1}', '@', '/a', 'a/',
-      'a//b', '.a', 'a/.b', 'a.', 'a.lock', 'a.lock/b', 'a\0b', 4,
+      'a//b', 'b'.repeat(201), '.a', 'a/.b', 'a.', 'a.lock', 'a.lock/b', 'a\0b', 4,
     ]],
     ['receita', [
       undefined, '', 'receitas/nao-existe.json', 'receitas/../config/demonstracao.json', '../receitas/loja.json',
@@ -144,11 +144,14 @@ describe('validação', () => {
   it('aceita as formas comuns de repositório, branch e caminho', async () => {
     await projetos.criar(DADOS);
     for (const mudanca of [
-      { repositorio: 'https://github.com/exemplo-2/Loja.Nova_x' }, { branch: 'feat/tela-de-ação#12' }, { branch: 'v1.2' },
+      { repositorio: 'https://github.com/exemplo-2/Loja.Nova_x' }, { branch: 'feat/tela-de-ação#12' }, { branch: 'v1.2' }, { branch: 'b'.repeat(200) },
       { dadosFicticios: 'config/atalho-para-dentro.sql' }, { modelo: 'claude-haiku-5-5' },
     ]) {
       expect(await projetos.alterar('loja', mudanca)).toMatchObject(mudanca);
     }
+    // Copiado da barra de endereços do navegador.
+    expect(await projetos.alterar('loja', { repositorio: ' https://github.com/exemplo/loja/ ' }))
+      .toMatchObject({ repositorio: 'https://github.com/exemplo/loja' });
     expect((await projetos.alterar('loja', { dadosFicticios: './config/dados.sql' })).dadosFicticios).toBe('config/dados.sql');
   });
 
@@ -158,6 +161,20 @@ describe('validação', () => {
     expect(await campoRecusado(projetos.alterar('loja', { receita: 'receitas/sem-dados.json' }))).toBe('dadosFicticios');
     await projetos.alterar('loja', { receita: 'receitas/sem-dados.json', dadosFicticios: null });
     expect(await campoRecusado(projetos.alterar('loja', { dadosFicticios: 'config/dados.sql' }))).toBe('dadosFicticios');
+  });
+
+  it('a troca da receita e a dos dados fictícios, ao mesmo tempo, nunca ficam as duas', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await projetos.criar({ ...DADOS, dadosFicticios: null });
+    for (let i = 0; i < 40; i++) {
+      await projetos.alterar('loja', { receita: DADOS.receita, dadosFicticios: null });
+      const trocas = [{ receita: 'receitas/sem-dados.json' }, { dadosFicticios: DADOS.dadosFicticios }];
+      if (i % 2) trocas.reverse();
+      const resultados = await Promise.allSettled(trocas.map((troca) => projetos.alterar('loja', troca)));
+      expect(resultados.map(({ status }) => status).sort(), `rodada ${i}`).toEqual(['fulfilled', 'rejected']);
+      const { receita, dadosFicticios } = (await projetos.obter('loja'))!;
+      expect(receita === 'receitas/sem-dados.json' && dadosFicticios !== undefined, `rodada ${i}`).toBe(false);
+    }
   });
 
   it('script sem aplicarDados na receita é recusado; o contrário só avisa, e a etapa fica de fora', () => {

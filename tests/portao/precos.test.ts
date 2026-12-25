@@ -36,6 +36,16 @@ describe('custoUsd', () => {
     expect(() => custoUsd(modelo, nada)).toThrow(`"${modelo}"`);
   });
 
+  it.each<[string, unknown]>([
+    ['ausente', undefined], ['nulo', null], ['negativo', -1], ['NaN', NaN], ['infinito', Infinity], ['texto', '4'],
+  ])('recusa um campo %s, em vez de devolver um custo errado', (_caso, valor) => {
+    for (const campo of Object.keys(nada)) {
+      const uso = { ...nada, [campo]: valor } as Uso;
+      for (const modelo of ['claude-opus-5-6', 'claude-haiku-5-5']) expect(() => custoUsd(modelo, uso)).toThrow(`"${campo}"`);
+      expect(() => custoUsd('claude-x', uso)).toThrow('"claude-x"'); // o modelo é conferido primeiro
+    }
+  });
+
   it('conhece os dois modelos da plataforma', () => {
     expect(['claude-opus-5-6', 'claude-haiku-5-5'].every(modeloTemPreco)).toBe(true);
   });
