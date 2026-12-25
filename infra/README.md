@@ -60,6 +60,8 @@ Preencha os dois arquivos; nenhum deles é versionado. No `.env`, `ANTHROPIC_API
 
 **Dados fictícios.** Dois arquivos, apontados no `config/projeto.json`, fazem toda sala abrir preenchida: `dadosFicticios`, um script SQL aplicado depois que a aplicação cria as tabelas (com o `aplicarDados` da receita; use uma transação só), e `demonstracao`, os usuários que a tela mostra em "Entrar como" e com que o agente fotografa a aplicação. Eles não são versionados porque revelam o banco e os usuários do projeto: crie o `.sql` a partir das tabelas do projeto, só com dados inventados, e copie `config/demonstracao.exemplo.json` para `config/demonstracao.json`, ajustando a tela de entrada (seletores CSS) e os usuários que o script cria. Sem eles, apague as duas linhas do `config/projeto.json`, e a sala abre com o banco vazio. Uma mudança no `demonstracao.json` vale depois de reiniciar a plataforma.
 
+**Banco.** `API_BANCO` também precisa estar preenchida desde já: sem ela, nem a imagem base é construída. A seção 4 diz como escolher a senha e subir o banco, que só é usado a partir dali.
+
 ```bash
 npm run imagem-base
 ```
@@ -157,7 +159,7 @@ incus storage delete api
 
 O Incus, o QEMU e o ZFS continuam instalados. Fora do Incus, sobra o seguinte:
 
-**A pasta de dados.** `dados/`, na raiz do repositório (ou a pasta de `API_DADOS` no `.env`), guarda uma cópia do código privado do projeto e as conversas das salas. Apague-a:
+**A pasta de dados.** `dados/`, na raiz do repositório (ou a pasta de `API_DADOS` no `.env`), guarda uma cópia do código privado do projeto, as conversas das salas e a `chave-mestra`. **Apagar só a pasta, mantendo o banco, inutiliza as chaves cadastradas nele**: elas só podem ser lidas com essa chave mestra. Para apagar tudo, siga também com o banco, logo abaixo:
 
 ```bash
 rm -rf dados

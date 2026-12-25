@@ -15,9 +15,10 @@ export async function resumirSenha(senha: string): Promise<string> {
 
 export async function conferirSenha(senha: string, resumo: string): Promise<boolean> {
   const partes = FORMATO.exec(resumo);
-  if (!partes) throw new Error('O resumo da senha é inválido.');
+  const esperada = Buffer.from(partes?.[5] ?? '', 'base64');
+  // Uma chave truncada pode decodificar para zero bytes, e a comparação de duas vazias aceitaria qualquer senha.
+  if (!partes || esperada.length !== BYTES_DA_CHAVE) throw new Error('O resumo da senha é inválido.');
   const [N, r, p] = partes.slice(1, 4).map(Number);
-  const esperada = Buffer.from(partes[5], 'base64');
   const chave = await derivar(senha, Buffer.from(partes[4], 'base64'), esperada.length, { N, r, p });
   return timingSafeEqual(chave, esperada);
 }

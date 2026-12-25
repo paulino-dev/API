@@ -31,7 +31,11 @@ describe('senha', () => {
     expect(await conferirSenha('outra', resumo)).toBe(false);
   });
 
-  it.each(['', 'texto', 'scrypt$32768$8$3$c2Fs$'])('resumo inválido é erro, e não senha errada: "%s"', async (resumo) => {
+  it.each([
+    '', 'texto', 'scrypt$32768$8$3$c2Fs$',
+    'scrypt$1024$8$1$c2Fs$A', // a chave decodifica para zero bytes, e duas vazias seriam iguais
+    'scrypt$1024$8$1$c2Fs$c2Fs',
+  ])('resumo inválido é erro, e não senha errada: "%s"', async (resumo) => {
     await expect(conferirSenha('x', resumo)).rejects.toThrow('O resumo da senha é inválido.');
   });
 });

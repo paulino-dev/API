@@ -5,22 +5,23 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { abrirBanco, type Banco } from '../../src/banco/banco.js';
 import { criarEsquemaDeTeste, type EsquemaDeTeste } from '../apoio/banco-de-teste.js';
 
-let esquema: EsquemaDeTeste;
+let esquema: EsquemaDeTeste | undefined; // sem o banco no ar, nem chega a existir
 let pasta: string;
 let abertos: Banco[];
 beforeEach(async () => {
   abertos = [];
+  esquema = undefined;
   pasta = mkdtempSync(join(tmpdir(), 'api-migracoes-'));
   esquema = await criarEsquemaDeTeste();
 });
 afterEach(async () => {
   rmSync(pasta, { recursive: true, force: true });
   await Promise.all(abertos.map((banco) => banco.fechar()));
-  await esquema.apagar();
+  await esquema?.apagar();
 });
 
 async function abrir(pastaDeMigracoes?: string): Promise<Banco> {
-  const banco = await abrirBanco(esquema.url, pastaDeMigracoes);
+  const banco = await abrirBanco(esquema!.url, pastaDeMigracoes);
   abertos.push(banco);
   return banco;
 }
