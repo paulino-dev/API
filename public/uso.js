@@ -1,3 +1,5 @@
+import { lerResposta } from './resposta.js';
+
 const INTERVALO_MS = 60_000;
 const ESPERA_DA_FALHA_MS = 5000;
 const LIMITE_DO_AVISO_MS = 10_000;
@@ -36,5 +38,6 @@ async function enviarUso(id) {
   const resposta = await fetch(`${location.origin}/_plataforma/api/sala/uso?sala=${id}`, {
     method: 'POST', keepalive: true, signal: AbortSignal.timeout(LIMITE_DO_AVISO_MS),
   });
-  if (resposta.status >= 500) throw new Error('O aviso não foi aceito.');
+  const { status } = await lerResposta(resposta);
+  if (status >= 500) throw new Error('O aviso não foi aceito.');
 }

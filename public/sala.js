@@ -3,6 +3,7 @@ import { montarCabecalho } from './cabecalho.js';
 import { criarChat } from './chat.js';
 import { entrarNaAplicacao } from './entrar.js';
 import { escrever } from './escrever.js';
+import { lerResposta } from './resposta.js';
 import { avisoDaConsulta, enderecoDaSala, etapaAparece, idDaSala, INICIO, nomeDaTela } from './sala-estado.js';
 import { formatarTempo, tempoDaEtapaCorrente } from './sala-tempo.js';
 import { acompanharUso } from './uso.js';
@@ -318,9 +319,9 @@ async function buscarUsuarios(id) {
     const resposta = await fetch(`${API}/sala/demonstracao?sala=${id}`, {
       cache: 'no-store', signal: AbortSignal.timeout(LIMITE_DA_CONSULTA_MS),
     });
-    if (resposta.status === 404) return; // o arquivo do projeto não pôde ser lido, e insistir não o traz
-    if (!resposta.ok) throw new Error();
-    const demonstracao = await resposta.json();
+    const { ok, status, dados: demonstracao } = await lerResposta(resposta);
+    if (status === 404) return; // o arquivo do projeto não pôde ser lido, e insistir não o traz
+    if (!ok) throw new Error();
     if (id !== salaDaDemonstracao) return;
     demonstracaoDaSala = demonstracao;
     elementos.usuarios.replaceChildren(...demonstracao.usuarios.map(criarUsuario));

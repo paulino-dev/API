@@ -1,7 +1,7 @@
 import { agora, encerrarSala, motivoDaFalha, pedir } from './api.js';
 import { montarCabecalho } from './cabecalho.js';
 import { escrever } from './escrever.js';
-import { montarInicio, novidades, ultimoUso } from './inicio-estado.js';
+import { montarInicio, nomeLido, novidades, ultimoUso } from './inicio-estado.js';
 import { avisoDaConsulta, enderecoDaSala } from './sala-estado.js';
 
 const INTERVALO_CRIANDO_MS = 3000;
@@ -102,8 +102,14 @@ async function agir(descricao, operacao) {
   desenhar();
   // O botão usado perde o foco ao ser desabilitado, e pode ter sumido.
   if (document.activeElement !== document.body) return;
-  if (origem?.isConnected && !origem.disabled) origem.focus();
+  const destino = origem?.isConnected ? origem : botaoPrincipal(origem?.dataset.sala);
+  if (destino && !destino.disabled) destino.focus();
   if (document.activeElement === document.body) elementos.titulo.focus();
+}
+
+/** O que a sala oferece agora, se ela ainda estiver na lista. */
+function botaoPrincipal(id) {
+  return itens.get(id)?.botoes.values().next().value;
 }
 
 /** A ação fica em andamento até a página sair. */
@@ -166,26 +172,27 @@ function desenharSalas() {
     if (comFoco?.isConnected && comFoco !== document.activeElement) comFoco.focus(); // mudar de lugar tira o foco
   }
   elementos.salas.hidden = salas.length === 0;
-  if (comFoco && !comFoco.isConnected && !ocupada) elementos.titulo.focus();
+  if (comFoco && !comFoco.isConnected && !ocupada) (botaoPrincipal(comFoco.dataset.sala) ?? elementos.titulo).focus();
 }
 
 function criarItem() {
   const criar = (nome, classe) => Object.assign(document.createElement(nome), { className: classe });
-  const [linha, dados, projeto, situacao, uso, equipe, motivo, acoes] = [
-    criar('li', ''), criar('div', ''), criar('h2', ''), criar('p', 'situacao'), criar('p', 'uso'), criar('p', 'para-equipe'),
+  const [linha, dados, projeto, abertura, situacao, uso, equipe, motivo, acoes] = [
+    criar('li', ''), criar('div', ''), criar('h2', ''), criar('p', 'abertura-da-sala'), criar('p', 'situacao'), criar('p', 'uso'), criar('p', 'para-equipe'),
     criar('pre', 'motivo'), criar('div', 'acoes'),
   ];
   motivo.tabIndex = 0;
   motivo.setAttribute('role', 'region');
   motivo.setAttribute('aria-label', 'Motivo da falha');
-  dados.append(projeto, situacao, uso, equipe, motivo);
+  dados.append(projeto, abertura, situacao, uso, equipe, motivo);
   linha.append(dados, acoes);
-  return { linha, projeto, situacao, uso, equipe, motivo, acoes, botoes: new Map() };
+  return { linha, projeto, abertura, situacao, uso, equipe, motivo, acoes, botoes: new Map() };
 }
 
 function desenharItem(item, sala) {
   item.linha.dataset.estado = sala.estado;
   escrever(item.projeto, sala.projeto);
+  escrever(item.abertura, sala.abertura.replace(/^./, (letra) => letra.toUpperCase()));
   escrever(item.situacao, sala.situacao);
   const uso = ultimoUso(sala.usadaEm, agora());
   escrever(item.uso, uso && `Último uso: ${uso}`);
@@ -204,8 +211,23 @@ function desenharItem(item, sala) {
       item.acoes.append(botao);
     }
     const botao = item.botoes.get(acao);
-    botao.disabled = ocupada;
+    escrever(botao.querySelector('span'), `: ${nomeLido(sala)}`);
+    if (ACOES[acao].agir) botao.disabled = ocupada;
+    else habilitarLink(botao, !ocupada && enderecoDaSala(sala.id));
     botao.className = acao === sala.acoes[0] ? 'botao principal' : 'botao';
+  }
+}
+
+/** O link não tem `disabled`: sem endereço, nada o abre, e o `tabindex` mantém nele o foco do teclado. */
+function habilitarLink(link, endereco) {
+  if (endereco) {
+    link.href = endereco;
+    for (const atributo of ['aria-disabled', 'role', 'tabindex']) link.removeAttribute(atributo);
+  } else {
+    link.setAttribute('tabindex', '0');
+    link.setAttribute('role', 'link');
+    link.setAttribute('aria-disabled', 'true');
+    link.removeAttribute('href');
   }
 }
 
@@ -214,14 +236,12 @@ function criarBotao(acao, sala) {
   const botao = document.createElement(aoClicar ? 'button' : 'a');
   const deQual = document.createElement('span');
   deQual.className = 'so-leitor';
-  deQual.textContent = `: ${sala.projeto}`;
+  botao.dataset.sala = sala.id;
   botao.append(rotulo, deQual);
   if (aoClicar) {
     botao.type = 'button';
     // A sala de agora: o estado dela pode ter mudado desde que o botão foi criado.
     botao.addEventListener('click', () => aoClicar(inicio.salas.find(({ id }) => id === sala.id) ?? sala));
-  } else {
-    botao.href = enderecoDaSala(sala.id);
   }
   return botao;
 }

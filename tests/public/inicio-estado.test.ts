@@ -35,6 +35,29 @@ describe('as salas', () => {
   });
 });
 
+describe('salas do mesmo projeto', () => {
+  const as = (minuto: number, segundo = 0) => new Date(2026, 11, 25, 9, minuto, segundo).toISOString();
+  const aberturas = (...salas: ReturnType<typeof sala>[]) => montar({ salas }).salas.map(({ abertura }: { abertura: string }) => abertura);
+
+  it('só elas levam a data de abertura', () => {
+    expect(aberturas(sala({ criadaEm: as(5) }))).toEqual(['']);
+    expect(aberturas(sala({ criadaEm: as(5) }), sala({ criadaEm: as(7) }), sala({ projetoId: 'b', criadaEm: as(5) })))
+      .toEqual(['aberta em 25/12/2026 às 09:05', 'aberta em 25/12/2026 às 09:07', '']);
+    expect(aberturas(sala({ criadaEm: as(5) }), sala({ criadaEm: as(5), minha: false }))).toEqual(['']);
+  });
+
+  it('no mesmo minuto, também os segundos; sem a data gravada, diz isso', () => {
+    expect(aberturas(sala({ criadaEm: as(5, 1) }), sala({ criadaEm: as(5, 9) })))
+      .toEqual(['aberta em 25/12/2026 às 09:05:01', 'aberta em 25/12/2026 às 09:05:09']);
+    expect(aberturas(sala({ criadaEm: '' }), sala({ criadaEm: as(5) }))).toEqual(['sem data de abertura', 'aberta em 25/12/2026 às 09:05']);
+  });
+
+  it('a novidade diz de qual delas é', () => {
+    const [antes, depois] = ['criando', 'pronta'].map((estado) => montar({ salas: [sala({ id: '1', estado, criadaEm: as(5) }), sala({ id: '2', criadaEm: as(7) })] }).salas);
+    expect(novidades(antes, depois)).toBe('Loja, aberta em 25/12/2026 às 09:05: Pronta para usar.');
+  });
+});
+
 describe('abrir', () => {
   it('nenhuma sala: diz isso e oferece abrir', () => {
     expect(montar({ salas: [] })).toMatchObject({ mensagem: 'Você não tem nenhuma sala aberta.', projetos: PROJETOS, vagas: '' });
@@ -69,7 +92,7 @@ it.each([
 it('sem a data, não diz nada', () => expect(ultimoUso('', 0)).toBe(''));
 
 it('novidades: só o que mudou desde a última vez, para o leitor de tela', () => {
-  const estados = (...lista: string[]) => montar({ salas: lista.map((estado, i) => sala({ id: `${i}`, estado, projetoNome: `P${i}` })) }).salas;
+  const estados = (...lista: string[]) => montar({ salas: lista.map((estado, i) => sala({ id: `${i}`, estado, projetoId: `p${i}`, projetoNome: `P${i}` })) }).salas;
   expect(novidades(undefined, estados('pronta'))).toBe('');
   expect(novidades(estados('pronta'), estados('pronta'))).toBe('');
   expect(novidades(estados('criando', 'pronta'), estados('pronta', 'pausada'))).toBe('P0: Pronta para usar. P1: Pausada por falta de uso.');

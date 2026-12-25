@@ -16,9 +16,11 @@ const SEM_VAGA = 'Todas as vagas estão ocupadas agora. Assim que uma ficar livr
 
 /** A partir da resposta de `api/salas`. O administrador recebe também as salas dos outros, que não são daqui. */
 export function montarInicio({ salas, projetos, semVaga }) {
-  const minhas = salas.filter(({ minha }) => minha).map((sala) => ({
+  const daPessoa = salas.filter(({ minha }) => minha);
+  const minhas = daPessoa.map((sala) => ({
     id: sala.id, projetoId: sala.projetoId, projeto: sala.projetoNome, estado: sala.estado, usadaEm: sala.usadaEm,
     ...SITUACOES[sala.estado],
+    abertura: aberturaParaDistinguir(sala, daPessoa),
     paraEquipe: paraEquipe(sala), motivo: sala.motivoDaFalha ?? '',
   }));
   const semProjeto = projetos.length === 0;
@@ -28,6 +30,29 @@ export function montarInicio({ salas, projetos, semVaga }) {
     mensagem: minhas.length > 0 ? '' : semProjeto ? SEM_PROJETO : SEM_SALA,
     vagas: semVaga && !semProjeto ? SEM_VAGA : '',
   };
+}
+
+/** Só com mais de uma do mesmo projeto: o nome dele não diz qual é qual. */
+function aberturaParaDistinguir(sala, salas) {
+  const { projetoId, criadaEm } = sala;
+  const outras = salas.filter((outra) => outra !== sala && outra.projetoId === projetoId);
+  if (outras.length === 0) return '';
+  if (Number.isNaN(Date.parse(criadaEm))) return 'sem data de abertura';
+  const texto = dataEHora(criadaEm);
+  const repetida = outras.some((outra) => dataEHora(outra.criadaEm) === texto);
+  return `aberta em ${repetida ? dataEHora(criadaEm, true) : texto}`;
+}
+
+function dataEHora(iso, comSegundos = false) {
+  const data = new Date(iso);
+  const juntar = (separador, ...numeros) => numeros.map((numero) => String(numero).padStart(2, '0')).join(separador);
+  const hora = juntar(':', data.getHours(), data.getMinutes(), ...(comSegundos ? [data.getSeconds()] : []));
+  return `${juntar('/', data.getDate(), data.getMonth() + 1, data.getFullYear())} às ${hora}`;
+}
+
+/** Como o leitor de tela diz de que sala se trata. */
+export function nomeLido({ projeto, abertura }) {
+  return abertura ? `${projeto}, ${abertura}` : projeto;
 }
 
 /** Vazio para o cliente: a plataforma nem lhe manda estes dados. */
@@ -55,6 +80,6 @@ export function novidades(antes, depois) {
   const estados = new Map(antes?.map(({ id, estado }) => [id, estado]));
   return depois
     .filter(({ id, estado }) => estados.has(id) && estados.get(id) !== estado)
-    .map(({ projeto, situacao }) => `${projeto}: ${situacao}`)
+    .map((sala) => `${nomeLido(sala)}: ${sala.situacao}`)
     .join(' ');
 }

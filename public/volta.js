@@ -1,6 +1,6 @@
 const INICIO = '/_plataforma/';
 const ENTRADA = '/_plataforma/entrar.html';
-const API = '/_plataforma/api/'; // responde dados, e não páginas
+const API = '/_plataforma/api'; // responde dados, e não páginas
 
 /**
  * Para onde ir depois de entrar. Quem monta o link escolhe a `volta`: só vale um caminho daqui, que comece por uma
@@ -11,7 +11,23 @@ export function destinoDaVolta(consulta, origem) {
   const inicio = origem + INICIO;
   if (!/^\/(?![/\\])/.test(volta) || !URL.canParse(volta, origem)) return inicio;
   const destino = new URL(volta, origem); // tira tabulações e quebras de linha, que esconderiam a segunda barra
-  return destino.origin === origem && destino.pathname !== ENTRADA && !destino.pathname.startsWith(API) ? destino.href : inicio;
+  const caminho = semDisfarce(destino.pathname);
+  return destino.origin === origem && caminho !== ENTRADA && !caminho.startsWith(API) ? destino.href : inicio;
+}
+
+/** O caminho sem codificação, até a repetida, e sem barras de sobra. A malformada fica como está, em vez de lançar. */
+function semDisfarce(pathname) {
+  let caminho = pathname;
+  for (let antes; antes !== caminho;) {
+    antes = caminho;
+    caminho = caminho.replace(/%[0-7][0-9a-f]/gi, (codigo) => String.fromCharCode(parseInt(codigo.slice(1), 16)));
+  }
+  const partes = [];
+  for (const parte of caminho.split(/[\\/]+/)) {
+    if (parte === '..') partes.pop();
+    else if (parte && parte !== '.') partes.push(parte);
+  }
+  return `/${partes.join('/')}`.toLowerCase();
 }
 
 export function enderecoDaEntrada({ pathname, search }) {

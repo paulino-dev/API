@@ -56,7 +56,7 @@ export class GerenteFalso implements GerenteDeSalas {
     const atual = this.salas.find((sala) => sala.id === id)?.estado;
     if (atual !== estado) throw new Error(`A sala ${id} está ${atual ?? 'encerrada'}, e não ${estado}.`);
   }
-  async destruir(id: string) {
+  async destruir(id: string, _limiteMs?: number) {
     this.destruidas.push(id);
     this.salas = this.salas.filter((sala) => sala.id !== id);
   }

@@ -13,7 +13,10 @@ afterEach(() => {
 });
 const passar = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 const MINUTO = 60_000;
-type Respostas = Record<string, { status?: number; dados?: unknown }>;
+type Respostas = Record<string, { status?: number; dados?: unknown; texto?: string }>;
+// Com a plataforma fora do ar, quem responde é o túnel, em HTML; e a primeira visita recebe a página de aviso dele.
+const TUNEL_CAIDO = { status: 404, texto: '<!DOCTYPE html><p>Tunnel not found</p>' };
+const AVISO_DO_TUNEL = { status: 200, texto: '<!DOCTYPE html><p>You are about to visit</p>' };
 const NAO_ENCONTRADA = { status: 404, dados: { erro: 'Sala não encontrada.' } };
 const INDISPONIVEL = 'Esta sala não está disponível. Ela pode ter sido encerrada.';
 
@@ -119,6 +122,59 @@ describe('sala.js', () => {
     expect(elemento('estado').textContent).toBe(INDISPONIVEL);
   });
 
+  it.each([['404 do túnel', TUNEL_CAIDO], ['401 de outro servidor', { status: 401, texto: 'Unauthorized' }], ['200 da página de aviso', AVISO_DO_TUNEL]])(
+    '%s não é a plataforma dizendo que a sala acabou: a tela fica, e continua tentando', async (_caso, resposta) => {
+      const respostas: Respostas = {};
+      const { elemento, quadro, local } = await abrir('pronta', { respostas });
+      respostas['GET sala?sala=0a1b2c3d'] = resposta;
+      await passar(5000);
+      expect([elemento('estado').textContent, elemento('chat').hidden]).toEqual(['Pronta', false]);
+      expect(quadro()).not.toBeNull();
+      expect(elemento('conexao').textContent).toBe('Sem conexão com a plataforma. Tentando de novo…');
+      expect(local.replace).not.toHaveBeenCalled();
+      delete respostas['GET sala?sala=0a1b2c3d'];
+      await passar(5000);
+      expect(elemento('conexao').textContent).toBe('');
+    });
+
+  it('o 404 do túnel logo ao abrir também não é definitivo', async () => {
+    const respostas: Respostas = { 'POST salas/0a1b2c3d/entrar': TUNEL_CAIDO };
+    const { elemento } = await abrir('pronta', { respostas });
+    expect(elemento('estado').textContent).toBe('Não foi possível consultar a sala.');
+    delete respostas['POST salas/0a1b2c3d/entrar'];
+    await passar(5000);
+    expect(elemento('estado').textContent).toBe('Pronta');
+  });
+
+  it.each([['404 do túnel', TUNEL_CAIDO], ['200 da página de aviso', AVISO_DO_TUNEL]])(
+    'encerrar com %s não conta como encerrada: diz que não deu e fica na sala', async (_caso, resposta) => {
+      const { elemento, local } = await abrir('pronta', { respostas: { 'DELETE salas/0a1b2c3d': resposta } });
+      elemento('confirmacao').returnValue = 'encerrar';
+      elemento('confirmacao').emitir('close');
+      await passar();
+      expect(local.replace).not.toHaveBeenCalled();
+      expect([elemento('estado').textContent, elemento('erro').textContent]).toEqual(['Pronta', 'A plataforma não respondeu. Tente de novo.']);
+    });
+
+  it('encerrar a que a plataforma diz que já acabou leva ao início', async () => {
+    const { elemento, local } = await abrir('pronta', { respostas: { 'DELETE salas/0a1b2c3d': NAO_ENCONTRADA } });
+    elemento('confirmacao').returnValue = 'encerrar';
+    elemento('confirmacao').emitir('close');
+    await passar();
+    expect(local.replace).toHaveBeenCalledExactlyOnceWith('/_plataforma/');
+  });
+
+  it('os usuários de demonstração são buscados de novo depois de um 404 do túnel', async () => {
+    const respostas: Respostas = { 'GET sala/demonstracao?sala=0a1b2c3d': TUNEL_CAIDO };
+    const { elemento, sala } = await abrir('criando', { respostas });
+    Object.assign(sala, { estado: 'pronta', comDemonstracao: true });
+    await passar(2000);
+    expect(elemento('demonstracao').hidden).toBe(true);
+    respostas['GET sala/demonstracao?sala=0a1b2c3d'] = { dados: { entrar: {}, usuarios: [] } };
+    await passar(5000);
+    expect(elemento('demonstracao').hidden).toBe(false);
+  });
+
   it('a sessão entrou em outra sala: esta avisa, tira a aplicação e volta a pedido, sem trocar de sala sozinha', async () => {
     const { elemento, sala, quadro, pedidos } = await abrir();
     sala.ativa = false;
@@ -168,7 +224,7 @@ describe('sala.js', () => {
 
 describe('inicio.js', () => {
   const PROJETOS = [{ id: 'demo', nome: 'Demo' }, { id: 'b', nome: '<b>Outro</b>' }];
-  const daPessoa = (id: string, estado: string) => ({ id, projetoId: 'demo', projetoNome: 'Demo', estado, usadaEm: '', minha: true });
+  const daPessoa = (id: string, estado: string): Record<string, unknown> => ({ id, projetoId: 'demo', projetoNome: 'Demo', estado, usadaEm: '', minha: true });
   async function abrir(salas: ReturnType<typeof daPessoa>[] = [], outros: Record<string, unknown> = {}, respostas: Respostas = {}) {
     const dados = { salas, projetos: PROJETOS.slice(0, 1), semVaga: false, ...outros };
     const pagina = montarPagina(lerPublico('inicio.html'), (caminho, metodo) => respostas[`${metodo} ${caminho}`]
@@ -241,6 +297,51 @@ describe('inicio.js', () => {
     await passar();
     expect(alteracoes().slice(1)).toEqual(['DELETE salas/0000000b', 'POST salas']);
     expect(local.assign).toHaveBeenCalledExactlyOnceWith('/_plataforma/sala.html?sala=bbbbbbb2');
+  });
+
+  it('a sala com foco que muda de "Entrar" para "Continuar" passa o foco ao botão novo, e não ao título', async () => {
+    const { dados, botoes, documento } = await abrir([daPessoa('0000000a', 'pronta'), daPessoa('0000000b', 'pronta')]);
+    botoes(1)[0]!.focus();
+    dados.salas = [daPessoa('0000000a', 'pronta'), daPessoa('0000000b', 'pausada')];
+    await passar(10_000);
+    expect(botoes(1)[0]!.textContent).toBe('Continuar');
+    expect(documento.activeElement).toBe(botoes(1)[0]);
+  });
+
+  it('o mesmo quando ela muda durante uma ação', async () => {
+    const { dados, botoes, documento } = await abrir([daPessoa('0000000a', 'pausada')], {}, { 'POST salas/0000000a/retomar': { status: 409, dados: { erro: 'x' } } });
+    botoes()[0]!.focus();
+    dados.salas = [daPessoa('0000000a', 'desligada')];
+    botoes()[0]!.emitir('click');
+    await passar();
+    expect(botoes()[0]!.textContent).toBe('Encerrar sala');
+    expect(documento.activeElement).toBe(botoes()[0]);
+  });
+
+  it('"Entrar" não leva a lugar nenhum durante uma ação, sem perder o foco, e volta depois dela', async () => {
+    const { botoes, local } = await abrir(
+      [daPessoa('0000000a', 'pronta'), daPessoa('0000000b', 'pausada')], {}, { 'POST salas/0000000b/retomar': { status: 409, dados: { erro: 'x' } } },
+    );
+    const link = botoes(0)[0]!;
+    expect(link.href).toBe('/_plataforma/sala.html?sala=0000000a');
+    botoes(1)[0]!.emitir('click');
+    // Sem endereço, nem o mouse, nem o teclado, nem o menu do navegador o abrem.
+    expect([link.atributos.get('aria-disabled'), link.href, link.atributos.get('tabindex'), link.atributos.get('role')]).toEqual(['true', undefined, '0', 'link']);
+    await passar();
+    expect([link.atributos.has('aria-disabled'), link.href]).toEqual([false, '/_plataforma/sala.html?sala=0000000a']);
+    expect(local.assign).not.toHaveBeenCalled();
+  });
+
+  it('duas salas do mesmo projeto se distinguem pela data de abertura, na tela e no nome do botão', async () => {
+    const em = (minuto: number) => new Date(2026, 11, 25, 14, minuto).toISOString();
+    const { linhas, botoes, dados } = await abrir([{ ...daPessoa('0000000a', 'pronta'), criadaEm: em(30) }]);
+    const lido = () => botoes().map((botao) => botao.children[0]!.textContent);
+    expect(lido()).toEqual([': Demo']);
+    dados.salas = [{ ...daPessoa('0000000a', 'pronta'), criadaEm: em(30) }, { ...daPessoa('0000000b', 'pronta'), criadaEm: em(45) }];
+    await passar(10_000);
+    expect(lido()).toEqual([': Demo, aberta em 25/12/2026 às 14:30']);
+    expect(botoes(1)[0]!.children[0]!.textContent).toBe(': Demo, aberta em 25/12/2026 às 14:45');
+    expect(linhas().map((linha) => linha.children[0]!.children.map(({ textContent }) => textContent)).flat()).toContain('Aberta em 25/12/2026 às 14:45');
   });
 
   it('com um projeto, abre sem escolha; com mais, a pessoa escolhe, e a escolha sobrevive à atualização', async () => {

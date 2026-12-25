@@ -10,7 +10,7 @@ export function enderecoDaSala(id) {
   return `${INICIO}sala.html?sala=${id}`;
 }
 
-/** Só o erro que o servidor respondeu tem `status`; os demais são falha de rede ou prazo esgotado. */
+/** Só o erro que a plataforma respondeu tem `status`; os demais são falha de rede ou prazo esgotado. */
 export function avisoDaConsulta(erro) {
   return erro.status ? erro.message : 'Sem conexão com a plataforma. Tentando de novo…';
 }

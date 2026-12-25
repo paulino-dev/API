@@ -7,7 +7,7 @@ import { responderJson } from '../resposta-json.js';
 import type { Conexoes } from '../salas/conexoes.js';
 import { eIdDeSala } from '../salas/configuracao-da-sala.js';
 import {
-  ErroDeAcesso, ErroDeCapacidade, ErroDeConsulta, ErroDeEstado, ErroDeImagemBase, ErroDeRetomada, ErroDeSalaDesligada,
+  ErroDeAcesso, ErroDeCapacidade, ErroDeConsulta, ErroDeEncerramento, ErroDeEstado, ErroDeImagemBase, ErroDeRetomada, ErroDeSalaDesligada,
   SALA_NAO_ENCONTRADA, type SalaDoUsuario, type Salas,
 } from '../salas/salas.js';
 import type { Sessoes } from '../usuarios/sessoes.js';
@@ -114,7 +114,9 @@ export function recusaDaSala(erro: unknown): { status: number; erro: string } | 
   if ([ErroDeCapacidade, ErroDeImagemBase, ErroDeEstado, ErroDeSalaDesligada].some((classe) => erro instanceof classe)) {
     return { status: 409, erro: (erro as Error).message };
   }
-  if (erro instanceof ErroDeConsulta || erro instanceof ErroDeRetomada) return { status: 503, erro: erro.message };
+  if ([ErroDeConsulta, ErroDeRetomada, ErroDeEncerramento].some((classe) => erro instanceof classe)) {
+    return { status: 503, erro: (erro as Error).message };
+  }
   return undefined;
 }
 

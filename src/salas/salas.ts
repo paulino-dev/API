@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import type { Banco } from '../banco/banco.js';
+import { ErroDoBanco, type Banco } from '../banco/banco.js';
 import { comLimite } from '../com-limite.js';
 import type { Projeto, Projetos } from '../projetos/projetos.js';
 import type { Usuario } from '../usuarios/usuarios.js';
@@ -57,6 +57,11 @@ export class ErroDeRetomada extends Error {
     super('Não foi possível retomar a sala agora. Tente de novo em instantes.');
   }
 }
+export class ErroDeEncerramento extends Error {
+  constructor() {
+    super('Não foi possível encerrar a sala agora. Tente de novo em instantes.');
+  }
+}
 export class ErroDeConsulta extends Error {
   constructor(causa: unknown) {
     super('Não foi possível consultar as salas agora. Tente de novo em instantes.', { cause: causa });
@@ -70,7 +75,6 @@ export interface DependenciasDasSalas {
   limites: Limites;
   pastaDeDados: string;
   prazoDaConsultaMs?: number;         // ao Incus
-  prazoParaGuardarMs?: number;        // as alterações, ao encerrar pelo botão
 }
 
 interface Linha {
@@ -94,9 +98,10 @@ interface Consulta { panorama: Promise<Panorama>; inicio: number; venceEm: numbe
 interface Operacao { fim: Promise<void>; desistir(): void }
 
 const PRAZO_DA_CONSULTA_MS = 10_000;
-// A tela espera 120 s pelo encerramento, que ainda precisa remover a VM.
+// A tela espera 120 s pelo encerramento. O que sobra fica para a resposta chegar.
+const PRAZO_PARA_ENCERRAR_MS = 115_000;
 const PRAZO_PARA_GUARDAR_MS = 75_000;
-const LIMITE_COM_A_PARADA = 4 / 3; // do prazo: 100 s, se a VM ainda estava sendo parada
+const RESERVA_PARA_REMOVER_MS = 25_000; // a VM que estava ligando pode recusar a remoção por até 15 s
 const VALIDADE_DO_INICIO_MS = 2000;
 const SEM_DONO = 'sem dono';
 
@@ -190,26 +195,45 @@ export class Salas {
     return administrador ? [...delas, ...[...porId.values()].map(semLinha)] : delas;
   }
 
+  /** Todas as etapas cabem num prazo só, contado do pedido. Se ele vencer, a sala fica, e pode-se tentar de novo. */
   async encerrar(usuario: Usuario, id: string): Promise<void> {
-    if (!(await this.podeAcessar(usuario, id)) && !(await this.obter(usuario, id))) throw new ErroDeAcesso(SALA_NAO_ENCONTRADA);
     const inicio = performance.now();
-    this.operacoes.get(id)?.desistir();
-    await this.naVezDa(id, async () => {
-      const prazoMs = this.d.prazoParaGuardarMs ?? PRAZO_PARA_GUARDAR_MS;
-      try {
-        const inicioDaParada = performance.now();
-        await this.d.gerente.aguardarParada(id);
-        const agora = performance.now();
-        const semAParadaMs = prazoMs - (agora - inicio) + (agora - inicioDaParada);
-        const ateOLimiteMs = prazoMs * LIMITE_COM_A_PARADA - (agora - inicio);
-        // A espera pela operação anterior também conta, mas sobra sempre a metade para tentar.
-        const restaMs = Math.max(Math.min(semAParadaMs, ateOLimiteMs), prazoMs / 2);
-        await this.guardarAlteracoes(id, AbortSignal.timeout(Math.ceil(restaMs)));
-      } catch (erro) {
-        console.error('As alterações da sala %s não puderam ser guardadas antes de encerrá-la: %s', id, resumirFalha(erro));
-      }
-      await this.destruir(id);
+    const restaMs = () => PRAZO_PARA_ENCERRAR_MS - (performance.now() - inicio);
+    const tarefa = async () => {
+      if (!(await this.podeAcessar(usuario, id)) && !(await this.obter(usuario, id))) throw new ErroDeAcesso(SALA_NAO_ENCONTRADA);
+      this.operacoes.get(id)?.desistir();
+      await this.naVezDa(id, () => this.encerrarNoPrazo(id, restaMs));
+    };
+    await comLimite(PRAZO_PARA_ENCERRAR_MS, tarefa, () => {
+      console.error('A sala %s não foi encerrada em %d s.', id, PRAZO_PARA_ENCERRAR_MS / 1000);
+      throw new ErroDeEncerramento();
     });
+  }
+
+  private async encerrarNoPrazo(id: string, restaMs: () => number): Promise<void> {
+    await this.d.gerente.aguardarParada(id);
+    const guardarMs = Math.min(PRAZO_PARA_GUARDAR_MS, restaMs() - RESERVA_PARA_REMOVER_MS);
+    // A espera gastou o tempo de guardar: destruir agora perderia as alterações sem nem tentar.
+    if (guardarMs <= 0) {
+      console.error('A sala %s não foi encerrada: a espera pela VM gastou o prazo.', id);
+      throw new ErroDeEncerramento();
+    }
+    const desistencia = new AbortController();
+    const prazo = setTimeout(() => desistencia.abort(new Error(`Não terminou em ${Math.round(guardarMs / 1000)} s.`)), guardarMs);
+    try {
+      await this.guardarAlteracoes(id, desistencia.signal);
+    } catch (erro) {
+      console.error('As alterações da sala %s não puderam ser guardadas antes de encerrá-la: %s', id, resumirFalha(erro));
+    } finally {
+      clearTimeout(prazo);
+    }
+    try {
+      await this.destruir(id, restaMs());
+    } catch (erro) {
+      if (erro instanceof ErroDoBanco) throw erro;
+      console.error('A sala %s não pôde ser encerrada: %s', id, resumirFalha(erro));
+      throw new ErroDeEncerramento();
+    }
   }
 
   /** Lança, sem destruir, se não conseguir guardar as alterações. `aindaVencida` é conferido depois de guardá-las. */
@@ -384,8 +408,8 @@ export class Salas {
     }
   }
 
-  private async destruir(id: string): Promise<void> {
-    await this.d.gerente.destruir(id);
+  private async destruir(id: string, ...limiteMs: [number?]): Promise<void> {
+    await this.d.gerente.destruir(id, ...limiteMs);
     await this.fechar([id]);
     this.avisar(id); // a sem dono não tem linha que se feche
   }

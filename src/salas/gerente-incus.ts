@@ -60,8 +60,9 @@ const PRAZO_DA_RETOMADA_MS = 60_000; // depois de descongelada, até a aplicaç�
 const INTERVALO_DA_RETOMADA_MS = 500;
 const PRAZO_DO_RELOGIO_MS = 15_000;
 const PRAZO_PARA_DESLIGAR_MS = 60_000;
-// Com a VM ligando, o Incus pode recusar a remoção. Somado ao de guardar as alterações, precisa caber na espera da tela.
-const PRAZO_PARA_REMOVER_MS = 15_000;
+// De quem não diz quanto pode esperar, como o encerramento por prazo.
+const LIMITE_DA_REMOCAO_MS = 600_000;
+const PRAZO_DAS_RECUSAS_MS = 15_000; // com a VM ligando, o Incus pode recusar a remoção
 const INTERVALO_DA_REMOCAO_MS = 1000;
 
 const ROTEIRO_NA_VM = '/srv/iniciar-aplicacao.sh';
@@ -253,15 +254,14 @@ export class GerenteIncus implements GerenteDeSalas {
     });
   }
 
-  async destruir(id: string): Promise<void> {
+  async destruir(id: string, limiteMs = LIMITE_DA_REMOCAO_MS): Promise<void> {
+    const prazo = this.agora() + limiteMs;
     const montagem = this.montagens.get(id);
-    if (montagem) {
-      montagem.cancelada = true;
-      // Uma cópia em andamento criaria a instância depois da remoção.
-      await Promise.allSettled([montagem.copia]);
-    }
+    if (montagem) montagem.cancelada = true;
     try {
-      await this.removerInstancia(id);
+      // Uma cópia em andamento criaria a instância depois da remoção.
+      if (montagem) await this.ate(prazo, () => Promise.allSettled([montagem.copia]));
+      await this.removerInstancia(id, prazo);
     } catch (erro) {
       // A montagem já parou: sem isto, a sala ficaria em 'criando' para sempre.
       if (montagem) this.marcarFalha(montagem, erro);
@@ -711,21 +711,29 @@ export class GerenteIncus implements GerenteDeSalas {
     for (const [chave, valor] of paraConfiguracao(campos)) await this.incus.definirConfig(nome, chave, valor);
   }
 
-  private async removerInstancia(id: string): Promise<void> {
-    const prazo = this.agora() + PRAZO_PARA_REMOVER_MS;
+  /** `prazo`: a hora em que se desiste. O comando do Incus é encerrado nela. */
+  private async removerInstancia(id: string, prazo: number): Promise<void> {
+    const fimDasRecusas = Math.min(this.agora() + PRAZO_DAS_RECUSAS_MS, prazo);
     const inicio = this.inicios.get(id);
-    if (inicio) await comLimite(PRAZO_PARA_REMOVER_MS, () => inicio.catch(() => {}), () => {});
+    if (inicio) await comLimite(fimDasRecusas - this.agora(), () => inicio.catch(() => {}), () => {});
     for (;;) {
-      const instancia = await this.localizar(id);
+      const instancia = await this.ate(prazo, () => this.localizar(id));
       if (!instancia) return;
       try {
-        return await this.incus.remover(instancia.nome);
+        return await this.ate(prazo, () => this.incus.remover(instancia.nome, Math.max(1, prazo - this.agora())));
       } catch (erro) {
-        if (!(await this.localizar(id))) return; // outra chamada pode ter removido antes
-        if (!inicio || this.agora() >= prazo) throw erro;
+        // Outra chamada pode ter removido antes. Sem tempo de conferir, vale o erro.
+        if (!(await this.ate(prazo, () => this.localizar(id)).catch(() => instancia))) return;
+        if (!inicio || this.agora() >= fimDasRecusas) throw erro;
       }
       await new Promise((resolver) => setTimeout(resolver, INTERVALO_DA_REMOCAO_MS));
     }
+  }
+
+  private ate<T>(prazo: number, tarefa: () => Promise<T>): Promise<T> {
+    return comLimite(Math.max(0, prazo - this.agora()), tarefa, () => {
+      throw new Error('A remoção da sala não terminou a tempo.');
+    });
   }
 
   private async localizar(id: string): Promise<InstanciaDeSala | undefined> {

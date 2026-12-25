@@ -87,7 +87,7 @@ beforeAll(() => {
   writeFileSync(join(raiz, 'public-vizinha/a.js'), 'segredo');
   writeFileSync(join(pastaPublica, 'inicio.html'), '<h1>Suas salas</h1>');
   writeFileSync(join(pastaPublica, 'sala.html'), '<h1>Sala</h1>');
-  for (const nome of ['entrar.html', 'entrar-na-plataforma.js', 'volta.js', 'a.js', 'a.css', 'a.svg', 'a.bin', 'com espaço.js', 'pasta/b.js']) {
+  for (const nome of ['entrar.html', 'entrar-na-plataforma.js', 'volta.js', 'resposta.js', 'a.js', 'a.css', 'a.svg', 'a.bin', 'com espaço.js', 'pasta/b.js']) {
     writeFileSync(join(pastaPublica, nome), nome);
   }
   symlinkSync(join(raiz, 'src/config.ts'), join(pastaPublica, 'fora.js'));
@@ -233,7 +233,7 @@ describe('sem sessão', () => {
 
   it('a tela de entrada e o que ela carrega são servidos', async () => {
     const servidor = await subir();
-    for (const nome of ['entrar.html', 'entrar-na-plataforma.js', 'volta.js']) {
+    for (const nome of ['entrar.html', 'entrar-na-plataforma.js', 'volta.js', 'resposta.js']) {
       expect(await pedir(servidor, `/_plataforma/${nome}?volta=%2F`, { headers: pagina })).toMatchObject({ status: 200, texto: nome });
     }
   });
@@ -774,13 +774,16 @@ describe('API da sala', () => {
     gerente.criar = gerente.destruir = async () => { throw falha; };
     const servidor = await subir(gerente);
     // O endereço pedido não é interpretado como formato no console.
-    for (const [method, caminho, corpo] of [['POST', `${SALAS}?%s%o`, '{"projetoId":"demo"}'], ['DELETE', DA_SALA, '']] as const) {
-      const { status, texto } = await pedir(servidor, caminho, { method }, corpo);
-      expect(status, method).toBe(500);
-      expect(JSON.parse(texto)).toEqual({ erro: expect.any(String) });
-      expect(texto).not.toContain('detalhe interno');
-      expect(registro).toHaveBeenLastCalledWith('Falha ao atender %s %s:', method, caminho, falha);
-    }
+    const caminho = `${SALAS}?%s%o`;
+    const abertura = await pedir(servidor, caminho, { method: 'POST' }, '{"projetoId":"demo"}');
+    expect(abertura.status).toBe(500);
+    expect(JSON.parse(abertura.texto)).toEqual({ erro: expect.any(String) });
+    expect(registro).toHaveBeenLastCalledWith('Falha ao atender %s %s:', 'POST', caminho, falha);
+    // Encerrar tem uma resposta própria, que diz que a sala continua lá.
+    const encerramento = await pedir(servidor, DA_SALA, { method: 'DELETE' });
+    expect([encerramento.status, JSON.parse(encerramento.texto)])
+      .toEqual([503, { erro: 'Não foi possível encerrar a sala agora. Tente de novo em instantes.' }]);
+    expect(abertura.texto + encerramento.texto).not.toContain('detalhe interno');
     expect(registro).toHaveBeenCalledTimes(2);
     expect((await pedir(servidor, CONSULTA)).status).toBe(200);
   });
@@ -1244,7 +1247,7 @@ describe('chat', () => {
     const { gerente, servidor } = await montar();
     const tela = await abrir(servidor);
     vi.spyOn(gerente, 'destruir').mockRejectedValue(new Error('volume ocupado'));
-    expect((await pedir(servidor, DA_SALA, { method: 'DELETE' })).status).toBe(500);
+    expect((await pedir(servidor, DA_SALA, { method: 'DELETE' })).status).toBe(503);
     expect(tela.terminou).toBe(false);
   });
 

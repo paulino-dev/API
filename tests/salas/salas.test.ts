@@ -4,11 +4,12 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { abrirBanco, type Banco } from '../../src/banco/banco.js';
 import { Projetos } from '../../src/projetos/projetos.js';
+import { recusaDaSala } from '../../src/rotas/salas.js';
 import { lerReceita } from '../../src/receita.js';
 import { GerenteIncus } from '../../src/salas/gerente-incus.js';
 import type { GerenteDeSalas, Panorama, Sala } from '../../src/salas/gerente.js';
 import {
-  ErroDeAcesso, ErroDeCapacidade, ErroDeConsulta, ErroDeEstado, ErroDeImagemBase, ErroDeRetomada, ErroDeSalaDesligada, Salas, type Limites,
+  ErroDeAcesso, ErroDeCapacidade, ErroDeConsulta, ErroDeEncerramento, ErroDeEstado, ErroDeImagemBase, ErroDeRetomada, ErroDeSalaDesligada, Salas, type Limites,
 } from '../../src/salas/salas.js';
 import { criarCifra } from '../../src/seguranca/cifra.js';
 import { Sessoes } from '../../src/usuarios/sessoes.js';
@@ -58,8 +59,8 @@ async function criarUsuario(nome: string, papel: Usuario['papel']): Promise<Usua
   return usuario!;
 }
 
-function montar(gerente: GerenteDeSalas = new GerenteFalso(), limites: Partial<Limites> = {}, prazoDaConsultaMs?: number, prazoParaGuardarMs?: number) {
-  const salas = new Salas({ banco, projetos, gerente, limites: { ativas: 3, total: 8, ...limites }, prazoDaConsultaMs, prazoParaGuardarMs, pastaDeDados: '/dados' });
+function montar(gerente: GerenteDeSalas = new GerenteFalso(), limites: Partial<Limites> = {}, prazoDaConsultaMs?: number) {
+  const salas = new Salas({ banco, projetos, gerente, limites: { ativas: 3, total: 8, ...limites }, prazoDaConsultaMs, pastaDeDados: '/dados' });
   const encerradas: string[] = [];
   const avisos: string[] = [];
   salas.aoEncerrar((id) => encerradas.push(id));
@@ -318,8 +319,10 @@ describe('acesso', () => {
   });
 
   it('se a instância não pôde ser removida, a sala continua aberta', async () => {
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
     gerente.destruir = async () => { throw new Error('volume ocupado'); };
-    await expect(salas.encerrar(ana, ID)).rejects.toThrow('volume ocupado');
+    await expect(salas.encerrar(ana, ID)).rejects.toBeInstanceOf(ErroDeEncerramento);
+    expect(registro.mock.calls.flat().join(' ')).toContain('volume ocupado');
     expect(await linhas()).toMatchObject([{ aberta: true }]);
     expect(encerradas).toEqual([]);
   });
@@ -727,53 +730,146 @@ describe('pausa e retomada', () => {
     expect(gerente.destruidas).toEqual([A, B, C]);
   });
 
-  it('pelo botão, guardar tem prazo, que conta também a espera pela operação anterior', async () => {
-    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const gerente = new GerenteFalso([novaSala({ id: A, estado: 'desligada' }), novaSala({ id: B, estado: 'pausada' })], DESTINO);
-    for (const id of [A, B]) await inserirSala(id, ana);
-    const { salas } = montar(gerente, {}, undefined, 1000);
-    const desistencias: AbortSignal[] = [];
-    gerente.guardarAlteracoes = (_id, _destino, desistir) => new Promise(() => desistencias.push(desistir!)); // a VM não responde
-    const inicio = performance.now();
-    await salas.encerrar(ana, A);
-    expect(performance.now() - inicio).toBeGreaterThan(900);
-    expect([desistencias[0]!.aborted, gerente.destruidas]).toEqual([true, [A]]);
-    expect(registro.mock.calls.flat().join(' ')).toMatch(/não puderam ser guardadas/);
+  describe('pelo botão, a tela espera 120 s, e o encerramento inteiro cabe nela', () => {
+    // O relógio só anda quando o teste manda: o banco, que é de verdade, não gasta tempo dele.
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] });
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+    afterEach(() => { vi.useRealTimers(); });
+    const passar = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+    async function ate(condicao: () => unknown) {
+      while (!condicao()) await new Promise((resolver) => setImmediate(resolver));
+    }
+    const dormir = (ms: number) => new Promise<void>((resolver) => setTimeout(resolver, ms));
+    const PRESA = new Promise<never>(() => {});
 
-    // O encerramento por prazo está preso na VM: quem usa o botão não espera por ele.
-    const porPrazo = salas.encerrarPorPrazo(B, async () => true).catch((erro: unknown) => erro);
-    await vi.waitFor(() => expect(desistencias).toHaveLength(2));
-    await salas.encerrar(ana, B);
-    expect(await porPrazo).toBeInstanceOf(Error);
-    expect(gerente.destruidas).toEqual([A, B]);
+    async function preparar() {
+      const gerente = new GerenteFalso([novaSala({ id: A, estado: 'desligada' })], DESTINO);
+      await inserirSala(A, ana);
+      const { salas } = montar(gerente);
+      // Com uma consulta ao banco em andamento, adiantar o relógio venceria o limite dela.
+      const acesso = vi.spyOn(salas, 'podeAcessar');
+      const guardar = vi.spyOn(gerente, 'guardarAlteracoes');
+      const destruir = vi.spyOn(gerente, 'destruir');
+      const aguardarParada = vi.spyOn(gerente, 'aguardarParada');
+      const encerrar = () => {
+        const inicio = performance.now();
+        const pedido = { fim: undefined as unknown, durouMs: 0 };
+        const terminar = (fim: unknown) => Object.assign(pedido, { fim, durouMs: performance.now() - inicio });
+        salas.encerrar(ana, A).then(() => terminar('encerrada'), terminar);
+        return pedido;
+      };
+      const listadas = async () => (await salas.listar(ana)).map(({ id }) => id);
+      return { gerente, salas, acesso, guardar, destruir, aguardarParada, encerrar, listadas };
+    }
+
+    it('guardar para em 75 s, e a remoção recebe o que falta dos 115', async () => {
+      const { guardar, destruir, encerrar } = await preparar();
+      guardar.mockReturnValue(PRESA);
+      const pedido = encerrar();
+      await ate(() => guardar.mock.calls.length);
+      await passar(74_999);
+      expect([guardar.mock.calls[0]![2]!.aborted, destruir.mock.calls.length]).toEqual([false, 0]);
+      await passar(1);
+      await ate(() => pedido.fim);
+      expect(pedido.fim).toBe('encerrada');
+      expect(guardar.mock.calls[0]![2]!.aborted).toBe(true);
+      expect(destruir.mock.calls).toEqual([[A, 40_000]]);
+    });
+
+    it('a espera pela VM que está parando sai do tempo de guardar, e nunca do reservado para remover', async () => {
+      const { aguardarParada, guardar, destruir, encerrar } = await preparar();
+      aguardarParada.mockImplementation(() => dormir(60_000));
+      guardar.mockReturnValue(PRESA);
+      const pedido = encerrar();
+      await ate(() => aguardarParada.mock.calls.length);
+      await passar(60_000);
+      await ate(() => guardar.mock.calls.length);
+      await passar(30_000);
+      await ate(() => pedido.fim);
+      expect([pedido.fim, pedido.durouMs, destruir.mock.calls]).toEqual(['encerrada', 90_000, [[A, 25_000]]]);
+    });
+
+    it('se só a espera já gastou o tempo, dá erro sem destruir o que não tentou guardar, e tentar de novo funciona', async () => {
+      const { salas, acesso, aguardarParada, guardar, destruir, encerrar, listadas } = await preparar();
+      // A operação anterior e a parada, somadas, passavam do teto.
+      const presa = Promise.withResolvers<boolean>();
+      guardar.mockReturnValueOnce(presa.promise);
+      const porPrazo = salas.encerrarPorPrazo(A, () => dormir(55_000).then(() => false));
+      await ate(() => guardar.mock.calls.length);
+      presa.resolve(true);
+      await new Promise((resolver) => setImmediate(resolver));
+      aguardarParada.mockImplementationOnce(() => dormir(40_000));
+      const pedido = encerrar();
+      await ate(() => acesso.mock.settledResults[0]?.type === 'fulfilled');
+      await passar(55_000);
+      await porPrazo;
+      await ate(() => aguardarParada.mock.calls.length);
+      await passar(40_000);
+      await ate(() => pedido.fim);
+      expect(pedido.fim).toEqual(new ErroDeEncerramento());
+      expect([guardar.mock.calls.length, destruir.mock.calls.length, await listadas()]).toEqual([1, 0, [A]]);
+
+      const segundo = encerrar();
+      await ate(() => segundo.fim);
+      expect([segundo.fim, guardar.mock.calls.length, await listadas()]).toEqual(['encerrada', 2, []]);
+    });
+
+    it('a operação anterior que não termina: erro em 115 s, e quando ela terminar nada é destruído', async () => {
+      const { gerente, salas, acesso, guardar, destruir, encerrar, listadas } = await preparar();
+      gerente.mudar(A, 'pronta');
+      const congelou = Promise.withResolvers<void>();
+      const pausar = vi.spyOn(gerente, 'pausar').mockReturnValue(congelou.promise);
+      const pausa = salas.pausar(A);
+      await ate(() => pausar.mock.calls.length);
+      const pedido = encerrar();
+      await ate(() => acesso.mock.settledResults[0]?.type === 'fulfilled');
+      await passar(115_000);
+      await ate(() => pedido.fim);
+      expect([pedido.fim, pedido.durouMs]).toEqual([new ErroDeEncerramento(), 115_000]);
+      congelou.resolve();
+      await pausa;
+      for (let i = 0; i < 20; i++) await new Promise((resolver) => setImmediate(resolver));
+      expect([guardar.mock.calls.length, destruir.mock.calls.length, await listadas()]).toEqual([0, 0, [A]]);
+    });
+
+    it('a remoção que falha dá erro que a tela mostra, a sala continua listada, e tentar de novo funciona', async () => {
+      const { destruir, encerrar, listadas } = await preparar();
+      destruir.mockRejectedValueOnce(new Error('detalhe do incus'));
+      const pedido = encerrar();
+      await ate(() => pedido.fim);
+      expect(pedido.fim).toEqual(new ErroDeEncerramento());
+      expect(recusaDaSala(pedido.fim)).toEqual({ status: 503, erro: 'Não foi possível encerrar a sala agora. Tente de novo em instantes.' });
+      expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toContain('detalhe do incus');
+      expect(await listadas()).toEqual([A]);
+      const segundo = encerrar();
+      await ate(() => segundo.fim);
+      expect([segundo.fim, await listadas()]).toEqual(['encerrada', []]);
+    });
+
+    it('o encerramento por prazo não ganha limite nenhum daqui', async () => {
+      const { salas, guardar, destruir } = await preparar();
+      const demora = Promise.withResolvers<boolean>();
+      guardar.mockReturnValue(demora.promise);
+      const fim = salas.encerrarPorPrazo(A, async () => true);
+      await ate(() => guardar.mock.calls.length);
+      await passar(400_000);
+      expect(guardar.mock.calls[0]![2]!.aborted).toBe(false);
+      demora.resolve(true);
+      await fim;
+      expect(destruir.mock.calls).toEqual([[A]]);
+    });
   });
 
-  it('pelo botão, o prazo conta do fim da parada em que a VM estava, mas o total tem limite', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    const gerente = new GerenteFalso([novaSala({ id: A, estado: 'desligada' }), novaSala({ id: B, estado: 'desligada' })], DESTINO);
-    for (const id of [A, B]) await inserirSala(id, ana);
-    const { salas } = montar(gerente, {}, undefined, 3000);
-    const dormir = (ms: number) => new Promise<void>((resolver) => setTimeout(resolver, ms));
-    let parada = Promise.resolve();
-    let trabalhoMs = 1500;
-    gerente.aguardarParada = () => parada;
-    const guardar = gerente.guardarAlteracoes.bind(gerente);
-    gerente.guardarAlteracoes = async (id, destino, desistir) => {
-      await parada; // o gerente não mexe na VM antes disso
-      await dormir(trabalhoMs);
-      return desistir!.aborted ? false : guardar(id, destino);
-    };
-    parada = dormir(2000);
-    await salas.encerrar(ana, A); // 3,5 s ao todo
-    expect(gerente.guardadas.map(({ id }) => id)).toEqual([A]);
-
-    trabalhoMs = 60_000;
-    parada = dormir(2000);
-    const inicio = performance.now();
-    await salas.encerrar(ana, B);
-    expect(performance.now() - inicio).toBeGreaterThan(3500);
-    expect(performance.now() - inicio).toBeLessThan(4900); // 4 s, que são 100 dos 120 que a tela espera
-    expect(gerente.destruidas).toEqual([A, B]);
+  it('quem usa o botão não espera o encerramento por prazo que está preso na VM', async () => {
+    const { gerente, salas } = await comSalas({ [A]: 'pausada' });
+    const guardar = vi.spyOn(gerente, 'guardarAlteracoes').mockReturnValueOnce(new Promise(() => {}));
+    const porPrazo = salas.encerrarPorPrazo(A, async () => true).catch((erro: unknown) => erro);
+    await vi.waitFor(() => expect(guardar).toHaveBeenCalled());
+    await salas.encerrar(ana, A);
+    expect(await porPrazo).toBeInstanceOf(Error);
+    expect(gerente.destruidas).toEqual([A]);
   });
 
   it('dois cliques em encerrar: o segundo não faz o primeiro desistir de guardar', async () => {

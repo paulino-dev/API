@@ -3,6 +3,7 @@ import {
 } from './chat-estado.js';
 import { interpretar } from './chat-texto.js';
 import { escrever } from './escrever.js';
+import { lerResposta } from './resposta.js';
 import { formatarTempo } from './sala-tempo.js';
 
 const API = `${location.origin}/_plataforma/api/sala/chat`;
@@ -218,7 +219,7 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminar, aoEntra
     }
   }
 
-  /** Só o erro que o servidor respondeu tem `status`. */
+  /** Só o erro que a plataforma respondeu tem `status`. */
   async function postar(caminho, dados) {
     const resposta = await fetch(`${API}${caminho}?sala=${encodeURIComponent(sala)}`, {
       method: 'POST',
@@ -226,9 +227,8 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminar, aoEntra
       body: dados && JSON.stringify(dados),
       signal: AbortSignal.timeout(LIMITE_DA_ACAO_MS),
     });
-    if (resposta.ok) return;
-    const { erro } = (await resposta.json().catch(() => undefined)) ?? {};
-    throw Object.assign(new Error(erro ?? 'A plataforma respondeu com erro. Tente de novo.'), { status: resposta.status });
+    const { ok, status, dados: recusa } = await lerResposta(resposta);
+    if (!ok) throw Object.assign(new Error(recusa.erro), { status });
   }
 
   /** Junta num desenho só os eventos que chegam de uma vez. */

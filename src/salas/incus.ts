@@ -80,8 +80,8 @@ export class ClienteIncus {
     await this.exigir(['resume', nome], LIMITE_DA_PAUSA_MS);
   }
 
-  async remover(nome: string): Promise<void> {
-    await this.exigir(['delete', nome, '--force']);
+  async remover(nome: string, limiteMs?: number): Promise<void> {
+    await this.exigir(['delete', nome, '--force'], limiteMs);
   }
 
   async definirConfig(nome: string, chave: string, valor: string): Promise<void> {

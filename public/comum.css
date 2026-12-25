@@ -48,10 +48,10 @@ button, .botao {
   cursor: pointer;
 }
 .botao { display: inline-block; text-align: center; text-decoration: none; }
-:is(button, .botao):hover:not(:disabled) { background: var(--fundo-do-bloco); }
+:is(button, .botao):hover:not(:disabled, [aria-disabled]) { background: var(--fundo-do-bloco); }
 :is(button, .botao).principal { color: var(--sobre-destaque); background: var(--destaque); border-color: var(--destaque); }
-:is(button, .botao).principal:hover:not(:disabled) { background: color-mix(in srgb, var(--destaque) 88%, var(--texto)); }
-button:disabled { opacity: 0.6; cursor: default; }
+:is(button, .botao).principal:hover:not(:disabled, [aria-disabled]) { background: color-mix(in srgb, var(--destaque) 88%, var(--texto)); }
+:is(button:disabled, .botao[aria-disabled]) { opacity: 0.6; cursor: default; }
 
 .cabecalho {
   display: flex;

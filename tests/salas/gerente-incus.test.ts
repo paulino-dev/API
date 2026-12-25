@@ -1060,6 +1060,50 @@ describe('GerenteIncus: destruir', () => {
     });
   });
 
+  it('a remoção que não termina é interrompida no limite, a sala continua listada, e tentar de novo funciona', async () => {
+    let presa = true;
+    const { gerente, instalar, instancias } = montar({ interceptar: (a) => (a[0] === 'delete' && presa ? new Promise(() => {}) : undefined) });
+    instalar(NOME, configPronta);
+    const inicio = Date.now();
+    let fim: unknown;
+    void gerente.destruir(ID, 20_000).catch((erro: unknown) => (fim = erro));
+    await ate(() => fim);
+    expect(fim).toBeInstanceOf(Error);
+    expect(Date.now() - inicio).toBeLessThanOrEqual(20_200);
+    expect((await gerente.listar()).map(({ id }) => id)).toEqual([ID]);
+    presa = false;
+    await gerente.destruir(ID, 20_000);
+    expect(instancias.size).toBe(0);
+  });
+
+  it('o `incus delete` recebe só o tempo que falta', async () => {
+    const { gerente, instalar, cliente } = montar();
+    instalar(NOME, configPronta);
+    const remover = vi.spyOn(cliente, 'remover');
+    await gerente.destruir(ID, 20_000);
+    expect(remover.mock.calls[0]![1]).toBeGreaterThan(0);
+    expect(remover.mock.calls[0]![1]).toBeLessThanOrEqual(20_000);
+  });
+
+  it('a cópia que não termina também: a sala fica em falhou, e é removida quando a cópia acabar', async () => {
+    const copia = trava();
+    const { gerente, criar, instancias, chamadas } = montar({
+      interceptar: async (a) => { if (a[0] === 'copy') await copia.aberta; return undefined; },
+    });
+    const { id } = await criar();
+    await ate(() => chamadas.some(([o]) => o === 'copy'));
+    let fim: unknown;
+    void gerente.destruir(id, 20_000).catch((erro: unknown) => (fim = erro));
+    await ate(() => fim);
+    expect(await gerente.obter(id)).toMatchObject({ estado: 'falhou' });
+    copia.abrir();
+    await ate(() => instancias.size === 1);
+    expect(await gerente.listar()).toMatchObject([{ id, estado: 'falhou' }]);
+    expect((await gerente.consultar()).ocupantes).toEqual([id]);
+    await gerente.destruir(id, 20_000);
+    expect([instancias.size, await gerente.listar()]).toEqual([0, []]);
+  });
+
   it('duas vezes ao mesmo tempo não falha', async () => {
     const { gerente, instalar, instancias } = montar();
     instalar(NOME, configPronta);

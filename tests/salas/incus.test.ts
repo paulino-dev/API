@@ -217,7 +217,7 @@ describe('ClienteIncus', () => {
     };
     const cliente = new ClienteIncus(executor);
     const anterior = cliente.listar();
-    await cliente.remover('n');
+    await cliente.remover('n', 5000);
     await expect(cliente.listar()).resolves.toEqual([]);
     antiga.resolve(listagem([{ name: 'n', status: 'Stopped', config: {}, state: null }]));
     await expect(anterior).resolves.toHaveLength(1);

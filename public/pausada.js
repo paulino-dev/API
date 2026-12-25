@@ -1,4 +1,6 @@
 // Na página que toma o lugar da aplicação enquanto a sala está pausada, ou desligada, quando não há como continuar.
+import { lerResposta } from './resposta.js';
+
 const API = `${location.origin}/_plataforma/api`;
 const INTERVALO_MS = 5000;
 const LIMITE_DA_CONSULTA_MS = 10_000;
@@ -22,8 +24,9 @@ async function retomar() {
       method: 'POST', signal: AbortSignal.timeout(LIMITE_DA_RETOMADA_MS),
     });
     // 401 e 404: a sessão ou a sala acabou, e a plataforma leva a página ao início.
-    if (resposta.ok || [401, 404].includes(resposta.status)) return location.reload();
-    motivo = (await resposta.json().catch(() => undefined))?.erro;
+    const { ok, status, dados } = await lerResposta(resposta);
+    if (ok || [401, 404].includes(status)) return location.reload();
+    motivo = dados.erro;
   } catch {
     // Sem resposta: vale a mensagem abaixo.
   }
@@ -38,8 +41,9 @@ async function conferir() {
   if (document.hidden || retomando) return;
   try {
     const resposta = await fetch(`${API}/sala/saude`, { cache: 'no-store', signal: AbortSignal.timeout(LIMITE_DA_CONSULTA_MS) });
-    const sumiu = [401, 404].includes(resposta.status);
-    if (!retomando && (sumiu || (resposta.ok && !(await resposta.json())[document.body.dataset.estado]))) location.reload();
+    const { ok, status, dados } = await lerResposta(resposta);
+    const sumiu = [401, 404].includes(status);
+    if (!retomando && (sumiu || (ok && !dados[document.body.dataset.estado]))) location.reload();
   } catch {
     // Sem rede: tenta de novo na próxima.
   }

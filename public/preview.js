@@ -1,6 +1,7 @@
 // Roda dentro das páginas da aplicação da sala: é um módulo, para não criar variáveis globais, e o
 // aviso fica num Shadow DOM, para nem o CSS da aplicação o alterar nem o dele alterar a aplicação.
 import { avaliarConsulta, proximoPasso } from './preview-estado.js';
+import { lerResposta } from './resposta.js';
 import { acompanharUso } from './uso.js';
 
 const INTERVALO_MS = 2000;
@@ -114,9 +115,10 @@ async function acompanhar() {
 async function consultarSaude() {
   try {
     const resposta = await fetch(SAUDE, { cache: 'no-store', signal: AbortSignal.timeout(LIMITE_DA_CONSULTA_MS) });
-    if (resposta.status === 401) desistirSemSessao();
-    if (resposta.status === 404) sairDaSala();
-    return resposta.ok ? await resposta.json() : { pronta: false };
+    const { ok, status, dados } = await lerResposta(resposta);
+    if (status === 401) desistirSemSessao();
+    if (status === 404) sairDaSala();
+    return ok ? dados : { pronta: false };
   } catch {
     return { pronta: false };
   }

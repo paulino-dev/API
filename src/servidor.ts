@@ -37,7 +37,7 @@ const PREFIXO = '/_plataforma/';
 const PAGINA_INICIAL = 'inicio.html';
 const ENTRADA = 'entrar.html';
 // O que a tela de entrada carrega. Todo o resto, inclusive os outros arquivos, exige sessão.
-const ARQUIVOS_LIVRES = new Set([ENTRADA, 'entrar-na-plataforma.js', 'volta.js']);
+const ARQUIVOS_LIVRES = new Set([ENTRADA, 'entrar-na-plataforma.js', 'volta.js', 'resposta.js']);
 
 const BANCO_FORA_DO_AR = 'A plataforma está sem acesso ao banco de dados. Tente de novo em instantes.';
 const PAGINA_SEM_BANCO = `<!DOCTYPE html>

@@ -37,19 +37,28 @@ export class NoFalso {
   }
   get children() { return this.filhos; }
   get isConnected(): boolean { return this.pai ? this.pai.isConnected : 'id' in this || this.nome === 'body'; }
-  remove() { this.pai?.filhos.splice(this.pai.filhos.indexOf(this), 1); this.pai = undefined; }
+  remove() {
+    this.pai?.filhos.splice(this.pai.filhos.indexOf(this), 1);
+    this.pai = undefined;
+    const documento = globalThis.document as unknown as NoFalso | undefined;
+    if (documento?.activeElement === this) documento.activeElement = documento.body; // como no navegador
+  }
   replaceChildren(...nos: NoFalso[]) { this.filhos.splice(0); this.append(...nos); }
   querySelector(nome: string): NoFalso | null { return this.filhos.find((no) => no.nome === nome) ?? null; }
   contains() { return false; }
   setAttribute(nome: string, valor: string) { this.atributos.set(nome, valor); }
-  removeAttribute(nome: string) { this.atributos.delete(nome); }
+  removeAttribute(nome: string) {
+    this.atributos.delete(nome);
+    if (nome === 'href') delete this.href;
+  }
   hasAttribute(nome: string) { return this.atributos.has(nome); }
   focus() { (globalThis.document as unknown as NoFalso).activeElement = this; }
   close() {}
   showModal() {}
 }
 
-type Resposta = { status?: number; dados?: unknown };
+/** `texto`: o corpo tal como vem, para o que não é da plataforma, como as páginas do túnel. */
+type Resposta = { status?: number; dados?: unknown; texto?: string };
 
 /** Os globais do navegador, com os elementos que têm id em `html`. `responder` faz o papel da plataforma. */
 export function montarPagina(html: string, responder: (caminho: string, metodo: string) => Resposta, search = '') {
@@ -73,8 +82,8 @@ export function montarPagina(html: string, responder: (caminho: string, metodo: 
   vi.stubGlobal('fetch', async (endereco: string, { method = 'GET' }: { method?: string } = {}) => {
     const caminho = endereco.replace(`${local.origin}/_plataforma/api/`, '');
     pedidos.push(`${method} ${caminho}`);
-    const { status = 200, dados = null } = responder(caminho, method);
-    return { status, ok: status < 400, headers: new Headers(), json: async () => dados };
+    const { status = 200, dados = null, texto = status === 204 ? '' : JSON.stringify(dados) } = responder(caminho, method);
+    return new Response(status === 204 ? null : texto, { status });
   });
   return {
     janela, documento, local, pedidos,

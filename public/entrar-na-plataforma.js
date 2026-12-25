@@ -1,3 +1,4 @@
+import { lerResposta } from './resposta.js';
 import { destinoDaVolta } from './volta.js';
 
 const SESSAO = `${location.origin}/_plataforma/api/sessao`;
@@ -34,9 +35,9 @@ async function entrar() {
       body: JSON.stringify({ email: email.value, senha: senha.value }),
       signal: AbortSignal.timeout(LIMITE_MS),
     });
-    if (resposta.ok) return location.replace(destinoDaVolta(location.search, location.origin));
-    const dados = await resposta.json().catch(() => undefined);
-    erro.textContent = dados?.erro ?? 'A plataforma respondeu com erro. Tente de novo.';
+    const { ok, dados } = await lerResposta(resposta);
+    if (ok) return location.replace(destinoDaVolta(location.search, location.origin));
+    erro.textContent = dados.erro;
   } catch {
     erro.textContent = 'Sem conexão com a plataforma. Tente de novo.';
   }

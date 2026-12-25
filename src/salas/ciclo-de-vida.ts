@@ -20,7 +20,7 @@ const DIA_MS = 24 * 60 * MINUTO_MS;
 // O que o agente diz vem da VM, que não é confiável: ocupado ou mudo, ele só adia a pausa até aqui, contando do último uso.
 const ADIAMENTO_MAXIMO_MS = 2 * 60 * MINUTO_MS;
 const CARENCIA_MS = 5 * MINUTO_MS; // depois de subir: quem voltou junto com a plataforma tem tempo de mostrar que está aqui
-const PRAZO_POR_SALA_MS = 10 * MINUTO_MS; // remover uma VM não tem limite, e uma presa não pode parar os prazos das outras
+const PRAZO_POR_SALA_MS = 10 * MINUTO_MS; // uma VM presa não pode parar os prazos das outras
 
 /**
  * Pausa a sala parada e encerra a abandonada. O último uso fica no banco, e por isso o tempo com a plataforma desligada
