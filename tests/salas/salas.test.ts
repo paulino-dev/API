@@ -754,6 +754,86 @@ describe('pausa e retomada', () => {
     expect(gerente.destruidas).toEqual([A, B, C]);
   });
 
+  describe('encerrar diz se as alterações foram guardadas', () => {
+    const guardadas = async (id: string) => (
+      await banco.consultar<{ alteracoes_guardadas: boolean | null }>('SELECT alteracoes_guardadas FROM salas WHERE id = $1', [id])
+    )[0]!.alteracoes_guardadas;
+    beforeEach(() => void vi.spyOn(console, 'error').mockImplementation(() => {}));
+
+    it.each([
+      ['guardadas', async () => true, true],
+      ['nenhuma', async () => false, null],
+      ['nao-guardadas', async () => { throw new Error('git quebrou'); }, false],
+    ])('%s: na resposta, no banco e na lista das encerradas', async (alteracoes, guardar, noBanco) => {
+      const { gerente, salas } = await comSalas({ [A]: 'pronta' });
+      gerente.guardarAlteracoes = guardar;
+      expect(await salas.encerrar(ana, A)).toEqual({ alteracoes });
+      expect(await guardadas(A)).toBe(noBanco);
+      const [encerrada] = (await salas.encerradas()).salas;
+      expect(encerrada!.semCopia).toBe(noBanco === false ? true : undefined);
+    });
+
+    it('a que nunca ficou pronta não tinha o que guardar', async () => {
+      const { salas } = await comSalas({ [A]: 'falhou' });
+      expect(await salas.encerrar(ana, A)).toEqual({ alteracoes: 'nenhuma' });
+      expect(await guardadas(A)).toBeNull();
+    });
+
+    it('o segundo pedido simultâneo diz o mesmo que o primeiro, sem apagar o que ele gravou', async () => {
+      const { gerente, salas } = await comSalas({ [A]: 'pronta' });
+      const demora = Promise.withResolvers<void>();
+      const deVerdade = gerente.guardarAlteracoes.bind(gerente);
+      const guardar = vi.spyOn(gerente, 'guardarAlteracoes').mockImplementationOnce(async () => { await demora.promise; throw new Error('git quebrou'); })
+        .mockImplementation(deVerdade);
+      const primeiro = salas.encerrar(ana, A);
+      await vi.waitFor(() => expect(guardar).toHaveBeenCalled());
+      const segundo = salas.encerrar(ana, A);
+      await new Promise((resolver) => setTimeout(resolver, 50));
+      demora.resolve();
+      expect(await Promise.all([primeiro, segundo])).toEqual([{ alteracoes: 'nao-guardadas' }, { alteracoes: 'nao-guardadas' }]);
+      expect(await guardadas(A)).toBe(false);
+    });
+
+    it('a linha que uma consulta ao Incus fecha antes, com a instância já removida, também o tem', async () => {
+      const { gerente, salas } = await comSalas({ [A]: 'pronta' });
+      gerente.guardarAlteracoes = async () => { throw new Error('git quebrou'); };
+      const destruir = gerente.destruir.bind(gerente);
+      gerente.destruir = async (id) => {
+        await destruir(id);
+        await salas.listar(ana);
+        expect(await linhas()).toMatchObject([{ aberta: false }]);
+      };
+      expect(await salas.encerrar(ana, A)).toEqual({ alteracoes: 'nao-guardadas' });
+      expect(await guardadas(A)).toBe(false);
+    });
+
+    it('se a remoção falhar e a segunda tentativa guardar, vale a segunda', async () => {
+      const { gerente, salas } = await comSalas({ [A]: 'pronta' });
+      vi.spyOn(gerente, 'guardarAlteracoes').mockRejectedValueOnce(new Error('git quebrou'));
+      vi.spyOn(gerente, 'destruir').mockRejectedValueOnce(new Error('volume ocupado'));
+      await expect(salas.encerrar(ana, A)).rejects.toBeInstanceOf(ErroDeEncerramento);
+      expect(await salas.encerrar(ana, A)).toEqual({ alteracoes: 'guardadas' });
+      expect(await guardadas(A)).toBe(true);
+    });
+
+    it('sem conseguir gravar no banco, a sala fica', async () => {
+      const { gerente, salas } = await comSalas({ [A]: 'pronta' });
+      const consultar = banco.consultar.bind(banco);
+      vi.spyOn(banco, 'consultar').mockImplementation(async (sql, parametros) => {
+        if (sql.includes('alteracoes_guardadas =')) throw new Error('sem banco');
+        return consultar(sql, parametros) as never;
+      });
+      await expect(salas.encerrar(ana, A)).rejects.toThrow('sem banco');
+      expect(gerente.destruidas).toEqual([]);
+    });
+
+    it('por prazo, também fica gravado', async () => {
+      const { salas } = await comSalas({ [A]: 'pausada' });
+      await salas.encerrarPorPrazo(A, async () => true);
+      expect(await guardadas(A)).toBe(true);
+    });
+  });
+
   describe('pelo botão, a tela espera 120 s, e o encerramento inteiro cabe nela', () => {
     // O relógio só anda quando o teste manda: o banco, que é de verdade, não gasta tempo dele.
     beforeEach(() => {
@@ -918,11 +998,12 @@ describe('pausa e retomada', () => {
         incus: incus.cliente, lerReceita: () => expect.unreachable(), obterCodigo: () => expect.unreachable(), verificarProntidao: async () => 200,
         agente: { empacotar: async () => {}, montarAmbiente: async () => '', responde: async () => true }, aoConhecerEndereco: () => {},
       });
+      const destruir = vi.spyOn(gerente, 'destruir');
       let fim: unknown;
       montar(gerente).salas.encerrar(ana, A).then(() => (fim = 'encerrada'), (erro: unknown) => (fim = erro));
       await ate(() => incus.chamadas.some(([operacao]) => operacao === 'start'));
       await passar(75_000);
-      await ate(() => incus.chamadas.length && vi.getTimerCount());
+      await ate(() => destruir.mock.calls.length); // adiantar o relógio antes venceria o limite da consulta ao banco
       await passar(15_000);
       await ate(() => fim);
       expect([fim, incus.instancias.size, (await linhas())[0]!.aberta]).toEqual(['encerrada', 0, false]);

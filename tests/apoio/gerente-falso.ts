@@ -44,8 +44,8 @@ export class GerenteFalso implements GerenteDeSalas {
     const { sala, endereco, prontidao } = this.panorama(this.salas).salas.find((item) => item.sala.id === id)!;
     return { sala, endereco: endereco!, prontidao: prontidao! };
   }
-  async guardarAlteracoes(id: string, destino: string, _desistir?: AbortSignal): Promise<boolean> {
-    if (!['pronta', 'pausada', 'desligada'].includes(this.salas.find((sala) => sala.id === id)?.estado ?? '')) return false;
+  async guardarAlteracoes(id: string, destino: string, _desistir?: AbortSignal): Promise<boolean | undefined> {
+    if (!['pronta', 'pausada', 'desligada'].includes(this.salas.find((sala) => sala.id === id)?.estado ?? '')) return undefined;
     this.guardadas.push({ id, destino });
     return true;
   }

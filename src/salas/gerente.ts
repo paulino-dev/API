@@ -40,9 +40,9 @@ export interface GerenteDeSalas {
   pausar(id: string): Promise<void>;  // só a 'pronta'
   // Só a 'pausada'. Termina com a aplicação respondendo; se falhar ou desistir, a sala continua pausada.
   retomar(id: string, desistir?: AbortSignal): Promise<SalaPronta>;
-  // O que mudou no código, em `destino`. `false` se a sala nunca ficou pronta. A pausada continua pausada, e a desligada,
+  // O que mudou no código, em `destino`. `false` se nada mudou; `undefined` se a sala nunca ficou pronta, ou acabou. A pausada continua pausada, e a desligada,
   // desligada, a não ser que se desista: quem desiste vai destruir a sala.
-  guardarAlteracoes(id: string, destino: string, desistir?: AbortSignal): Promise<boolean>;
+  guardarAlteracoes(id: string, destino: string, desistir?: AbortSignal): Promise<boolean | undefined>;
   // Não lança quando a sala já não existe. Se passar do limite, ou falhar, ela continua listada e pode-se repetir.
   destruir(id: string, limiteMs?: number): Promise<void>;
   endereco(id: string): Promise<Endereco | undefined>; // só para sala 'pronta'

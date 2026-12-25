@@ -61,9 +61,9 @@ export function rotasDasSalas(d: DependenciasDasSalas, recurso: string, req: Inc
     ...(id !== undefined && acao === undefined && {
       [recurso]: {
         async DELETE() {
-          await d.salas.encerrar(usuario, id);
+          const encerramento = await d.salas.encerrar(usuario, id);
           await d.sessoes.deixarSala(token, id);
-          res.writeHead(204).end();
+          responderJson(res, 200, encerramento);
         },
       },
     }),

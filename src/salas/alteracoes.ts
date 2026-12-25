@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, rename, rm } from 'node:fs/promises';
+import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { PASTA_DO_PROJETO } from './imagem-base.js';
 import type { ClienteIncus } from './incus.js';
@@ -12,9 +12,9 @@ export const DIFF = 'git -c core.fsmonitor=false diff-tree -p --binary --no-ext-
 
 /**
  * Guarda em `destino` o que mudou no código da sala. O conteúdo vem da VM: só é copiado, nunca interpretado. O que já
- * estava em `destino` só é trocado depois de o novo chegar inteiro.
+ * estava em `destino` só é trocado depois de o novo chegar inteiro. Devolve se algo mudou.
  */
-export async function gravarAlteracoes(incus: ClienteIncus, nome: string, destino: string): Promise<void> {
+export async function gravarAlteracoes(incus: ClienteIncus, nome: string, destino: string): Promise<boolean> {
   const [pasta, arquivo] = [dirname(destino), basename(destino)];
   // Só deste pedido: o anterior, de que se desistiu, ainda pode estar terminando.
   const temporario = `${destino}.${randomUUID()}.tmp`;
@@ -26,7 +26,9 @@ export async function gravarAlteracoes(incus: ClienteIncus, nome: string, destin
     await incus.gravarSaida(nome, DIFF, temporario, LIMITE_EM_BYTES, {
       comoSala: true, pasta: PASTA_DO_PROJETO, limiteMs: PRAZO_DO_DIFF_MS,
     });
+    const { size } = await stat(temporario);
     await rename(temporario, destino); // também troca um link, em vez de segui-lo
+    return size > 0;
   } finally {
     await rm(temporario, { force: true });
   }

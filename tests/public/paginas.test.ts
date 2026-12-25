@@ -198,6 +198,14 @@ describe('sala.js', () => {
     expect(local.replace).toHaveBeenCalledExactlyOnceWith('/_plataforma/');
   });
 
+  it.each([['guardadas', ''], ['nenhuma', ''], ['nao-guardadas', '?sem-copia']])('alterações %s: o início fica sabendo', async (alteracoes, consulta) => {
+    const { elemento, local } = await abrir('pronta', { respostas: { 'DELETE salas/0a1b2c3d': { dados: { alteracoes } } } });
+    elemento('confirmacao').returnValue = 'encerrar';
+    elemento('confirmacao').emitir('close');
+    await passar();
+    expect(local.replace).toHaveBeenCalledExactlyOnceWith(`/_plataforma/${consulta}`);
+  });
+
   it('falhou: "Tentar de novo" encerra, abre outra e vai para ela; sem vaga, diz o motivo e o caminho', async () => {
     const respostas: Respostas = { 'POST salas': { dados: { id: 'bbbbbbb2' } } };
     const { elemento, pedidos, local } = await abrir('falhou', { respostas });
@@ -225,10 +233,10 @@ describe('sala.js', () => {
 describe('inicio.js', () => {
   const PROJETOS = [{ id: 'demo', nome: 'Demo' }, { id: 'b', nome: '<b>Outro</b>' }];
   const daPessoa = (id: string, estado: string): Record<string, unknown> => ({ id, projetoId: 'demo', projetoNome: 'Demo', estado, usadaEm: '', minha: true });
-  async function abrir(salas: ReturnType<typeof daPessoa>[] = [], outros: Record<string, unknown> = {}, respostas: Respostas = {}) {
+  async function abrir(salas: ReturnType<typeof daPessoa>[] = [], outros: Record<string, unknown> = {}, respostas: Respostas = {}, consulta = '') {
     const dados = { salas, projetos: PROJETOS.slice(0, 1), semVaga: false, ...outros };
     const pagina = montarPagina(lerPublico('inicio.html'), (caminho, metodo) => respostas[`${metodo} ${caminho}`]
-      ?? (caminho === 'salas' && metodo === 'GET' ? { dados } : caminho === 'sessao' && metodo === 'GET' ? { dados: { nome: 'Ana', papel: 'cliente' } } : { status: 204 }));
+      ?? (caminho === 'salas' && metodo === 'GET' ? { dados } : caminho === 'sessao' && metodo === 'GET' ? { dados: { nome: 'Ana', papel: 'cliente' } } : { status: 204 }), consulta);
     await import('../../public/inicio.js');
     await passar();
     const linhas = () => pagina.elemento('salas').children;
@@ -297,6 +305,27 @@ describe('inicio.js', () => {
     await passar();
     expect(alteracoes().slice(1)).toEqual(['DELETE salas/0000000b', 'POST salas']);
     expect(local.assign).toHaveBeenCalledExactlyOnceWith('/_plataforma/sala.html?sala=bbbbbbb2');
+  });
+
+  const SEM_COPIA = 'A sala foi encerrada, mas não foi possível guardar uma cópia das alterações.';
+
+  it('quem volta da sala encerrada sem cópia lê o aviso, que fica nas atualizações e não se repete ao recarregar', async () => {
+    const { elemento, local, botoes } = await abrir([daPessoa('0a1b2c3d', 'pausada')], {}, {}, '?sem-copia');
+    expect(elemento('sem-copia').textContent).toBe(SEM_COPIA);
+    expect(local.search).toBe('');
+    await passar(30_000);
+    expect(elemento('sem-copia').textContent).toBe(SEM_COPIA);
+    botoes()[0]!.emitir('click'); // a ação seguinte já é outro assunto
+    expect(elemento('sem-copia').textContent).toBe('');
+  });
+
+  it.each([['nao-guardadas', SEM_COPIA], ['guardadas', ''], ['nenhuma', '']])('encerrar daqui, com alterações %s', async (alteracoes, aviso) => {
+    const { elemento, botoes } = await abrir([daPessoa('0000000a', 'desligada')], {}, { 'DELETE salas/0000000a': { dados: { alteracoes } } });
+    botoes()[0]!.emitir('click');
+    elemento('confirmacao').returnValue = 'encerrar';
+    elemento('confirmacao').emitir('close');
+    await passar(30_000);
+    expect([elemento('sem-copia').textContent, elemento('erro').textContent]).toEqual([aviso, '']);
   });
 
   it('a sala com foco que muda de "Entrar" para "Continuar" passa o foco ao botão novo, e não ao título', async () => {

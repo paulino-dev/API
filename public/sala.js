@@ -4,7 +4,7 @@ import { criarChat } from './chat.js';
 import { entrarNaAplicacao } from './entrar.js';
 import { escrever } from './escrever.js';
 import { lerResposta } from './resposta.js';
-import { avisoDaConsulta, enderecoDaSala, etapaAparece, idDaSala, INICIO, nomeDaTela } from './sala-estado.js';
+import { avisoDaConsulta, enderecoDaSala, etapaAparece, idDaSala, INICIO, INICIO_SEM_COPIA, nomeDaTela } from './sala-estado.js';
 import { formatarTempo, tempoDaEtapaCorrente } from './sala-tempo.js';
 import { acompanharUso } from './uso.js';
 
@@ -168,8 +168,8 @@ function irPara(endereco) {
 }
 
 async function encerrar() {
-  await encerrarSala(idDaTela);
-  return irPara(INICIO);
+  const semCopia = await encerrarSala(idDaTela);
+  return irPara(semCopia ? INICIO_SEM_COPIA : INICIO);
 }
 
 /** A que falhou ainda ocupa uma vaga. */

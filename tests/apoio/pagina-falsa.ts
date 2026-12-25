@@ -84,7 +84,8 @@ export function montarPagina(html: string, responder: (caminho: string, metodo: 
   vi.stubGlobal('window', janela);
   vi.stubGlobal('document', documento);
   vi.stubGlobal('location', local);
-  vi.stubGlobal('history', { pushState: vi.fn((_estado: unknown, _titulo: string, endereco: string) => (local.search = endereco.replace(/^[^?]*/, ''))) });
+  const mudarEndereco = () => vi.fn((_estado: unknown, _titulo: string, endereco: string) => (local.search = endereco.replace(/^[^?]*/, '')));
+  vi.stubGlobal('history', { pushState: mudarEndereco(), replaceState: mudarEndereco() });
   vi.stubGlobal('fetch', async (endereco: string, { method = 'GET', body }: { method?: string; body?: string } = {}) => {
     const caminho = endereco.replace(`${local.origin}/_plataforma/api/`, '');
     pedidos.push(`${method} ${caminho}`);

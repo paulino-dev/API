@@ -31,6 +31,9 @@ it('a configuração do git da sala não muda o patch nem executa nada, e ele se
   git(sala, 'add', '-A');
   git(sala, 'commit', '-qm', 'início');
   git(sala, 'update-ref', 'refs/sala/inicio', 'HEAD');
+  const vazio = join(pasta, 'vazio.patch');
+  expect(await gravarAlteracoes(incusDaqui(sala), 'n', vazio)).toBe(false); // nada mudou ainda
+  expect(readFileSync(vazio, 'utf8')).toBe('');
   const original = join(pasta, 'original');
   git(pasta, 'clone', '-q', sala, original);
   writeFileSync(join(sala, 'a.txt'), 'um\nDOIS\ntrês\n');
@@ -41,7 +44,7 @@ it('a configuração do git da sala não muda o patch nem executa nada, e ele se
   git(sala, 'commit', '-qm', 'mudança');
 
   const destino = join(pasta, 'limpo.patch');
-  await gravarAlteracoes(incusDaqui(sala), 'n', destino);
+  expect(await gravarAlteracoes(incusDaqui(sala), 'n', destino)).toBe(true);
   const limpo = readFileSync(destino, 'utf8');
 
   const marca = join(pasta, 'executou');

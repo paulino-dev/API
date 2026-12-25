@@ -24,7 +24,10 @@ export interface SalaDoUsuario extends Sala {
 /** Para o administrador. Sem `estado`, o Incus não pôde ser consultado, ou está criando ou removendo a instância. */
 export type SalaAberta = Omit<SalaDoUsuario, 'estado'> & { estado?: Sala['estado'] };
 export type SalaEncerrada = Pick<SalaDoUsuario, 'id' | 'projetoNome' | 'donoNome' | 'branch' | 'commit' | 'criadaEm' | 'tetoUsd' | 'gastoUsd'> &
-  { encerradaEm: string };
+  { encerradaEm: string; semCopia?: boolean }; // sem cópia: as alterações do código não puderam ser guardadas
+
+/** O que foi feito das alterações do código da sala encerrada. */
+export interface Encerramento { alteracoes: 'guardadas' | 'nao-guardadas' | 'nenhuma' }
 
 export interface Limites {
   ativas: number;                     // em criação, prontas ou sendo retomadas
@@ -104,9 +107,13 @@ interface Linha {
   criadaEm: Date;
   usadaEm: Date;
   encerradaEm: Date | null;
+  guardou: Guardou;
   tetoUsd: string;                    // o `pg` devolve numeric como texto
   gastoUsd: string;
 }
+
+/** Se havia alterações e foram guardadas; `false` se não puderam ser, e `null` se não havia o que guardar. Vai para o banco. */
+type Guardou = boolean | null;
 
 interface Consulta { panorama: Promise<Panorama>; inicio: number; venceEm: number }
 
@@ -220,9 +227,9 @@ export class Salas {
        AND ($1::text IS NULL OR (encerrada_em, salas.id) < (SELECT encerrada_em, id FROM salas WHERE id = $1))
        ORDER BY encerrada_em DESC, salas.id DESC LIMIT ${ENCERRADAS_POR_VEZ + 1}`, [antes ?? null],
     );
-    const salas = linhas.slice(0, ENCERRADAS_POR_VEZ).map(({ id, projetoNome, donoNome, branch, commit, criadaEm, encerradaEm, tetoUsd, gastoUsd }) => ({
+    const salas = linhas.slice(0, ENCERRADAS_POR_VEZ).map(({ id, projetoNome, donoNome, branch, commit, criadaEm, encerradaEm, guardou, tetoUsd, gastoUsd }) => ({
       id, projetoNome, donoNome, branch, commit, criadaEm: criadaEm.toISOString(), encerradaEm: encerradaEm!.toISOString(),
-      tetoUsd: Number(tetoUsd), gastoUsd: Number(gastoUsd),
+      tetoUsd: Number(tetoUsd), gastoUsd: Number(gastoUsd), ...(guardou === false && { semCopia: true }),
     }));
     return { salas, haMais: linhas.length > ENCERRADAS_POR_VEZ };
   }
@@ -289,15 +296,16 @@ export class Salas {
   }
 
   /** Todas as etapas cabem num prazo só, contado do pedido. Se não couberem, a sala fica, e pode-se tentar de novo. */
-  async encerrar(usuario: Usuario, id: string): Promise<void> {
+  async encerrar(usuario: Usuario, id: string): Promise<Encerramento> {
     const inicio = performance.now();
     const restaMs = () => PRAZO_PARA_ENCERRAR_MS - (performance.now() - inicio);
     let estavaAberta = false;
+    let guardou: Guardou | undefined;
     const tarefa = async () => {
       estavaAberta = await this.podeAcessar(usuario, id);
       if (!estavaAberta && !(await this.obter(usuario, id))) throw new ErroDeAcesso(SALA_NAO_ENCONTRADA);
       this.operacoes.get(id)?.desistir();
-      await this.naVezDa(id, () => this.encerrarNoPrazo(id, restaMs));
+      guardou = await this.naVezDa(id, () => this.encerrarNoPrazo(id, restaMs));
     };
     try {
       await comLimite(PRAZO_PARA_ENCERRAR_MS, tarefa, () => {
@@ -306,15 +314,29 @@ export class Salas {
       });
     } catch (erro) {
       // Outro pedido, ou o prazo dela, pode tê-la encerrado enquanto este esperava.
-      if (erro instanceof ErroDeEncerramento && estavaAberta && !(await this.podeAcessar(usuario, id).catch(() => true))) return;
-      throw erro;
+      if (erro instanceof ErroDeEncerramento && estavaAberta && !(await this.podeAcessar(usuario, id).catch(() => true))) guardou = undefined;
+      else throw erro;
     }
+    if (guardou === undefined) guardou = await this.lerGuardou(id); // a sala já tinha acabado: vale o que quem a encerrou gravou
+    return { alteracoes: guardou === null ? 'nenhuma' : guardou ? 'guardadas' : 'nao-guardadas' };
   }
 
-  private async encerrarNoPrazo(id: string, restaMs: () => number): Promise<void> {
+  /** Nunca rejeita: a sala já foi encerrada, e o administrador ainda vê o que foi gravado. */
+  private async lerGuardou(id: string): Promise<Guardou> {
+    const lidas = this.d.banco.consultar<{ guardou: Guardou }>('SELECT alteracoes_guardadas AS guardou FROM salas WHERE id = $1', [id]);
+    const [linha] = await lidas.catch((erro: unknown) => {
+      console.error('Não foi possível ler se as alterações da sala %s foram guardadas: %s', id, resumirFalha(erro));
+      return [];
+    });
+    return linha?.guardou ?? null;
+  }
+
+  /** `undefined` se não havia mais instância, ou se ela nunca ficou pronta. */
+  private async encerrarNoPrazo(id: string, restaMs: () => number): Promise<Guardou | undefined> {
+    let guardou: Guardou | undefined;
     await this.d.gerente.aguardarParada(id);
     const guardarMs = Math.min(PRAZO_PARA_GUARDAR_MS, restaMs() - RESERVA_PARA_REMOVER_MS);
-    if (guardarMs >= MINIMO_PARA_GUARDAR_MS) await this.tentarGuardar(id, guardarMs);
+    if (guardarMs >= MINIMO_PARA_GUARDAR_MS) guardou = await this.tentarGuardar(id, guardarMs);
     else {
       const naoConsultou = (erro: unknown) => this.naoEncerrou(id, erro);
       const sala = await this.d.gerente.obter(id).catch(naoConsultou);
@@ -322,7 +344,7 @@ export class Salas {
         // Enquanto cria ou remove a instância, o Incus não mostra a configuração dela, e ela não é vista como sala.
         const { ocupantes } = await this.d.gerente.consultar().catch(naoConsultou);
         if (ocupantes.includes(id)) this.naoEncerrou(id, 'o Incus ainda está criando ou removendo a instância');
-        return; // o pedido anterior já a encerrou
+        return undefined; // o pedido anterior já a encerrou
       }
       if (temAlteracoes(sala) || restaMs() <= 0) this.naoEncerrou(id, 'a espera pela VM gastou o tempo de guardar as alterações');
     }
@@ -332,6 +354,7 @@ export class Salas {
       if (erro instanceof ErroDoBanco) throw erro;
       this.naoEncerrou(id, erro);
     }
+    return guardou;
   }
 
   private naoEncerrou(id: string, motivo: unknown): never {
@@ -339,26 +362,42 @@ export class Salas {
     throw new ErroDeEncerramento();
   }
 
-  /** A falha não impede de encerrar pelo botão: fica no log. */
-  private async tentarGuardar(id: string, guardarMs: number): Promise<void> {
+  /** A falha não impede de encerrar pelo botão: quem encerra é avisado, e o motivo fica no log. */
+  private async tentarGuardar(id: string, guardarMs: number): Promise<Guardou | undefined> {
+    let guardou: Guardou | undefined = false;
     const desistencia = new AbortController();
     const prazo = setTimeout(() => desistencia.abort(new Error(`Não terminou em ${Math.round(guardarMs / 1000)} s.`)), guardarMs);
     try {
-      await this.guardarAlteracoes(id, desistencia.signal);
+      guardou = await this.guardarAlteracoes(id, desistencia.signal);
     } catch (erro) {
       console.error('As alterações da sala %s não puderam ser guardadas antes de encerrá-la: %s', id, resumirFalha(erro));
     } finally {
       clearTimeout(prazo);
     }
+    await this.registrarGuardou(id, guardou);
+    return guardou;
+  }
+
+  /**
+   * Antes de destruir: sem a instância, qualquer consulta ao Incus pode encerrar a linha. A já encerrada só muda se agora
+   * houver uma cópia que faltava.
+   */
+  private async registrarGuardou(id: string, guardou: Guardou | undefined): Promise<void> {
+    if (guardou === undefined) return;
+    await this.d.banco.consultar(
+      'UPDATE salas SET alteracoes_guardadas = $2 WHERE id = $1 AND (encerrada_em IS NULL OR $2)', [id, guardou],
+    );
   }
 
   /** Lança, sem destruir, se não conseguir guardar as alterações. `aindaVencida` é conferido depois de guardá-las. */
   async encerrarPorPrazo(id: string, aindaVencida: () => Promise<boolean>): Promise<void> {
     if (this.operacoes.has(id)) return; // fica para a próxima conferência
     await this.naVezDa(id, async (desistir) => {
-      await this.guardarAlteracoes(id, desistir).catch((erro: unknown) => { throw new ErroAoGuardar(erro); });
+      const guardou = await this.guardarAlteracoes(id, desistir).catch((erro: unknown) => { throw new ErroAoGuardar(erro); });
       // Quem pediu a retomada enquanto isso está na fila, e quer a sala.
-      if ((await aindaVencida()) && !this.retomadas.has(id)) await this.destruir(id);
+      if (!(await aindaVencida()) || this.retomadas.has(id)) return;
+      await this.registrarGuardou(id, guardou);
+      await this.destruir(id);
     });
   }
 
@@ -511,14 +550,15 @@ export class Salas {
   }
 
   /** Desistir não espera a VM, que pode estar presa. */
-  private async guardarAlteracoes(id: string, desistir: AbortSignal): Promise<void> {
+  private async guardarAlteracoes(id: string, desistir: AbortSignal): Promise<Guardou | undefined> {
     const desistencia = Promise.withResolvers<never>();
     const aoDesistir = () => desistencia.reject(desistir.reason);
     desistir.addEventListener('abort', aoDesistir);
     if (desistir.aborted) aoDesistir();
     try {
       const destino = join(this.d.pastaDeDados, 'salas', id, 'alteracoes.patch');
-      await Promise.race([this.d.gerente.guardarAlteracoes(id, destino, desistir), desistencia.promise]);
+      const guardou = await Promise.race([this.d.gerente.guardarAlteracoes(id, destino, desistir), desistencia.promise]);
+      return guardou === false ? null : guardou;
     } finally {
       desistir.removeEventListener('abort', aoDesistir);
     }
@@ -645,7 +685,7 @@ export class Salas {
       `SELECT salas.id, projeto_id AS "projetoId", projetos.nome AS "projetoNome", projetos.demonstracao,
          projetos.dados_ficticios IS NOT NULL AS "comDadosFicticios", usuario_id AS "donoId", usuarios.nome AS "donoNome",
          salas.branch, salas.commit, criada_em AS "criadaEm", usada_em AS "usadaEm", encerrada_em AS "encerradaEm",
-         teto_usd AS "tetoUsd", gasto_usd AS "gastoUsd"
+         teto_usd AS "tetoUsd", gasto_usd AS "gastoUsd", alteracoes_guardadas AS guardou
        FROM salas JOIN projetos ON projetos.id = projeto_id JOIN usuarios ON usuarios.id = usuario_id
        WHERE ${condicaoEOrdem}`,
       parametros,

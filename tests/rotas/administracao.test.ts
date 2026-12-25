@@ -488,7 +488,7 @@ describe('salas', () => {
     const gerente = new GerenteFalso([novaSala({ id: A })]);
     const { pedir } = await subir(gerente);
     gerente.salas = [...gerente.salas, novaSala({ id: B })];
-    for (const id of [A, B]) expect((await pedir('DELETE', `/_plataforma/api/salas/${id}`)).status).toBe(204);
+    for (const id of [A, B]) expect((await pedir('DELETE', `/_plataforma/api/salas/${id}`)).status).toBe(200);
     const { dados } = await pedir('GET', 'salas');
     expect([dados.abertas, dados.encerradas.map(({ id }: Sala) => id)]).toEqual([[], [A]]);
   });

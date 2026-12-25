@@ -35,11 +35,13 @@ export function motivoDaFalha(erro) {
 
 const LIMITE_PARA_ENCERRAR_MS = 120_000; // a plataforma responde em até 115 s
 
-/** A que já tinha acabado conta como encerrada. */
+/** A que já tinha acabado conta como encerrada. Devolve se não foi possível guardar uma cópia das alterações dela. */
 export async function encerrarSala(id) {
   try {
-    await pedir('DELETE', `salas/${id}`, LIMITE_PARA_ENCERRAR_MS);
+    const { alteracoes } = await pedir('DELETE', `salas/${id}`, LIMITE_PARA_ENCERRAR_MS) ?? {};
+    return alteracoes === 'nao-guardadas';
   } catch (erro) {
     if (erro.status !== 404) throw erro;
+    return false;
   }
 }

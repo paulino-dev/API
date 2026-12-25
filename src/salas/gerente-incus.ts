@@ -231,10 +231,10 @@ export class GerenteIncus implements GerenteDeSalas {
     });
   }
 
-  guardarAlteracoes(id: string, destino: string, desistir?: AbortSignal): Promise<boolean> {
+  guardarAlteracoes(id: string, destino: string, desistir?: AbortSignal): Promise<boolean | undefined> {
     return this.usandoVm(id, async () => {
       const instancia = await this.localizar(id);
-      if (!instancia?.sala || this.montagens.has(id) || !temAlteracoes(instancia.sala)) return false;
+      if (!instancia?.sala || this.montagens.has(id) || !temAlteracoes(instancia.sala)) return undefined;
       const { nome, status } = instancia;
       desistir?.throwIfAborted();
       try {
@@ -242,14 +242,13 @@ export class GerenteIncus implements GerenteDeSalas {
         if (status === DESLIGADA) await this.ligarSemAplicacao(instancia, desistir);
         // Ligada pelo Incus, ou por quem desistiu de guardar, ela pode ainda estar subindo.
         if (instancia.sala.estado === 'desligada') await this.incus.aguardarAgente(nome, LIMITE_DO_AGENTE_MS, desistir);
-        await gravarAlteracoes(this.incus, nome, destino);
+        return await gravarAlteracoes(this.incus, nome, destino);
       } finally {
         if (!desistir?.aborted) {
           if (status === CONGELADA) await this.congelarDeNovo(id, nome);
           if (status === DESLIGADA) await this.incus.parar(nome, PRAZO_PARA_DESLIGAR_MS).catch((erro: unknown) => avisarQueNaoVoltou(id, erro));
         }
       }
-      return true;
     });
   }
 

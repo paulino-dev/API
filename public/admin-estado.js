@@ -118,6 +118,7 @@ export function montarEncerradas(salas) {
   return salas.map((sala) => ({
     ...ITEM, id: sala.id, estado: 'encerrada', titulo: nomeDaSala(sala), situacao: `Encerrada em ${dataEHora(sala.encerradaEm)}`,
     linhas: [gastoETeto(sala), versao(sala)], acoes: ['conversa'],
+    avisos: sala.semCopia ? ['Não foi possível guardar uma cópia das alterações do código.'] : [],
   }));
 }
 

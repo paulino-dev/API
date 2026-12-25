@@ -161,7 +161,7 @@ async function mostrarMaisEncerradas() {
 
 // Ações
 
-/** Só o item da ação fica ocupado: encerrar uma sala pode levar dois minutos. */
+/** Só o item da ação fica ocupado: encerrar uma sala pode levar dois minutos. `feito` recebe o que a operação devolver. */
 async function agir(id, andamento, feito, operacao) {
   if (ocupados.has(id)) return;
   const origem = document.activeElement;
@@ -170,13 +170,14 @@ async function agir(id, andamento, feito, operacao) {
   escrever(elementos.andamento, andamento);
   desenhar();
   let falha = '';
+  let resultado;
   try {
-    await operacao();
+    resultado = await operacao();
   } catch (erro) {
     falha = motivoDaFalha(erro);
   }
   ocupados.delete(id);
-  escrever(elementos.andamento, falha ? '' : feito);
+  escrever(elementos.andamento, falha ? '' : feito(resultado));
   if (falha) escrever(elementos.erro, falha);
   await consultar();
   desenhar(); // a consulta pode ter dado lugar a outra
@@ -201,7 +202,7 @@ elementos.confirmacao.addEventListener('close', () => {
 });
 
 function ativar(tipo, { id, nome }, ativo) {
-  return agir(id, `${ativo ? 'Reativando' : 'Desativando'}: ${nome}…`, `${ativo ? 'Reativação' : 'Desativação'} concluída: ${nome}.`, () => (
+  return agir(id, `${ativo ? 'Reativando' : 'Desativando'}: ${nome}…`, () => `${ativo ? 'Reativação' : 'Desativação'} concluída: ${nome}.`, () => (
     pedir('PATCH', `admin/${tipo}/${id}`, LIMITE_MS, { ativo })
   ));
 }
@@ -221,7 +222,8 @@ function desativarPessoa(pessoa) {
 function confirmarEncerramento(sala) {
   const nome = nomeDaSala(sala);
   confirmar({ ...perguntaDoEncerramento(sala), botao: 'Encerrar' }, () => (
-    agir(sala.id, `Encerrando a sala: ${nome}…`, `Sala encerrada: ${nome}.`, () => encerrarSala(sala.id))
+    agir(sala.id, `Encerrando a sala: ${nome}…`, (semCopia) => `Sala encerrada: ${nome}.${semCopia ? ' Não foi possível guardar uma cópia das alterações.' : ''}`,
+      () => encerrarSala(sala.id))
   ));
 }
 

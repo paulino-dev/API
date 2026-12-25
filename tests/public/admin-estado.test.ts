@@ -123,6 +123,9 @@ describe('salas', () => {
     const item = montarEncerradas([{ ...sala, encerradaEm: '2026-12-25T11:30:00Z' }])[0]!;
     expect(item).toMatchObject({ titulo: 'Loja, de Bia', acoes: ['conversa'], linhas: ['US$ 1,50 de US$ 10,00', expect.any(String)] });
     expect(item.situacao).toMatch(/^Encerrada em 25\/12\/2026 às /);
+    expect(item.avisos).toEqual([]);
+    expect(montarEncerradas([{ ...sala, encerradaEm: '2026-12-25T11:30:00Z', semCopia: true }])[0]!.avisos)
+      .toEqual(['Não foi possível guardar uma cópia das alterações do código.']);
   });
 
   it('a pergunta do encerramento diz de quem é a sala', () => {

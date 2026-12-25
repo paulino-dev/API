@@ -647,7 +647,7 @@ describe('API da sala', () => {
   it('DELETE api/salas/<id> encerra, e a sessão fica sem sala', async () => {
     const gerente = new GerenteFalso([novaSala()]);
     const servidor = await subir(gerente);
-    expect(await pedir(servidor, DA_SALA, { method: 'DELETE' })).toMatchObject({ status: 204, texto: '' });
+    expect(await pedir(servidor, DA_SALA, { method: 'DELETE' })).toMatchObject({ status: 200, texto: '{"alteracoes":"guardadas"}' });
     expect(gerente.destruidas).toEqual(['0a1b2c3d']);
     expect((await pedir(servidor, CONSULTA)).status).toBe(404);
     expect((await pedir(servidor, SAUDE)).status).toBe(404);
@@ -756,7 +756,7 @@ describe('API da sala', () => {
       { host: 'localhost:8080', origin: 'http://localhost:8080' },
     ])('%j: permitido', async (cabecalhos) => {
       const { respostas, chamadas, usos } = await alterar(cabecalhos);
-      expect(respostas.map(({ status }) => status)).toEqual([202, 204, 204, 204, 204]);
+      expect(respostas.map(({ status }) => status)).toEqual([202, 204, 204, 204, 200]);
       expect(chamadas).toBe(3);
       expect(usos).toBeGreaterThan(0);
     });
@@ -1174,7 +1174,7 @@ describe('chat', () => {
     primeira.sair();
     await vi.waitFor(() => expect(sair).toHaveBeenCalledOnce());
     expect(conversa.assinantes.size).toBe(1);
-    expect((await pedir(servidor, DA_SALA, { method: 'DELETE' })).status).toBe(204);
+    expect((await pedir(servidor, DA_SALA, { method: 'DELETE' })).status).toBe(200);
     await vi.waitFor(() => expect(segunda.terminou).toBe(true));
     await vi.waitFor(() => expect(conversa.assinantes.size).toBe(0));
     expect((await pedir(servidor, EVENTOS)).status).toBe(404);
@@ -1232,7 +1232,7 @@ describe('chat', () => {
         const saida = status === 409
           ? await pedir(servidor, `${SALAS}/${novaSala().id}/entrar`, { method: 'POST', headers: { cookie } })
           : await pedir(servidor, `${SALAS}/${id}`, { method: 'DELETE' });
-        expect(saida.status).toBe(204);
+        expect(saida.status).toBe(status === 409 ? 204 : 200);
         pendente.resolve(gerente.panorama(todas));
         const { status: recebido, texto } = await resposta;
         expect([recebido, JSON.parse(texto)], `${caminho} ${status}`).toEqual([status, { erro }]);
@@ -1558,7 +1558,7 @@ describe('cada sala com seu dono', () => {
 
   it('a sala encerrada deixa de ser a ativa: a página leva ao início, e a API responde 404', async () => {
     const { servidor, cookies } = await montar();
-    expect((await pedir(servidor, `${SALAS}/${A}`, { method: 'DELETE', ...com(cookies.ana) })).status).toBe(204);
+    expect((await pedir(servidor, `${SALAS}/${A}`, { method: 'DELETE', ...com(cookies.ana) })).status).toBe(200);
     const { status, texto } = await pedir(servidor, `${API}?sala=${A}`, com(cookies.duda));
     expect({ status, dados: JSON.parse(texto) }).toEqual({
       status: 404, dados: { erro: 'Sala não encontrada.' },
@@ -1627,7 +1627,7 @@ describe('cada sala com seu dono', () => {
     expect(salas.at(-1)).toMatchObject({ id: 'ccccccc3', donoNome: 'sem dono', semDono: true, minha: false });
     expect((await pedir(servidor, SALAS, com(cookies.duda))).texto).not.toContain('ccccccc3');
     expect((await pedir(servidor, `${SALAS}/ccccccc3`, { method: 'DELETE', ...com(cookies.duda) })).status).toBe(404);
-    expect((await pedir(servidor, `${SALAS}/ccccccc3`, { method: 'DELETE', ...com(cookies.ana) })).status).toBe(204);
+    expect((await pedir(servidor, `${SALAS}/ccccccc3`, { method: 'DELETE', ...com(cookies.ana) })).status).toBe(200);
   });
 
   it('quem não tem projeto recebe a lista vazia', async () => {
@@ -1717,7 +1717,7 @@ describe('pausa', () => {
       expect([recusa.status, JSON.parse(recusa.texto)]).toEqual([409, { erro: MENSAGEM }]);
     }
     expect(usos).toHaveLength(2);
-    expect((await pedir(servidor, DA_SALA, { method: 'DELETE' })).status).toBe(204);
+    expect((await pedir(servidor, DA_SALA, { method: 'DELETE' })).status).toBe(200);
   });
 
   it('a navegação que parte da pessoa conta como uso; a recarga automática, a de quem não é dono e a sem sessão, não', async () => {

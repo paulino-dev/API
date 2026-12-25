@@ -1,4 +1,5 @@
 export const INICIO = '/_plataforma/';
+export const INICIO_SEM_COPIA = `${INICIO}?sem-copia`; // o de quem acabou de encerrar uma sala cujas alterações não puderam ser guardadas
 
 /** A sala que a tela mostra é a do endereço. `undefined` se ele não trouxer o id de nenhuma. */
 export function idDaSala(consulta) {

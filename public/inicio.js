@@ -2,12 +2,14 @@ import { agora, encerrarSala, motivoDaFalha, pedir } from './api.js';
 import { montarCabecalho } from './cabecalho.js';
 import { escrever } from './escrever.js';
 import { montarInicio, nomeLido, novidades, ultimoUso } from './inicio-estado.js';
-import { avisoDaConsulta, enderecoDaSala } from './sala-estado.js';
+import { avisoDaConsulta, enderecoDaSala, INICIO, INICIO_SEM_COPIA } from './sala-estado.js';
 
 const INTERVALO_CRIANDO_MS = 3000;
 const INTERVALO_MS = 10_000;
 const LIMITE_DA_CONSULTA_MS = 15_000;
 const LIMITE_DA_ACAO_MS = 120_000;
+
+const SEM_COPIA = 'A sala foi encerrada, mas não foi possível guardar uma cópia das alterações.';
 
 const ACOES = {
   entrar: { rotulo: 'Entrar' }, // é um link
@@ -38,8 +40,12 @@ if (window.parent !== window) {
     if (!elementos.abrir.disabled) agir('Abrindo a sala…', () => abrir(projetoEscolhido()));
   });
   elementos.confirmacao.addEventListener('close', () => {
-    if (elementos.confirmacao.returnValue === 'encerrar') agir('Encerrando a sala…', () => encerrarSala(salaAEncerrar.id));
+    if (elementos.confirmacao.returnValue === 'encerrar') agir('Encerrando a sala…', () => encerrar(salaAEncerrar.id));
   });
+  if (INICIO + location.search === INICIO_SEM_COPIA) {
+    escrever(elementos['sem-copia'], SEM_COPIA);
+    history.replaceState(null, '', INICIO); // recarregar a página não repete o aviso
+  }
   document.addEventListener('visibilitychange', acompanharVisibilidade);
   // Ao voltar pelo histórico, a página pode reaparecer como estava ao sair, com a ação que levou à sala.
   window.addEventListener('pageshow', ({ persisted }) => {
@@ -87,6 +93,7 @@ async function agir(descricao, operacao) {
   consultaCorrente++;
   ocupada = true;
   escrever(elementos.erro, '');
+  escrever(elementos['sem-copia'], '');
   escrever(elementos.andamento, descricao);
   desenhar();
   let falha = '';
@@ -126,6 +133,10 @@ async function abrir(projetoId) {
 async function continuar({ id }) {
   await pedir('POST', `salas/${id}/retomar`, LIMITE_DA_ACAO_MS);
   return irParaSala(id);
+}
+
+async function encerrar(id) {
+  if (await encerrarSala(id)) escrever(elementos['sem-copia'], SEM_COPIA);
 }
 
 /** A que falhou ainda ocupa uma vaga. */

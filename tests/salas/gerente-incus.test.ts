@@ -1699,10 +1699,10 @@ describe('GerenteIncus: salas existentes', () => {
 
     it('a que nunca ficou pronta, ou não existe, não tem o que guardar', async () => {
       const { gerente, instalar, chamadas } = montar();
-      expect(await gerente.guardarAlteracoes(ID, destino())).toBe(false);
+      expect(await gerente.guardarAlteracoes(ID, destino())).toBeUndefined();
       for (const estado of ['criando', 'falhou']) {
         instalar(NOME, { ...configPronta, 'user.api.estado': estado });
-        expect(await gerente.guardarAlteracoes(ID, destino())).toBe(false);
+        expect(await gerente.guardarAlteracoes(ID, destino())).toBeUndefined();
       }
       expect(mudancas(chamadas)).toEqual([]);
       expect(existsSync(dirname(destino()))).toBe(false);

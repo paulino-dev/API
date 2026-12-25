@@ -265,6 +265,15 @@ describe('salas', () => {
     expect(mudancas()).toHaveLength(1);
   });
 
+  it('encerrar sem conseguir guardar as alterações diz isso, e o aviso fica', async () => {
+    const { elemento, botao, clicar, confirmar } = await abrir('salas', { abertas: [SALA] }, { 'DELETE salas/aaaaaaa1': { dados: { alteracoes: 'nao-guardadas' } } });
+    await clicar(botao('Encerrar'));
+    await confirmar('confirmar');
+    await passar(30_000);
+    expect(elemento('andamento').textContent)
+      .toBe('Sala encerrada: Loja, de Bia. Não foi possível guardar uma cópia das alterações.');
+  });
+
   it('o teto novo é lido como se escreve aqui, e a recusa fica no campo', async () => {
     const { elemento, botao, clicar, enviar, mudancas, respostas } = await abrir('salas', {}, { 'PATCH admin/salas/aaaaaaa1': { status: 400, dados: { erro: 'Maior que o gasto.', campo: 'tetoUsd' } } });
     await clicar(botao('Aumentar teto'));
