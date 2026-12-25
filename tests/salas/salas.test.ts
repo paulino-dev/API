@@ -834,6 +834,36 @@ describe('pausa e retomada', () => {
     });
   });
 
+  describe('a instância que continua no Incus depois de a linha ser encerrada', () => {
+    const encerradaHa = (tempo: string) => banco.consultar(`UPDATE salas SET encerrada_em = now() - $1::interval, alteracoes_guardadas = false`, [tempo]);
+    const ids = async (salas: Salas) => (await salas.abertas()).salas.map(({ id, donoNome }) => [id, donoNome]);
+
+    it('fica escondida por 1 minuto, em que pode ser só a consulta de antes; depois aparece, como sem dono', async () => {
+      const { salas } = await comSalas({ [A]: 'pausada' });
+      await encerradaHa('50 seconds');
+      expect(await ids(salas)).toEqual([]);
+      await encerradaHa('61 seconds');
+      expect(await ids(salas)).toEqual([[A, 'sem dono']]);
+    });
+
+    it('encerrá-la de novo a remove, sem mudar quando a sala acabou; o aviso só sai se agora houver cópia', async () => {
+      const { gerente, salas } = await comSalas({ [A]: 'pausada' });
+      await encerradaHa('2 hours');
+      const linha = () => banco.consultar('SELECT * FROM salas');
+      const [antes] = await linha() as Record<string, unknown>[];
+      const guardar = vi.spyOn(gerente, 'guardarAlteracoes').mockResolvedValueOnce(false);
+      vi.spyOn(gerente, 'destruir').mockRejectedValueOnce(new Error('volume ocupado'));
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      await expect(salas.encerrar(dono, A)).rejects.toBeInstanceOf(ErroDeEncerramento);
+      expect(await linha()).toEqual([antes]);
+      expect(await salas.encerrar(dono, A)).toEqual({ alteracoes: 'guardadas' });
+      expect(guardar).toHaveBeenCalledTimes(2);
+      expect(gerente.destruidas).toEqual([A]);
+      expect(await linha()).toEqual([{ ...antes, alteracoes_guardadas: true }]);
+      expect(await ids(salas)).toEqual([]);
+    });
+  });
+
   describe('pelo botão, a tela espera 120 s, e o encerramento inteiro cabe nela', () => {
     // O relógio só anda quando o teste manda: o banco, que é de verdade, não gasta tempo dele.
     beforeEach(() => {

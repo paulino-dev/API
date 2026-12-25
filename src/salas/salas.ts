@@ -213,9 +213,10 @@ export class Salas {
       if (sala) return [juntar(sala, linha)];
       return ocupantes.has(linha.id) ? [semEstado(linha)] : []; // fora do Incus, foi reservada há pouco
     });
-    // A consulta ao Incus vale por 2 s, e pode ser de antes do encerramento.
+    // A consulta ao Incus vale por 2 s, e pode ser de antes do encerramento. Passado mais que isso, a instância ficou para
+    // trás: ocupa uma vaga, e só encerrando-a de novo ela sai.
     const encerradas = new Set((await this.d.banco.consultar<{ id: string }>(
-      'SELECT id FROM salas WHERE id = ANY($1) AND encerrada_em IS NOT NULL', [outras.map(({ id }) => id)],
+      `SELECT id FROM salas WHERE id = ANY($1) AND encerrada_em > now() - interval '1 minute'`, [outras.map(({ id }) => id)],
     )).map(({ id }) => id));
     return { salas: [...delas, ...outras.filter(({ id }) => !encerradas.has(id)).map(semLinha)], semIncus: false };
   }
