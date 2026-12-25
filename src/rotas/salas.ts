@@ -1,0 +1,122 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { lerCorpo } from '../corpo-do-pedido.js';
+import { eObjeto } from '../json.js';
+import type { Projetos } from '../projetos/projetos.js';
+import { responderJson } from '../resposta-json.js';
+import type { Conexoes } from '../salas/conexoes.js';
+import {
+  ErroDeAcesso, ErroDeCapacidade, ErroDeConsulta, ErroDeImagemBase, SALA_NAO_ENCONTRADA, type SalaDoUsuario, type Salas,
+} from '../salas/salas.js';
+import type { Sessoes } from '../usuarios/sessoes.js';
+import type { Usuario } from '../usuarios/usuarios.js';
+import type { Acesso } from './sessao.js';
+
+const SEM_ACESSO_A_ATIVA = 'Esta sala foi encerrada, ou você não tem mais acesso a ela.';
+
+export interface DependenciasDasSalas {
+  salas: Salas;
+  projetos: Pick<Projetos, 'doUsuario'>;
+  sessoes: Sessoes;
+  conexoes: Conexoes;
+  acesso: Acesso;
+  aplicacaoPronta: (salaId: string) => Promise<boolean>;
+}
+
+export function rotasDasSalas(d: DependenciasDasSalas, recurso: string, req: IncomingMessage, res: ServerResponse) {
+  const { sessao: { usuario, salaAtiva }, token } = d.acesso;
+  const recusar = (status: number, erro: string) => responderJson(res, status, { erro });
+
+  async function entrar(id: string): Promise<void> {
+    await d.sessoes.ativarSala(token, id);
+    d.conexoes.trocou(token, id); // depois de gravar: quem abrir uma conexão daqui em diante já lê a nova
+  }
+
+  const [, id, acao] = /^api\/salas\/([^/]+)(\/entrar)?$/.exec(recurso) ?? [];
+  return {
+    'api/salas': {
+      async GET() {
+        const [salas, projetos] = await Promise.all([d.salas.listar(usuario), d.projetos.doUsuario(usuario)]);
+        responderJson(res, 200, {
+          salas: salas.map((sala) => paraTela(sala, usuario)),
+          projetos: projetos.map(({ id, nome }) => ({ id, nome })),
+        });
+      },
+      async POST() {
+        const corpo = await lerCorpo(req);
+        if (corpo === undefined) return recusar(413, 'O pedido é grande demais.');
+        const projetoId = lerProjetoId(corpo);
+        if (projetoId === undefined) return recusar(400, 'Informe o projeto em `projetoId`.');
+        const sala = await d.salas.abrir(usuario, projetoId);
+        await entrar(sala.id);
+        responderJson(res, 202, paraTela(sala, usuario));
+      },
+    },
+    ...(id !== undefined && acao === undefined && {
+      [recurso]: {
+        async DELETE() {
+          await d.salas.encerrar(usuario, id);
+          await d.sessoes.deixarSala(token, id);
+          res.writeHead(204).end();
+        },
+      },
+    }),
+    ...(id !== undefined && acao !== undefined && {
+      [recurso]: {
+        async POST() {
+          if (!(await d.salas.podeAcessar(usuario, id))) return recusar(404, SALA_NAO_ENCONTRADA);
+          await entrar(id);
+          res.writeHead(204).end();
+        },
+      },
+    }),
+    'api/sala': {
+      async GET() {
+        if (salaAtiva === undefined) return responderJson(res, 200, null);
+        // O administrador obtém até a instância sem dono; a ativa precisa estar aberta também no banco.
+        const sala = (await d.salas.podeAcessar(usuario, salaAtiva)) && (await d.salas.obter(usuario, salaAtiva));
+        if (!sala) return recusar(404, SEM_ACESSO_A_ATIVA);
+        responderJson(res, 200, paraTela(sala, usuario));
+      },
+    },
+    'api/sala/saude': {
+      async GET() {
+        if (salaAtiva === undefined || !(await d.salas.podeAcessar(usuario, salaAtiva))) return recusar(404, SEM_ACESSO_A_ATIVA);
+        responderJson(res, 200, { pronta: await d.aplicacaoPronta(salaAtiva) });
+      },
+    },
+  };
+}
+
+/** Como responder aos erros que `Salas` lança para a pessoa ler. */
+export function recusaDaSala(erro: unknown): { status: number; erro: string } | undefined {
+  if (erro instanceof ErroDeAcesso) return { status: 404, erro: erro.message };
+  if (erro instanceof ErroDeCapacidade || erro instanceof ErroDeImagemBase) return { status: 409, erro: erro.message };
+  if (erro instanceof ErroDeConsulta) return { status: 503, erro: erro.message };
+  return undefined;
+}
+
+/** Campo a campo, para que nada novo em `SalaDoUsuario` chegue ao cliente sem ser escolhido. */
+function paraTela(sala: SalaDoUsuario, usuario: Usuario) {
+  const { id, projetoId, projetoNome, estado, etapa, criadaEm, usadaEm, temposMs } = sala;
+  return {
+    id, projetoId, projetoNome, estado, etapa, criadaEm, usadaEm, temposMs,
+    minha: sala.donoId === usuario.id,
+    ...(sala.comDadosFicticios && { comDadosFicticios: true }),
+    ...(sala.demonstracao !== undefined && { comDemonstracao: true }),
+    comAgente: true,
+    ...(usuario.papel === 'administrador' && soDoAdministrador(sala)),
+  };
+}
+
+function soDoAdministrador({ branch, commit, motivoDaFalha, donoId, donoNome, tetoUsd, gastoUsd }: SalaDoUsuario) {
+  return { branch, commit, motivoDaFalha, donoNome, tetoUsd, gastoUsd, ...(donoId === undefined && { semDono: true }) };
+}
+
+function lerProjetoId(corpo: string): string | undefined {
+  try {
+    const dados: unknown = JSON.parse(corpo);
+    return eObjeto(dados) && typeof dados.projetoId === 'string' ? dados.projetoId : undefined;
+  } catch {
+    return undefined;
+  }
+}

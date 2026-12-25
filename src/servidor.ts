@@ -4,29 +4,30 @@ import { extname, join, sep } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { ErroDoBanco } from './banco/banco.js';
 import type { Chat } from './chat/chat.js';
-import { rotasDoChat, SEM_SESSAO, type SalaPronta } from './chat/rotas.js';
+import { rotasDoChat, SEM_SESSAO } from './chat/rotas.js';
+import { comLimite } from './com-limite.js';
 import type { Demonstracao } from './demonstracao.js';
 import { LimiteDeTentativas } from './limite-de-tentativas.js';
-import type { Projeto } from './projetos/projetos.js';
+import type { Projetos } from './projetos/projetos.js';
 import { aceitaHtml, criarProxy } from './proxy/proxy.js';
 import { responderJson } from './resposta-json.js';
+import { recusaDaSala, rotasDasSalas } from './rotas/salas.js';
 import { rotasDaSessao, tokensDe, type Acesso } from './rotas/sessao.js';
-import { ErroDeSalaExistente, type Endereco, type GerenteDeSalas, type Sala, type SalaComEndereco } from './salas/gerente.js';
+import { Conexoes } from './salas/conexoes.js';
+import type { Endereco, Sala } from './salas/gerente.js';
+import type { Salas } from './salas/salas.js';
 import type { Sessoes } from './usuarios/sessoes.js';
 import type { Usuarios } from './usuarios/usuarios.js';
 
 export interface DependenciasDoServidor {
-  projeto: Projeto;
-  demonstracao?: Demonstracao;        // o conteúdo de `projeto.demonstracao`
-  gerente: GerenteDeSalas;
+  salas: Salas;
+  projetos: Pick<Projetos, 'obter' | 'doUsuario'>;
   chat: Chat;
   usuarios: Usuarios;
   sessoes: Sessoes;
   verificarProntidao: (endereco: Endereco, caminho: string) => Promise<number | undefined>; // status HTTP
-  caminhoDeProntidao: string;
-  statusDeProntidao: number;
+  lerDemonstracao: (caminho: string) => Demonstracao;
   pastaPublica: string;
-  prazoDaConsultaMs?: number; // das consultas ao Incus: a do endereço da sala e a do GET da sala
   intervaloDoComentarioMs?: number; // no SSE do chat
   limite?: LimiteDeTentativas; // de login
 }
@@ -54,8 +55,6 @@ body { margin: 0; padding: 1.5rem; min-height: 100vh; box-sizing: border-box; di
 </html>
 `;
 
-const VALIDADE_DO_DESTINO_MS = 1000;
-const PRAZO_DA_CONSULTA_MS = 10_000;
 const LIMITE_DA_SAUDE_MS = 1000; // vale para o destino, se ainda não for conhecido, e de novo para a aplicação
 
 const TIPOS: Record<string, string> = {
@@ -69,92 +68,72 @@ type Metodos = Record<string, () => Promise<void>>;
 
 /** Tudo exige sessão, menos a tela de entrada. O que está sob `/_plataforma/` é daqui; o resto é da aplicação da sala ativa. */
 export function criarServidor(d: DependenciasDoServidor): Server {
-  const { gerente, projeto } = d;
+  const { salas } = d;
   const limite = d.limite ?? new LimiteDeTentativas();
-  // A memória é uma só porque a sala ativa é a mesma para todos; com uma sala por sessão, será uma por sala.
-  const destino = memorizarDestino(VALIDADE_DO_DESTINO_MS, consultarDestino);
-  const proxy = criarProxy(async (req) => (await destino.obter(req))?.endereco);
-
-  // Recebe a requisição porque a escolha passará a depender da sessão; por ora, só existe uma sala.
-  async function consultarSalaAtiva(_req: IncomingMessage): Promise<SalaComEndereco | undefined> {
-    const abertas = d.chat.salasAbertas;
-    const itens = await gerente.listarComEndereco();
-    d.chat.esquecerAusentes(abertas, itens.map(({ sala }) => sala.id)); // apagadas por fora da plataforma
-    // A pronta vem antes: uma sala órfã em criação não pode escondê-la.
-    return (
-      itens.find(({ sala }) => sala.estado === 'pronta') ??
-      itens.find(({ sala }) => sala.estado !== 'falhou') ??
-      itens[0]
-    );
-  }
-
-  // Sem o prazo, uma consulta presa prenderia todos os pedidos que a compartilham.
-  async function consultarDestino(req: IncomingMessage): Promise<SalaPronta | undefined> {
-    const prazoMs = d.prazoDaConsultaMs ?? PRAZO_DA_CONSULTA_MS;
-    try {
-      return await comLimite(
-        prazoMs,
-        async () => {
-          const ativa = await consultarSalaAtiva(req);
-          return ativa?.endereco && { sala: ativa.sala, endereco: ativa.endereco };
-        },
-        () => { throw new Error(`a consulta não terminou em ${prazoMs} ms`); },
-      );
-    } catch (erro) {
-      // Quem usa o destino não registra a falha: ou segue com o último, ou trata a aplicação como fora do ar.
-      const mensagem = erro instanceof Error ? erro.message : String(erro);
-      console.error('Falha ao consultar o destino da sala: %s', mensagem.replace(/\s+/g, ' '));
-      throw erro;
-    }
-  }
-
-  // Só o que a tela usa, sem o resto de cada usuário.
-  const demonstracao = d.demonstracao && {
-    entrar: d.demonstracao.entrar,
-    usuarios: d.demonstracao.usuarios.map(({ perfil, usuario, senha }) => ({ perfil, usuario, senha })),
-  };
-  const paraTela = (sala: Sala) => ({
-    ...sala,
-    projetoNome: projeto.nome,
-    ...(projeto.dadosFicticios && { comDadosFicticios: true }),
-    ...(demonstracao && { comDemonstracao: true }),
-    comAgente: true,
+  const conexoes = new Conexoes();
+  salas.aoEncerrar((id) => {
+    d.chat.encerrar(id);
+    conexoes.encerrou(id);
   });
 
-  // O descarte no fim alcança as consultas feitas enquanto a operação ainda mudava a sala.
-  async function mudandoASala<T>(operacao: () => Promise<T>): Promise<T> {
-    destino.descartar();
+  async function aplicacaoPronta(salaId: string): Promise<boolean> {
+    const pronta = await comLimite(LIMITE_DA_SAUDE_MS, () => salas.destino(salaId), () => undefined);
+    if (!pronta) return false;
+    const { endereco, prontidao } = pronta;
+    const status = await comLimite(
+      LIMITE_DA_SAUDE_MS, () => d.verificarProntidao(endereco, prontidao.caminho).catch(() => undefined), () => undefined,
+    );
+    return status === prontidao.status;
+  }
+
+  /** Lido a cada pedido: trocar o arquivo não exige reiniciar a plataforma. */
+  async function lerDemonstracao({ projetoId }: Sala) {
+    const caminho = (await d.projetos.obter(projetoId))?.demonstracao;
+    if (!caminho) return undefined;
     try {
-      return await operacao();
-    } finally {
-      destino.descartar();
+      const { entrar, usuarios } = d.lerDemonstracao(caminho);
+      // Só o que a tela usa, sem o resto de cada usuário.
+      return { entrar, usuarios: usuarios.map(({ perfil, usuario, senha }) => ({ perfil, usuario, senha })) };
+    } catch (erro) {
+      console.error('Falha ao ler os usuários de demonstração do projeto %s: %s', projetoId, (erro as Error).message);
+      return undefined;
     }
   }
 
-  async function aplicacaoPronta(req: IncomingMessage): Promise<boolean> {
-    const pronta = await comLimite(LIMITE_DA_SAUDE_MS, () => destino.obter(req), () => undefined);
-    if (!pronta) return false;
-    const status = await comLimite(
-      LIMITE_DA_SAUDE_MS,
-      () => d.verificarProntidao(pronta.endereco, d.caminhoDeProntidao).catch(() => undefined),
-      () => undefined,
-    );
-    return status === d.statusDeProntidao;
+  /**
+   * A aplicação da sala ativa da sessão, com o acesso conferido a cada pedido. A conexão cai com a sessão, com a sala e
+   * com a troca de sala; `undefined` se já caiu.
+   */
+  async function proxyDaSalaAtiva({ sessao, queda, conexao }: Acesso, socket: ServerResponse | Duplex) {
+    const { usuario, salaAtiva } = sessao;
+    const id = salaAtiva !== undefined && (await salas.podeAcessar(usuario, salaAtiva)) ? salaAtiva : undefined;
+    if (id !== undefined) conexao.usar(id);
+    const caiu = AbortSignal.any([queda, conexao.queda]);
+    caiu.addEventListener('abort', () => socket.destroy());
+    if (caiu.aborted) return void socket.destroy();
+    return criarProxy(async () => (id === undefined ? undefined : (await salas.destino(id))?.endereco));
   }
 
   /**
    * Quem está pedindo, ou `undefined` sem sessão. O aviso de queda vem antes da consulta: a sessão que caísse entre as
    * duas deixaria aberto o WebSocket, ou a conexão de eventos, que está começando.
    */
-  async function identificar(req: IncomingMessage, conexao: ServerResponse | Duplex): Promise<Acesso | undefined> {
+  async function identificar(req: IncomingMessage, socket: ServerResponse | Duplex): Promise<Acesso | undefined> {
     const candidatos = tokensDe(req).map((token) => {
       const queda = new AbortController();
-      return { token, queda: queda.signal, desistir: d.sessoes.aoCair(token, () => queda.abort()) };
+      return {
+        token, queda: queda.signal, conexao: conexoes.abrir(token), desistir: d.sessoes.aoCair(token, () => queda.abort()),
+      };
     });
-    conexao.once('close', () => { for (const { desistir } of candidatos) desistir(); });
-    for (const { token, queda } of candidatos) {
+    socket.once('close', () => {
+      for (const { desistir, conexao } of candidatos) {
+        desistir();
+        conexao.fechar();
+      }
+    });
+    for (const { token, queda, conexao } of candidatos) {
       const sessao = await d.sessoes.obter(token);
-      if (sessao && !queda.aborted) return { sessao, token, queda };
+      if (sessao && !queda.aborted) return { sessao, token, queda, conexao };
     }
     return undefined;
   }
@@ -177,57 +156,11 @@ export function criarServidor(d: DependenciasDoServidor): Server {
     res.end(PAGINA_SEM_BANCO);
   }
 
-  function rotasDaApi(req: IncomingMessage, res: ServerResponse, { queda }: Acesso): Record<string, Metodos> {
+  function rotasDaApi(recurso: string, req: IncomingMessage, res: ServerResponse, acesso: Acesso): Record<string, Metodos> {
+    const { chat, projetos, sessoes, intervaloDoComentarioMs } = d;
     return {
-      ...rotasDoChat(
-        {
-          chat: d.chat,
-          salaPronta: () => destino.obter(req),
-          consultarSalaPronta: () => destino.renovar(req),
-          queda,
-          intervaloDoComentarioMs: d.intervaloDoComentarioMs,
-          demonstracao,
-        },
-        req,
-        res,
-      ),
-      'api/sala': {
-        async GET() {
-          const prazoMs = d.prazoDaConsultaMs ?? PRAZO_DA_CONSULTA_MS;
-          const consulta = await comLimite(
-            prazoMs,
-            async () => ({ ativa: await consultarSalaAtiva(req) }),
-            () => undefined,
-          );
-          if (!consulta) {
-            console.error('Falha ao consultar a sala: a consulta não terminou em %d ms', prazoMs);
-            return responderJson(res, 503, { erro: 'A consulta da sala demorou demais. Tente de novo em instantes.' });
-          }
-          responderJson(res, 200, consulta.ativa ? paraTela(consulta.ativa.sala) : null);
-        },
-        async POST() {
-          try {
-            responderJson(res, 202, paraTela(await mudandoASala(() => gerente.criar())));
-          } catch (erro) {
-            if (!(erro instanceof ErroDeSalaExistente)) throw erro;
-            responderJson(res, 409, { erro: erro.message });
-          }
-        },
-        async DELETE() {
-          await mudandoASala(async () => {
-            const ativa = await consultarSalaAtiva(req);
-            if (!ativa) return;
-            await gerente.destruir(ativa.sala.id);
-            d.chat.encerrar(ativa.sala.id);
-          });
-          res.writeHead(204).end();
-        },
-      },
-      'api/sala/saude': {
-        async GET() {
-          responderJson(res, 200, { pronta: await aplicacaoPronta(req) });
-        },
-      },
+      ...rotasDoChat({ chat, salas, acesso, intervaloDoComentarioMs, lerDemonstracao }, req, res),
+      ...rotasDasSalas({ salas, projetos, sessoes, conexoes, acesso, aplicacaoPronta }, recurso, req, res),
     };
   }
 
@@ -236,7 +169,7 @@ export function criarServidor(d: DependenciasDoServidor): Server {
   ): Promise<void> {
     const rotas: Record<string, Metodos> = {
       ...rotasDaSessao({ usuarios: d.usuarios, sessoes: d.sessoes, limite, acesso }, req, res),
-      ...(acesso && rotasDaApi(req, res, acesso)),
+      ...(acesso && rotasDaApi(recurso, req, res, acesso)),
     };
     const metodos = Object.hasOwn(rotas, recurso) ? rotas[recurso] : await rotaDoArquivo(d.pastaPublica, recurso, res);
     if (!metodos) return responderJson(res, 404, { erro: 'Não encontrado.' });
@@ -266,11 +199,11 @@ export function criarServidor(d: DependenciasDoServidor): Server {
         const consulta = caminho.slice(PREFIXO.length - 1);
         return void res.writeHead(302, { Location: PREFIXO + consulta, 'Content-Length': 0 }).end();
       }
-      // A resposta da aplicação pode não ter fim, como a de eventos.
-      acesso.queda.addEventListener('abort', () => res.destroy());
       req.url = caminho;
-      await proxy.tratarRequisicao(req, res);
+      await (await proxyDaSalaAtiva(acesso, res))?.tratarRequisicao(req, res);
     } catch (erro) {
+      const recusa = recusaDaSala(erro);
+      if (recusa && !res.headersSent) return responderJson(res, recusa.status, { erro: recusa.erro });
       const semBanco = erro instanceof ErroDoBanco;
       console.error('Falha ao atender %s %s:', req.method, req.url, semBanco ? erro.message : erro);
       if (res.headersSent) res.destroy();
@@ -287,9 +220,8 @@ export function criarServidor(d: DependenciasDoServidor): Server {
       if (!acesso) return recusarUpgrade(socket, '401 Unauthorized');
       const caminho = tirarOrigem(req.url!);
       if (caminho.startsWith(PREFIXO)) return recusarUpgrade(socket, '404 Not Found');
-      acesso.queda.addEventListener('abort', () => socket.destroy());
       req.url = caminho;
-      await proxy.tratarUpgrade(req, socket, cabeca);
+      await (await proxyDaSalaAtiva(acesso, socket))?.tratarUpgrade(req, socket, cabeca);
     } catch (erro) {
       const semBanco = erro instanceof ErroDoBanco;
       console.error('Falha no upgrade de %s:', req.url, semBanco ? erro.message : erro);
@@ -362,64 +294,6 @@ async function localizarArquivo(pasta: string, recurso: string): Promise<string 
     return dentroDaPasta && (await stat(arquivo)).isFile() ? arquivo : undefined;
   } catch {
     return undefined; // não existe, ou o percent-encoding é inválido
-  }
-}
-
-/**
- * Compartilha a consulta em andamento e guarda o resultado por `validadeMs`. Vencido o prazo, a
- * sala conhecida continua valendo enquanto é conferida em segundo plano, e só o resultado de uma
- * consulta concluída o troca: com o Incus lento ou fora do ar, a aplicação da sala segue acessível.
- */
-function memorizarDestino(validadeMs: number, consultar: (req: IncomingMessage) => Promise<SalaPronta | undefined>) {
-  interface Registro { pronta?: SalaPronta; consulta?: Promise<SalaPronta | undefined>; venceEm: number }
-  let atual: Registro = { venceEm: 0 };
-
-  // Só altera o registro que recebeu: a que termina depois do descarte não volta a valer.
-  async function atualizar(registro: Registro, req: IncomingMessage): Promise<SalaPronta | undefined> {
-    try {
-      registro.pronta = await consultar(req);
-      registro.venceEm = performance.now() + validadeMs;
-      return registro.pronta;
-    } catch (erro) {
-      // Sem endereço conhecido, o próximo pedido já tenta de novo.
-      registro.venceEm = registro.pronta ? performance.now() + validadeMs : 0;
-      throw erro;
-    } finally {
-      registro.consulta = undefined;
-    }
-  }
-
-  return {
-    async obter(req: IncomingMessage): Promise<SalaPronta | undefined> {
-      const registro = atual;
-      if (!registro.consulta && performance.now() >= registro.venceEm) {
-        registro.consulta = atualizar(registro, req);
-        registro.consulta.catch(() => {}); // em segundo plano, ninguém espera por ela
-      }
-      return registro.pronta ?? registro.consulta;
-    },
-    /** Consulta de novo. Enquanto isso, e se a consulta falhar, o que já se sabia continua valendo. */
-    renovar(req: IncomingMessage): Promise<SalaPronta | undefined> {
-      const registro: Registro = { pronta: atual.pronta, venceEm: 0 };
-      atual = registro;
-      return (registro.consulta = atualizar(registro, req));
-    },
-    descartar(): void {
-      atual = { venceEm: 0 };
-    },
-  };
-}
-
-/** Resultado da tarefa ou, se ela não terminar no limite, o de `aoVencer`. */
-async function comLimite<T>(limiteMs: number, tarefa: () => Promise<T>, aoVencer: () => T): Promise<T> {
-  let prazo: NodeJS.Timeout | undefined;
-  const limite = new Promise<void>((resolver) => {
-    prazo = setTimeout(resolver, limiteMs);
-  });
-  try {
-    return await Promise.race([tarefa(), limite.then(aoVencer)]);
-  } finally {
-    clearTimeout(prazo);
   }
 }
 

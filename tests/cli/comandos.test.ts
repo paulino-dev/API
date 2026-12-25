@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
@@ -31,14 +31,16 @@ afterAll(async () => {
   rmSync(raiz, { recursive: true, force: true });
 });
 
-/** Na raiz temporária, com o esquema de teste e um PATH vazio: o Incus e o git de verdade não são alcançados. */
+/** A raiz temporária, o esquema de teste e um PATH vazio: o Incus e o git de verdade não são alcançados. */
+const ambiente = () => ({
+  PATH: join(raiz, 'vazia'), HOME: raiz, TMPDIR: raiz, API_BANCO: esquema!.url, API_DADOS: join(raiz, 'dados'),
+  API_USUARIO: 'dono@exemplo.com', API_SENHA: 'senha inventada',
+});
+
 async function rodar(programa: string, argumentos: string[] = [], chaves: Record<string, string> = {}) {
   const { url } = esquema!;
-  const env = {
-    PATH: join(raiz, 'vazia'), HOME: raiz, TMPDIR: raiz, API_BANCO: url, API_DADOS: join(raiz, 'dados'),
-    API_PORTA: String((portaOcupada.address() as AddressInfo).port), // a plataforma para antes de tocar nas salas
-    API_USUARIO: 'dono@exemplo.com', API_SENHA: 'senha inventada', ...chaves,
-  };
+  // Com a porta ocupada, a plataforma para antes de tocar nas salas.
+  const env = { ...ambiente(), API_PORTA: String((portaOcupada.address() as AddressInfo).port), ...chaves };
   const resultado = await new Promise<{ codigo: unknown; saida: string; erro: string }>((resolver) => {
     execFile(process.execPath, [TSX, resolve(programa), ...argumentos], { cwd: raiz, env, timeout: 50_000 },
       (falha, saida, erro) => resolver({ codigo: falha ? falha.code : 0, saida, erro }));
@@ -49,10 +51,36 @@ async function rodar(programa: string, argumentos: string[] = [], chaves: Record
   return resultado;
 }
 
+/** Sobe numa porta livre, pede a tela de entrada e para. */
+async function subirPlataforma() {
+  const livre = createServer().listen(0, '127.0.0.1');
+  await once(livre, 'listening');
+  const { port } = livre.address() as AddressInfo;
+  await new Promise((resolver) => livre.close(resolver));
+  const processo = spawn(process.execPath, ['--import', import.meta.resolve('tsx'), resolve(PLATAFORMA)], {
+    cwd: raiz, env: { ...ambiente(), API_PORTA: String(port) },
+  });
+  let saida = '';
+  let erro = '';
+  processo.stdout.on('data', (dados) => (saida += dados));
+  processo.stderr.on('data', (dados) => (erro += dados));
+  const fim = once(processo, 'close');
+  try {
+    await vi.waitFor(() => expect(saida, erro).toContain('plataforma ouvindo'), 40_000);
+    const { status } = await fetch(`http://127.0.0.1:${port}/_plataforma/entrar.html`);
+    await vi.waitFor(() => expect(erro).toContain('retomar a conversa'), 10_000); // o último passo da subida, sem o Incus
+    expect(processo.exitCode).toBeNull();
+    return { status, erro };
+  } finally {
+    processo.kill();
+    await fim;
+  }
+}
+
 // Uma sequência só, como na operação: cada passo depende do anterior.
-it('sem projeto, a plataforma e a imagem base dizem como cadastrar; importado, os dois o encontram', async () => {
-  const [semProjeto, semLista] = await Promise.all([rodar(PLATAFORMA), rodar(IMAGEM_BASE)]);
-  expect(semProjeto).toMatchObject({ codigo: 1, erro: expect.stringContaining('npm run importar-projeto') });
+it('sem projeto, a plataforma sobe e a imagem base diz como cadastrar; importado, ela o encontra', async () => {
+  const [semProjeto, semLista] = await Promise.all([subirPlataforma(), rodar(IMAGEM_BASE)]);
+  expect(semProjeto).toMatchObject({ status: 200, erro: expect.stringContaining('npm run importar-projeto') });
   expect(semLista).toMatchObject({ codigo: 1, erro: expect.stringContaining('npm run importar-projeto') });
 
   const semChaves = await rodar(IMPORTAR);

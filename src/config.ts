@@ -1,12 +1,17 @@
+import type { Limites } from './salas/salas.js';
+
 export interface Configuracao {
   porta: number;
   primeiroAdministrador: { email?: string; senha?: string }; // só usado enquanto não há nenhum usuário
   banco: string;                      // URL do PostgreSQL, com a senha
   pastaDeDados: string;
+  limites: Limites;
 }
 
 const PORTA_PADRAO = 8080;
 const PASTA_DE_DADOS_PADRAO = './dados';
+const SALAS_ATIVAS_PADRAO = 3;
+const SALAS_NO_TOTAL_PADRAO = 8;
 
 /** Os projetos e as chaves deles ficam no banco. */
 export function carregarConfiguracao(ambiente: NodeJS.ProcessEnv): Configuracao {
@@ -15,6 +20,10 @@ export function carregarConfiguracao(ambiente: NodeJS.ProcessEnv): Configuracao 
     primeiroAdministrador: { email: ambiente.API_USUARIO, senha: ambiente.API_SENHA },
     banco: exigirVariavel(ambiente, 'API_BANCO'),
     pastaDeDados: ambiente.API_DADOS || PASTA_DE_DADOS_PADRAO,
+    limites: {
+      ativas: lerQuantidade(ambiente, 'API_SALAS_ATIVAS', SALAS_ATIVAS_PADRAO),
+      total: lerQuantidade(ambiente, 'API_SALAS_TOTAL', SALAS_NO_TOTAL_PADRAO),
+    },
   };
 }
 
@@ -22,6 +31,16 @@ export function exigirVariavel(ambiente: NodeJS.ProcessEnv, nome: string): strin
   const valor = ambiente[nome];
   if (!valor) throw new Error(`Variável de ambiente obrigatória não informada: ${nome}`);
   return valor;
+}
+
+function lerQuantidade(ambiente: NodeJS.ProcessEnv, nome: string, padrao: number): number {
+  const valor = ambiente[nome];
+  if (!valor) return padrao;
+  const quantidade = Number(valor);
+  if (!/^\d+$/.test(valor) || quantidade < 1 || !Number.isSafeInteger(quantidade)) {
+    throw new Error(`${nome} inválida: "${valor}". Informe um número inteiro a partir de 1.`);
+  }
+  return quantidade;
 }
 
 function lerPorta(valor: string | undefined): number {

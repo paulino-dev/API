@@ -3,6 +3,7 @@ import { lerCorpo } from '../corpo-do-pedido.js';
 import { eObjeto } from '../json.js';
 import { origemDe, type LimiteDeTentativas } from '../limite-de-tentativas.js';
 import { responderJson } from '../resposta-json.js';
+import type { Conexao } from '../salas/conexoes.js';
 import { COOKIE_DA_SESSAO, type Sessao, type Sessoes } from '../usuarios/sessoes.js';
 import { LIMITE_DO_EMAIL, normalizarEmail, type Conferido, type Usuario, type Usuarios } from '../usuarios/usuarios.js';
 
@@ -12,8 +13,8 @@ const VALIDADE_DO_COOKIE_S = 400 * 24 * 60 * 60; // o máximo que os navegadores
 const FORMATO_DO_TOKEN = /^[\w-]{43}$/; // 32 bytes em base64url
 const LIMITE_DE_COPIAS = 5;
 
-/** Quem está pedindo. `queda` avisa se a sessão cair durante o pedido. */
-export interface Acesso { sessao: Sessao; token: string; queda: AbortSignal }
+/** Quem está pedindo. `queda` avisa se a sessão cair durante o pedido, e a da `conexao`, se ela deixar a sala. */
+export interface Acesso { sessao: Sessao; token: string; queda: AbortSignal; conexao: Conexao }
 
 export interface DependenciasDaSessao {
   usuarios: Usuarios;

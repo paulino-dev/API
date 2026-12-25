@@ -1,3 +1,5 @@
+import type { Projeto } from '../projetos/projetos.js';
+
 export type EstadoDaSala = 'criando' | 'pronta' | 'pausada' | 'falhou';
 export type EtapaDaCriacao = 'vm' | 'codigo' | 'servicos' | 'aplicacao' | 'dados' | 'agente';
 
@@ -15,23 +17,26 @@ export interface Sala {
 
 export interface Endereco { host: string; porta: number }
 
-export interface SalaComEndereco { sala: Sala; endereco?: Endereco } // endereço só em sala 'pronta'
+export interface Prontidao { caminho: string; status: number } // o que a aplicação responde quando está no ar
 
+export interface SalaComEndereco { sala: Sala; endereco?: Endereco; prontidao?: Prontidao } // os dois, só em sala 'pronta'
+
+/** O que há no Incus, visto numa consulta só. */
+export interface Panorama {
+  salas: SalaComEndereco[];
+  ocupantes: string[];                // ids de tudo o que ocupa a máquina, até do que o Incus ainda cria ou remove
+  imagens: string[];                  // os projetos com imagem base pronta
+}
+
+/** Cada operação acha o projeto pela configuração da instância. */
 export interface GerenteDeSalas {
-  criar(): Promise<Sala>;             // devolve logo, em 'criando'; a montagem segue em segundo plano
+  criar(projeto: Projeto, id: string): Promise<Sala>; // devolve logo, em 'criando'; a montagem segue em segundo plano
   obter(id: string): Promise<Sala | undefined>;
   listar(): Promise<Sala[]>;
-  listarComEndereco(): Promise<SalaComEndereco[]>; // numa consulta só
+  consultar(): Promise<Panorama>;     // toda sala que existia quando foi chamada está nele, mesmo sem instância ainda
   pausar(id: string): Promise<void>;
   retomar(id: string): Promise<void>;
   destruir(id: string): Promise<void>; // não lança quando a sala já não existe
   endereco(id: string): Promise<Endereco | undefined>; // só para sala 'pronta'
   recuperar(): Promise<void>;         // na subida da plataforma
-}
-
-export class ErroDeSalaExistente extends Error {
-  constructor(mensagem = 'Já existe uma sala aberta para este projeto.') {
-    super(mensagem);
-    this.name = 'ErroDeSalaExistente';
-  }
 }

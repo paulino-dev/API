@@ -66,6 +66,13 @@ function desistirSemSessao() {
   if (paginaDeEspera) location.reload(); // aqui não há mais nada a fazer: leva logo à entrada
 }
 
+/** A sala foi encerrada, ou a pessoa perdeu o acesso: a plataforma leva a página à tela que explica. */
+function sairDaSala() {
+  bloqueada = true;
+  esconderAviso();
+  location.reload();
+}
+
 function agendar() {
   proximaConsulta = setTimeout(acompanhar, INTERVALO_MS);
 }
@@ -92,6 +99,7 @@ async function consultarSaude() {
   try {
     const resposta = await fetch(SAUDE, { cache: 'no-store', signal: AbortSignal.timeout(LIMITE_DA_CONSULTA_MS) });
     if (resposta.status === 401) desistirSemSessao();
+    if (resposta.status === 404) sairDaSala();
     return resposta.ok && (await resposta.json()).pronta === true;
   } catch {
     return false;

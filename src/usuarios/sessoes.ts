@@ -53,9 +53,14 @@ export class Sessoes {
     return { usuario, ...(salaAtiva !== null && { salaAtiva }) };
   }
 
-  async ativarSala(token: string, salaId: string | undefined): Promise<void> {
-    await this.banco.consultar('UPDATE sessoes SET sala_ativa = $2 WHERE resumo_do_token = $1', [
-      resumir(token), salaId ?? null,
+  async ativarSala(token: string, salaId: string): Promise<void> {
+    await this.banco.consultar('UPDATE sessoes SET sala_ativa = $2 WHERE resumo_do_token = $1', [resumir(token), salaId]);
+  }
+
+  /** Só se ainda for a ativa: a sessão pode ter entrado em outra. */
+  async deixarSala(token: string, salaId: string): Promise<void> {
+    await this.banco.consultar('UPDATE sessoes SET sala_ativa = NULL WHERE resumo_do_token = $1 AND sala_ativa = $2', [
+      resumir(token), salaId,
     ]);
   }
 

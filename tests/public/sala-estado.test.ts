@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { avisoDaConsulta, etapaAparece, nomeDaTela } from '../../public/sala-estado.js';
+import { avisoDaConsulta, convidar, etapaAparece, nomeDaTela } from '../../public/sala-estado.js';
 
 const SEM_CONEXAO = 'Sem conexão com a plataforma. Tentando de novo…';
 
@@ -34,6 +34,32 @@ describe('nomeDaTela', () => {
 
   it('com sala, uma falha na consulta mantém o último estado conhecido', () => {
     expect(nomeDaTela({ estado: 'pronta' }, 'Erro interno.')).toBe('pronta');
+  });
+
+  it('se a sessão passou a outra sala: outraSala, seja qual for o estado desta', () => {
+    expect(nomeDaTela({ estado: 'pronta' }, '', true)).toBe('outraSala');
+    expect(nomeDaTela({ estado: 'criando' }, 'Erro interno.', true)).toBe('outraSala');
+  });
+});
+
+describe('convidar', () => {
+  const projetos = [{ id: 'a', nome: 'A' }, { id: 'b', nome: 'B' }];
+
+  it('sem projeto e sem sala, diz com quem falar', () => {
+    expect(convidar({ salas: [], projetos: [] })).toEqual({ estado: 'Você ainda não tem projeto. Fale com a equipe.' });
+  });
+
+  it('com projeto, abre uma do primeiro', () => {
+    expect(convidar({ salas: [], projetos })).toEqual({ botao: 'Abrir sala', projetoId: 'a' });
+  });
+
+  it('com uma sala dela aberta, volta à usada por último, mesmo sem projeto; a dos outros e a que falhou não contam', () => {
+    const salas = [
+      { id: '1', minha: false, estado: 'pronta' }, { id: '2', minha: true, estado: 'falhou' },
+      { id: '3', minha: true, estado: 'pausada' }, { id: '4', minha: true, estado: 'pronta' },
+    ];
+    expect(convidar({ salas, projetos: [] })).toEqual({ botao: 'Entrar na sala', salaId: '3' });
+    expect(convidar({ salas: salas.slice(0, 2), projetos })).toEqual({ botao: 'Abrir sala', projetoId: 'a' });
   });
 });
 

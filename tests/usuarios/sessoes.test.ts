@@ -80,7 +80,9 @@ it('guarda a sala ativa de cada sessão', async () => {
   await sessoes.ativarSala(um, 's1');
   expect(await sessoes.obter(um)).toEqual({ usuario: ana, salaAtiva: 's1' });
   expect(await sessoes.obter(dois)).toEqual({ usuario: ana });
-  await sessoes.ativarSala(um, undefined);
+  await sessoes.deixarSala(um, 's2'); // já tinha entrado em outra
+  expect(await sessoes.obter(um)).toEqual({ usuario: ana, salaAtiva: 's1' });
+  await sessoes.deixarSala(um, 's1');
   expect(await sessoes.obter(um)).toEqual({ usuario: ana });
 });
 

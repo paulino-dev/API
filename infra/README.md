@@ -58,7 +58,7 @@ cp -n config/projeto.exemplo.json config/projeto.json
 
 Preencha os dois arquivos; nenhum deles é versionado. No `.env`, `GITHUB_TOKEN` lê o repositório do projeto, e `ANTHROPIC_API_KEY` é a chave da API da Anthropic, usada pelo agente das salas; as duas só servem para cadastrar o projeto, logo abaixo. `API_USUARIO` (um e-mail) e `API_SENHA` (de 10 a 200 caracteres) são o login do primeiro administrador, criado na primeira subida; depois dela, são ignoradas e podem ser apagadas do arquivo. No `config/projeto.json`, `modelo` e `tetoPorSalaUsd` (gasto máximo de cada sala, em dólares) são opcionais, e o modelo precisa estar na tabela de `src/portao/precos.ts`; `repositorio` é o endereço `https://github.com/…`, e os outros caminhos partem da raiz do repositório. Nesta máquina a porta 8080 já é de outro serviço, por isso use `API_PORTA=8480` no `.env`.
 
-**Dados fictícios.** Dois arquivos dentro de `config/`, apontados no `config/projeto.json`, fazem toda sala abrir preenchida: `dadosFicticios`, um script SQL aplicado depois que a aplicação cria as tabelas (com o `aplicarDados` da receita; use uma transação só), e `demonstracao`, os usuários que a tela mostra em "Entrar como" e com que o agente fotografa a aplicação. Eles não são versionados porque revelam o banco e os usuários do projeto: crie o `.sql` a partir das tabelas do projeto, só com dados inventados, e copie `config/demonstracao.exemplo.json` para `config/demonstracao.json`, ajustando a tela de entrada (seletores CSS) e os usuários que o script cria. Sem eles, apague as duas linhas do `config/projeto.json`, e a sala abre com o banco vazio. Uma mudança no `demonstracao.json` vale depois de reiniciar a plataforma.
+**Dados fictícios.** Dois arquivos dentro de `config/`, apontados no `config/projeto.json`, fazem toda sala abrir preenchida: `dadosFicticios`, um script SQL aplicado depois que a aplicação cria as tabelas (com o `aplicarDados` da receita; use uma transação só), e `demonstracao`, os usuários que a tela mostra em "Entrar como" e com que o agente fotografa a aplicação. Eles não são versionados porque revelam o banco e os usuários do projeto: crie o `.sql` a partir das tabelas do projeto, só com dados inventados, e copie `config/demonstracao.exemplo.json` para `config/demonstracao.json`, ajustando a tela de entrada (seletores CSS) e os usuários que o script cria. Sem eles, apague as duas linhas do `config/projeto.json`, e a sala abre com o banco vazio. Uma mudança no `demonstracao.json` já vale para a tela na próxima vez que a sala for aberta no navegador; a captura do agente usa a da criação da sala.
 
 **Banco.** É um PostgreSQL próprio da plataforma, o contêiner `api-banco`, que só escuta em `127.0.0.1:5471`. No `.env`, `API_BANCO_SENHA` é a senha com que ele é criado, e `API_BANCO` é o endereço completo, com a mesma senha. Gere uma com `openssl rand -hex 24`. Depois:
 
@@ -94,7 +94,9 @@ npm ci --prefix agente --ignore-scripts
 
 ## 4. Subir a plataforma e o túnel
 
-Com o banco no ar e o projeto cadastrado:
+**Vindo da fatia 2, encerre todas as salas antes de atualizar**, ainda com a versão antiga no ar. As salas antigas não têm dono nem o que a plataforma agora precisa para mostrar a aplicação: depois da atualização, só o administrador as vê, como "sem dono", e a única coisa a fazer com elas é encerrá-las. A tela ainda não tem essa lista; se alguma ficou, pare a plataforma e use `incus delete <sala> --force`.
+
+Com o banco no ar:
 
 ```bash
 npm run iniciar
@@ -106,11 +108,19 @@ Em outro terminal, abra o túnel para a mesma porta do `.env`:
 ngrok http --url=https://<domínio> 8480
 ```
 
+A plataforma sobe mesmo sem projeto cadastrado; quem não está ligado a nenhum vê "Você ainda não tem projeto. Fale com a equipe.".
+
 A plataforma fica em `https://<domínio>/_plataforma/`. Na primeira visita, o plano gratuito do ngrok mostra uma página de aviso; toque em "Visit Site".
 
 O túnel deixa a plataforma acessível pela internet, protegida pelo login de cada usuário. Feche-o (`Ctrl+C`) quando não estiver usando. A cota gratuita do ngrok conta requisições, e a tela da sala consulta o estado enquanto está visível: feche a aba quando terminar.
 
 ## 5. Operar no dia a dia
+
+Cada pessoa abre as próprias salas, nos projetos a que está ligada; o administrador abre em qualquer projeto e pode entrar em todas. O navegador fica em uma sala por vez: entrar em outra, numa segunda aba, troca a da primeira, que avisa e oferece voltar.
+
+**Limites.** No `.env`, `API_SALAS_ATIVAS` (3) é quantas salas podem estar em criação ou prontas ao mesmo tempo, e `API_SALAS_TOTAL` (8), quantas podem existir, contando as pausadas, as que falharam e as sem dono: todas ocupam a máquina. Valem depois de reiniciar a plataforma.
+
+**Sala apagada por fora.** Com `incus delete`, ela sai da plataforma na próxima consulta ao Incus que der certo. Com o Incus fora do ar, nenhuma sala é dada como encerrada.
 
 A sala continua no ar quando a plataforma para (`Ctrl+C`); ao subir de novo, a plataforma a reencontra.
 
@@ -127,7 +137,7 @@ O registro da sala (`journalctl`) fica só em memória, até 64 MB, e não sobre
 
 **Sala parada em "Subindo a aplicação".** Veja o log da aplicação. Se ela caiu ao iniciar, o `dotnet watch` fica esperando um arquivo mudar e a sala só falha ao fim do prazo da receita (10 minutos). Corrigida a causa antes desse prazo, `systemctl restart api-app` retoma: a plataforma reconhece a aplicação assim que ela responde. Depois que a sala falhou, reiniciar a aplicação não a recupera: use "Tentar de novo" na tela, que apaga a sala e cria outra.
 
-**Imagem base.** Refaça com `npm run imagem-base -- <id>` quando a receita mudar em `preparo` ou em `aquecimento`, quando o log da plataforma avisar que as dependências do agente mudaram, ou quando o projeto tiver andado muito desde a última vez: a sala recebe o código atual, mas recompila e baixa tudo o que mudou. Uma imagem criada antes desta versão da plataforma também precisa ser refeita. Mudanças em `servicos`, `variaveis` e `comando` valem para as próximas salas depois de reiniciar a plataforma.
+**Imagem base.** Refaça com `npm run imagem-base -- <id>` quando a receita mudar em `preparo` ou em `aquecimento`, quando o log da plataforma avisar que as dependências do agente mudaram, ou quando o projeto tiver andado muito desde a última vez: a sala recebe o código atual, mas recompila e baixa tudo o que mudou. Uma imagem criada antes desta versão da plataforma também precisa ser refeita. Mudanças em `servicos`, `variaveis` e `comando` valem para as próximas salas, sem reiniciar a plataforma. O mesmo vale para as chaves do projeto.
 
 ### O agente da sala
 
@@ -142,7 +152,7 @@ incus exec <sala> -- systemctl restart api-agente             # reiniciar; um pe
 
 **Chave da Anthropic.** Nesta fatia, ela fica dentro da sala, em `/etc/api-agente.env`. O arquivo é do root, mas o agente consegue lê-la: o usuário `sala` usa o Docker, o que equivale a ser root na VM. A proteção é o **limite de gasto no painel da Anthropic**: use uma chave só para as salas, num workspace com limite próprio. O `tetoPorSalaUsd` conta o uso normal, mas não segura quem tiver a chave.
 
-**Gasto.** Cada pedido custou de US$ 0,03 a US$ 1,00 nas medições (`docs/medicoes/fatia-2.md`). Quando a sala chega ao `tetoPorSalaUsd`, o chat recusa novos pedidos, e a aplicação continua no ar. Para liberar, aumente o valor, reinicie a plataforma e abra outra sala. Enquanto não há tela de administração, o valor é mudado direto no banco:
+**Gasto.** Cada pedido custou de US$ 0,03 a US$ 1,00 nas medições (`docs/medicoes/fatia-2.md`). Quando a sala chega ao `tetoPorSalaUsd`, o chat recusa novos pedidos, e a aplicação continua no ar. Para liberar, aumente o valor e abra outra sala. Enquanto não há tela de administração, o valor é mudado direto no banco:
 
 ```bash
 docker exec api-banco psql -U plataforma -c "UPDATE projetos SET teto_por_sala_usd = 20 WHERE id = '<id>'"

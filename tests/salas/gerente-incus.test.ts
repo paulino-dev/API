@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -8,7 +9,7 @@ import type { Projeto } from '../../src/projetos/projetos.js';
 import type { Receita } from '../../src/receita.js';
 import { obterCodigo } from '../../src/salas/codigo.js';
 import { INSTALACAO_DO_AGENTE, montarAmbienteDoAgente } from '../../src/salas/agente.js';
-import { ErroDeSalaExistente, type Endereco, type Sala } from '../../src/salas/gerente.js';
+import type { Endereco, Sala } from '../../src/salas/gerente.js';
 import { GerenteIncus } from '../../src/salas/gerente-incus.js';
 import { COMANDO_DE_ATUALIZACAO } from '../../src/salas/imagem-base.js';
 import { incusFalso } from '../apoio/incus-falso.js';
@@ -96,12 +97,15 @@ function trava<T = void>() {
 
 interface Opcoes {
   interceptar?: Parameters<typeof incusFalso>[0];
-  obterCodigo?: () => Promise<{ arquivoTar: string; commit: string }>;
+  obterCodigo?: (projeto: Projeto) => Promise<{ arquivoTar: string; commit: string }>;
   verificarProntidao?: (endereco: { host: string; porta: number }, caminho: string) => Promise<number | undefined>;
   agora?: () => number;
   prazoDoServicoMs?: number;
   agenteResponde?: (host: string, salaId: string) => Promise<boolean>;
   aoFicarPronta?: (sala: Sala, endereco: Endereco) => void;
+  aoObterCodigo?: (salaId: string, commit: string) => Promise<void>;
+  aoConhecerEndereco?: (salaId: string, endereco: Endereco) => void;
+  montarAmbiente?: (salaId: string, projeto: Projeto) => Promise<string>;
   projeto?: Partial<Projeto>;
   receita?: Partial<Receita>;
 }
@@ -117,19 +121,26 @@ function montar(opcoes: Opcoes = {}) {
   const pacote = novoPacote();
   const gerente = new GerenteIncus({
     incus: incus.cliente,
-    projeto: { ...projeto, ...opcoes.projeto },
-    receita: { ...receita, ...opcoes.receita },
-    obterCodigo: opcoes.obterCodigo ?? (async () => ({ arquivoTar: pacote, commit: COMMIT })),
+    lerReceita: ({ receita: arquivo }) => {
+      if (arquivo === 'outra') return { ...receita, porta: 6000, comando: 'subir outra', servicos: [], prontidao: { ...receita.prontidao, caminho: '/outra' } };
+      return { ...receita, ...opcoes.receita };
+    },
+    obterCodigo: opcoes.obterCodigo ?? (async () => ({ arquivoTar: existsSync(pacote) ? pacote : novoPacote(), commit: COMMIT })),
+    aoObterCodigo: opcoes.aoObterCodigo,
+    aoConhecerEndereco: opcoes.aoConhecerEndereco,
     verificarProntidao: opcoes.verificarProntidao ?? (async () => 200),
     agora: opcoes.agora,
     prazoDoServicoMs: opcoes.prazoDoServicoMs,
     agente: {
       empacotar: async (destino) => writeFileSync(destino, 'pacote do agente'),
-      montarAmbiente: () => montarAmbienteDoAgente({ chave: CHAVE, token: TOKEN_DO_AGENTE, projeto, receita }),
+      montarAmbiente: opcoes.montarAmbiente ??
+        (async () => montarAmbienteDoAgente({ chave: CHAVE, token: TOKEN_DO_AGENTE, projeto, receita })),
       responde: opcoes.agenteResponde ?? (async () => true),
     },
     aoFicarPronta: opcoes.aoFicarPronta,
   });
+  const criar = (id = randomBytes(4).toString('hex'), dele: Partial<Projeto> = {}) =>
+    gerente.criar({ ...projeto, ...opcoes.projeto, ...dele }, id);
   const terminar = async (id: string) => {
     let sala: Sala | undefined;
     await ate(async () => (sala = await gerente.obter(id))?.estado !== 'criando');
@@ -137,7 +148,7 @@ function montar(opcoes: Opcoes = {}) {
   };
   const instalar = (nome: string, config: Record<string, string> | null, ipv4?: string) =>
     incus.instancias.set(nome, { status: 'Running', config, ipv4 });
-  return { ...incus, gerente, pacote, terminar, instalar };
+  return { ...incus, gerente, criar, pacote, terminar, instalar };
 }
 
 const configPronta = {
@@ -148,20 +159,20 @@ const configPronta = {
   'user.api.etapa': 'aplicacao',
   'user.api.criada-em': '2026-12-24T10:00:00.000Z',
   'user.api.tempos': '{"vm":1000,"codigo":2000}',
+  'user.api.aplicacao': '{"porta":5133,"caminho":"/entrar","status":200}',
 };
 const ID = '1a2b3c4d';
 const NOME = `sala-x-${ID}`;
 
 describe('GerenteIncus: criar', () => {
-  it('devolve a sala em criando, com id de 8 hexadecimais, antes de a instância existir', async () => {
+  it('devolve a sala em criando, com o id recebido, antes de a instância existir', async () => {
     const copia = trava();
-    const { gerente, terminar } = montar({
+    const { gerente, criar, terminar } = montar({
       interceptar: async ([operacao]) => (operacao === 'copy' ? (await copia.aberta, undefined) : undefined),
     });
-    const sala = await gerente.criar();
-    expect(sala.id).toMatch(/^[0-9a-f]{8}$/);
+    const sala = await criar(ID);
     expect(sala).toEqual({
-      id: sala.id,
+      id: ID,
       projetoId: 'x',
       branch: 'main',
       commit: '',
@@ -179,7 +190,7 @@ describe('GerenteIncus: criar', () => {
   it('monta a sala nesta ordem e termina em pronta', async () => {
     const verificacoes: [number, unknown, string][] = [];
     const respostas = [undefined, 503, new Error('recusada'), 200];
-    const { gerente, terminar, chamadas, enviados, pacote, instancias } = montar({
+    const { criar, terminar, chamadas, enviados, pacote, instancias } = montar({
       verificarProntidao: async (endereco, caminho) => {
         verificacoes.push([Date.now(), endereco, caminho]);
         const resposta = respostas[verificacoes.length - 1];
@@ -187,7 +198,7 @@ describe('GerenteIncus: criar', () => {
         return resposta;
       },
     });
-    const { id } = await gerente.criar();
+    const { id } = await criar();
     const sala = await terminar(id);
     expect(sala).toMatchObject({ estado: 'pronta', commit: COMMIT });
     expect(sala.etapa).toBeUndefined();
@@ -219,7 +230,7 @@ describe('GerenteIncus: criar', () => {
     const operacoes = chamadas.map(([operacao]) => operacao);
     const iniciais = chamadas.slice(operacoes.indexOf('copy') + 1, operacoes.indexOf('start'));
     expect(iniciais.map((c) => c[3]!.split('=')[0]).filter((c) => c!.startsWith('user.api.')).sort()).toEqual([
-      'user.api.branch', 'user.api.criada-em', 'user.api.estado', 'user.api.etapa', 'user.api.projeto', 'user.api.tempos',
+      'user.api.aplicacao', 'user.api.branch', 'user.api.criada-em', 'user.api.estado', 'user.api.etapa', 'user.api.projeto', 'user.api.tempos',
     ]);
     expect(instancias.get(nome)?.config).toMatchObject({ 'user.api.estado': 'pronta', 'user.api.commit': COMMIT });
 
@@ -232,7 +243,7 @@ describe('GerenteIncus: criar', () => {
 
   it('grava a etapa corrente em user.api.etapa e o tempo de cada etapa em user.api.tempos', async () => {
     let relogio = Date.parse('2026-12-24T10:00:00Z');
-    const { gerente, terminar, chamadas, pacote } = montar({
+    const { criar, terminar, chamadas, pacote } = montar({
       agora: () => relogio,
       interceptar: (argumentos) => {
         const comando = argumentos.at(-1)!;
@@ -254,7 +265,7 @@ describe('GerenteIncus: criar', () => {
         return 200;
       },
     });
-    const { id, criadaEm } = await gerente.criar();
+    const { id, criadaEm } = await criar();
     expect(criadaEm).toBe('2026-12-24T10:00:00.000Z');
     expect((await terminar(id)).temposMs).toEqual({ vm: 1500, codigo: 230, servicos: 4000, aplicacao: 67, agente: 900 });
     const gravadas = chamadas.filter(([o]) => o === 'config').map((c) => c[3]!);
@@ -274,8 +285,8 @@ describe('GerenteIncus: criar', () => {
   });
 
   it('apaga os arquivos locais depois de enviá-los', async () => {
-    const { gerente, terminar, enviados } = montar();
-    await terminar((await gerente.criar()).id);
+    const { criar, terminar, enviados } = montar();
+    await terminar((await criar()).id);
     expect(enviados).toHaveLength(4);
     expect(enviados.filter(({ origem }) => existsSync(origem))).toEqual([]);
   });
@@ -284,7 +295,7 @@ describe('GerenteIncus: criar', () => {
     'apaga o arquivo local também quando o envio de %s falha',
     async (destino) => {
       let origem = '';
-      const { gerente, terminar } = montar({
+      const { criar, terminar } = montar({
         interceptar: (argumentos) => {
           if (!argumentos.at(-1)!.endsWith(destino) || argumentos[0] !== 'file') return undefined;
           origem = argumentos[2]!;
@@ -292,7 +303,7 @@ describe('GerenteIncus: criar', () => {
           return falha('sem espaço');
         },
       });
-      const sala = await terminar((await gerente.criar()).id);
+      const sala = await terminar((await criar()).id);
       expect(sala).toMatchObject({ estado: 'falhou', motivoDaFalha: expect.stringContaining('sem espaço') });
       expect(existsSync(origem)).toBe(false);
     },
@@ -301,7 +312,7 @@ describe('GerenteIncus: criar', () => {
   it('espera o endereço da VM aparecer', async () => {
     let instancia: { ipv4?: string } | undefined;
     const enderecos: string[] = [];
-    const { gerente, terminar, instancias } = montar({
+    const { criar, terminar, instancias } = montar({
       interceptar: (argumentos) => {
         if (argumentos.at(-1) !== SUBIR) return undefined;
         instancia = instancias.get(argumentos[1]!)!;
@@ -314,7 +325,7 @@ describe('GerenteIncus: criar', () => {
         return 200;
       },
     });
-    expect((await terminar((await gerente.criar()).id)).estado).toBe('pronta');
+    expect((await terminar((await criar()).id)).estado).toBe('pronta');
     expect(enderecos).toEqual(['10.77.0.50']);
   });
 });
@@ -326,13 +337,13 @@ describe('GerenteIncus: agente', () => {
 
   it('a chave e o token vão só num arquivo 600, em pasta 700, e em nenhum argumento', async () => {
     const modos: number[] = [];
-    const { gerente, terminar, chamadas, enviados } = montar({
+    const { criar, terminar, chamadas, enviados } = montar({
       interceptar: (a) => {
         if (a.at(-1)!.endsWith('/api-agente.env')) modos.push(statSync(a[2]!).mode & 0o777, statSync(dirname(a[2]!)).mode & 0o777);
         return undefined;
       },
     });
-    expect((await terminar((await gerente.criar()).id)).estado).toBe('pronta');
+    expect((await terminar((await criar()).id)).estado).toBe('pronta');
     expect(modos).toEqual([0o600, 0o700]);
     expect(enviados.at(-1)!.conteudo).toContain(CHAVE);
     expect(enviados.at(-1)!.conteudo).toContain(TOKEN_DO_AGENTE);
@@ -347,13 +358,13 @@ describe('GerenteIncus: agente', () => {
     ['o início', (a: string[]) => a.at(-1) === INICIAR_AGENTE],
   ])('%s que falha deixa a sala pronta, avisa no log sem segredo e apaga os arquivos locais', async (_caso, eOPasso) => {
     const origens: string[] = [];
-    const { gerente, terminar } = montar({
+    const { criar, terminar } = montar({
       interceptar: (a) => {
         if (a[0] === 'file') origens.push(a[2]!);
         return eOPasso(a) ? falha('quebrou') : undefined;
       },
     });
-    const { id } = await gerente.criar();
+    const { id } = await criar();
     expect((await terminar(id)).estado).toBe('pronta');
     expect(registro).toHaveBeenCalledOnce();
     const mensagem = JSON.stringify(registro.mock.calls);
@@ -365,10 +376,10 @@ describe('GerenteIncus: agente', () => {
 
   it('a etapa fica visível durante a instalação e sobrevive a ser lida de volta', async () => {
     const etapas: unknown[] = [];
-    const { gerente, terminar, instalar } = montar({
+    const { gerente, criar, terminar, instalar } = montar({
       agenteResponde: async (_host, salaId) => (etapas.push((await gerente.obter(salaId))?.etapa), true),
     });
-    await terminar((await gerente.criar()).id);
+    await terminar((await criar()).id);
     expect(etapas).toEqual(['agente']);
     instalar(NOME, { ...configPronta, 'user.api.estado': 'criando', 'user.api.etapa': 'agente', 'user.api.tempos': '{"agente":5}' });
     expect(await gerente.obter(ID)).toMatchObject({ etapa: 'agente', temposMs: { agente: 5 } });
@@ -376,14 +387,14 @@ describe('GerenteIncus: agente', () => {
 
   it('espera o serviço responder por até 20 s, e segue sem ele', async () => {
     const instantes: number[] = [];
-    const { gerente, terminar } = montar({
+    const { criar, terminar } = montar({
       agenteResponde: async (host, salaId) => {
         expect([host, salaId]).toEqual(['10.77.0.23', id]);
         instantes.push(Date.now());
         return false;
       },
     });
-    const { id } = await gerente.criar();
+    const { id } = await criar();
     expect((await terminar(id)).estado).toBe('pronta');
     expect(instantes.at(-1)! - instantes[0]!).toBeGreaterThanOrEqual(20_000);
     expect(instantes.at(-1)! - instantes[0]!).toBeLessThan(21_000);
@@ -391,11 +402,11 @@ describe('GerenteIncus: agente', () => {
   });
 
   it('dependências diferentes das da imagem: avisa para refazê-la e inicia assim mesmo', async () => {
-    const { gerente, terminar, chamadas } = montar({
+    const { criar, terminar, chamadas } = montar({
       interceptar: (a) =>
         a.at(-1) === INSTALACAO_DO_AGENTE ? { codigo: 0, saida: 'dependencias-diferentes\n', erro: '' } : undefined,
     });
-    expect((await terminar((await gerente.criar()).id)).estado).toBe('pronta');
+    expect((await terminar((await criar()).id)).estado).toBe('pronta');
     expect(chamadas.some((c) => c.at(-1) === INICIAR_AGENTE)).toBe(true);
     expect(registro).toHaveBeenCalledOnce();
     expect(format(...registro.mock.calls[0]!)).toContain('npm run imagem-base -- x`');
@@ -403,13 +414,13 @@ describe('GerenteIncus: agente', () => {
 
   it('avisa quem acompanha as salas quando ela fica pronta, e uma falha ali não a derruba', async () => {
     const avisos: [Sala, Endereco][] = [];
-    const { gerente, terminar } = montar({
+    const { gerente, criar, terminar } = montar({
       aoFicarPronta: (sala, endereco) => {
         avisos.push([sala, endereco]);
         throw new Error('disco cheio');
       },
     });
-    const { id } = await gerente.criar();
+    const { id } = await criar();
     expect((await terminar(id)).estado).toBe('pronta');
     await ate(() => avisos.length);
     expect(avisos).toEqual([[expect.objectContaining({ id, estado: 'pronta' }), { host: '10.77.0.23', porta: 5133 }]]);
@@ -440,14 +451,14 @@ describe('GerenteIncus: dados fictícios', () => {
 
   it('aplica depois da aplicação e antes do agente, com o tempo medido, e apaga o script da VM', async () => {
     let relogio = Date.parse('2026-12-24T10:00:00Z');
-    const { gerente, terminar, chamadas, enviados } = comDados({
+    const { criar, terminar, chamadas, enviados } = comDados({
       agora: () => relogio,
       interceptar: (a) => {
         if (a.at(-1) === APLICAR) relogio += 800;
         return undefined;
       },
     });
-    const { id } = await gerente.criar();
+    const { id } = await criar();
     const sala = await terminar(id);
     expect(sala).toMatchObject({ estado: 'pronta', temposMs: { dados: 800 } });
 
@@ -476,21 +487,33 @@ describe('GerenteIncus: dados fictícios', () => {
   });
 
   it.each([
-    ['sem script', { receita: { aplicarDados: APLICAR } }],
-    ['sem comando na receita', { projeto: { dadosFicticios: '/nao/usado.sql' } }],
-  ])('%s, a etapa é pulada', async (_caso, opcoes) => {
-    const { gerente, terminar, chamadas } = montar(opcoes);
-    const sala = await terminar((await gerente.criar()).id);
+    ['sem script, só avisa', { receita: { aplicarDados: APLICAR } }, 1],
+    ['sem script nem comando na receita', {}, 0],
+  ])('%s, e a etapa é pulada', async (_caso, opcoes, avisos) => {
+    const aviso = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { criar, terminar, chamadas } = montar(opcoes);
+    const sala = await terminar((await criar()).id);
     expect(sala.estado).toBe('pronta');
     expect(sala.temposMs).not.toHaveProperty('dados');
     expect(JSON.stringify(chamadas)).not.toContain('dados-ficticios');
+    expect(aviso).toHaveBeenCalledTimes(avisos);
+  });
+
+  it.each([
+    ['o script que sumiu', { aplicarDados: APLICAR }, 'config/sumiu.sql', /dados fictícios.*não existe.*config\/sumiu\.sql/],
+    ['a receita que deixou de aplicá-los', { aplicarDados: undefined }, 'config/dados.sql', /aplicarDados/],
+  ])('%s é percebido no começo, antes de criar a VM', async (_caso, daReceita, dadosFicticios, motivo) => {
+    const { criar, terminar, chamadas } = montar({ projeto: { dadosFicticios }, receita: daReceita });
+    const sala = await terminar((await criar()).id);
+    expect(sala).toMatchObject({ estado: 'falhou', etapa: 'vm', motivoDaFalha: expect.stringMatching(motivo) });
+    expect(chamadas.some(([operacao]) => operacao === 'copy')).toBe(false);
   });
 
   it('script que falha deixa a sala em falhou, sem linhas de dados no motivo; o detalhe vai para o log', async () => {
-    const { gerente, terminar, chamadas, instancias } = comDados({
+    const { criar, terminar, chamadas, instancias } = comDados({
       interceptar: (a) => (a.at(-1) === APLICAR ? falha('ERROR: chave repetida\nDETAIL: (linha inventada)') : undefined),
     });
-    const { id } = await gerente.criar();
+    const { id } = await criar();
     const sala = await terminar(id);
     expect(sala).toMatchObject({ estado: 'falhou', etapa: 'dados' });
     expect(sala.motivoDaFalha).toBe('Não foi possível aplicar os dados fictícios.');
@@ -500,8 +523,8 @@ describe('GerenteIncus: dados fictícios', () => {
   });
 
   it('os usuários de demonstração vão com o agente, por arquivo, sem passar por argumento', async () => {
-    const { gerente, terminar, chamadas, enviados } = montar({ projeto: { demonstracao } });
-    const { id } = await gerente.criar();
+    const { criar, terminar, chamadas, enviados } = montar({ projeto: { demonstracao } });
+    const { id } = await criar();
     expect((await terminar(id)).estado).toBe('pronta');
     expect(chamadas).toContainEqual(['file', 'push', demonstracao, `sala-x-${id}/srv/envio-do-agente/demonstracao.json`]);
     expect(enviados.find((e) => e.origem === demonstracao)?.conteudo).toBe('{"usuarios":[]}');
@@ -514,10 +537,10 @@ describe('GerenteIncus: dados fictícios', () => {
 
 describe('GerenteIncus: falhas na montagem', () => {
   it('serviço que falha deixa a sala em falhou, com o comando e a saída de erro no motivo', async () => {
-    const { gerente, terminar, chamadas, instancias } = montar({
+    const { criar, terminar, chamadas, instancias } = montar({
       interceptar: (a) => (a.at(-1) === 'esperar-banco' ? falha('banco recusou a conexão') : undefined),
     });
-    const { id } = await gerente.criar();
+    const { id } = await criar();
     const sala = await terminar(id);
     expect(sala).toMatchObject({ estado: 'falhou', etapa: 'servicos', commit: COMMIT });
     expect(sala.motivoDaFalha).toContain('esperar-banco');
@@ -530,7 +553,7 @@ describe('GerenteIncus: falhas na montagem', () => {
   });
 
   it('serviço que passa do prazo deixa a sala em falhou, com o comando e o fim da saída', async () => {
-    const { gerente, terminar } = montar({
+    const { criar, terminar } = montar({
       prazoDoServicoMs: 5000,
       interceptar: async (a) => {
         if (a.at(-1) !== 'esperar-banco') return undefined;
@@ -539,7 +562,7 @@ describe('GerenteIncus: falhas na montagem', () => {
         return { codigo: 124, saida: 'sem resposta do banco\n', erro: '' };
       },
     });
-    const sala = await terminar((await gerente.criar()).id);
+    const sala = await terminar((await criar()).id);
     expect(sala).toMatchObject({ estado: 'falhou', etapa: 'servicos' });
     expect(sala.motivoDaFalha).toContain('O comando "esperar-banco" não terminou em 5 s');
     expect(sala.motivoDaFalha).toContain('sem resposta do banco');
@@ -548,7 +571,7 @@ describe('GerenteIncus: falhas na montagem', () => {
   it('prontidão que estoura o limite deixa a sala em falhou, com as 40 últimas linhas do journalctl', async () => {
     const linhas = Array.from({ length: 60 }, (_, i) => `registro ${i + 1};`);
     let verificacoes = 0;
-    const { gerente, terminar, chamadas } = montar({
+    const { criar, terminar, chamadas } = montar({
       interceptar: (a) =>
         a.at(-1)!.startsWith('journalctl -u api-app')
           ? { codigo: 0, saida: `${linhas.join('\n')}\n`, erro: '' }
@@ -558,7 +581,7 @@ describe('GerenteIncus: falhas na montagem', () => {
         return 500;
       },
     });
-    const sala = await terminar((await gerente.criar()).id);
+    const sala = await terminar((await criar()).id);
     expect(verificacoes).toBe(6);
     expect(sala).toMatchObject({ estado: 'falhou', etapa: 'aplicacao' });
     expect(sala.motivoDaFalha).toContain('10 s');
@@ -570,10 +593,10 @@ describe('GerenteIncus: falhas na montagem', () => {
 
   it('limita o motivo em linhas e em tamanho, mantendo o comando', async () => {
     const enorme = Array.from({ length: 200 }, (_, i) => `linha ${i + 1}: ${'ç'.repeat(400)}`).join('\n');
-    const { gerente, terminar } = montar({
+    const { criar, terminar } = montar({
       interceptar: (a) => (a.at(-1) === 'esperar-banco' ? falha(`${enorme}\n\u001b[31mfim\u001b[0m\0`) : undefined),
     });
-    const { motivoDaFalha = '' } = await terminar((await gerente.criar()).id);
+    const { motivoDaFalha = '' } = await terminar((await criar()).id);
     expect(Buffer.byteLength(motivoDaFalha)).toBeLessThanOrEqual(8192);
     expect(motivoDaFalha).toContain('esperar-banco');
     expect(motivoDaFalha.endsWith('\nfim')).toBe(true);
@@ -585,10 +608,10 @@ describe('GerenteIncus: falhas na montagem', () => {
     const token = 'ghp_segredo123';
     const codificado = Buffer.from(`x-access-token:${token}`).toString('base64');
     const gitQueFalha = async () => falha(`fatal: ${token} e Basic ${codificado} recusados`);
-    const { gerente, terminar, instancias } = montar({
+    const { criar, terminar, instancias } = montar({
       obterCodigo: () => obterCodigo(gitQueFalha, projeto, token, join(pasta, 'dados')),
     });
-    const { id } = await gerente.criar();
+    const { id } = await criar();
     const sala = await terminar(id);
     expect(sala).toMatchObject({ estado: 'falhou', etapa: 'codigo' });
     expect(sala.motivoDaFalha).toContain('recusados');
@@ -597,31 +620,32 @@ describe('GerenteIncus: falhas na montagem', () => {
     expect(gravado).not.toContain(codificado);
   });
 
-  it('falha antes de a instância existir fica em memória, e um novo criar a substitui', async () => {
+  it('falha antes de a instância existir fica em memória, sem ocupar a máquina, até ser encerrada', async () => {
     let falhar = true;
-    const { gerente, terminar, instancias } = montar({
+    const { gerente, criar, terminar, instancias } = montar({
       interceptar: ([operacao]) => (operacao === 'copy' && falhar ? falha('imagem ausente') : undefined),
     });
-    const { id } = await gerente.criar();
+    const { id } = await criar();
     const sala = await terminar(id);
     expect(sala).toMatchObject({ estado: 'falhou', etapa: 'vm' });
     expect(sala.motivoDaFalha).toContain('imagem ausente');
     expect(instancias.size).toBe(0);
     expect(await gerente.listar()).toEqual([sala]);
 
+    expect(await gerente.consultar()).toMatchObject({ salas: [{ sala }], ocupantes: [] });
     falhar = false;
-    const nova = await gerente.criar();
-    expect((await gerente.listar()).map((s) => s.id)).toEqual([nova.id]);
+    const nova = await criar();
     expect((await terminar(nova.id)).estado).toBe('pronta');
-    expect(await gerente.obter(id)).toBeUndefined();
+    await gerente.destruir(id);
+    expect((await gerente.listar()).map((s) => s.id)).toEqual([nova.id]);
   });
 
   it('sem conseguir gravar a falha, a sala fica em falhou na memória', async () => {
-    const { gerente, terminar, instancias } = montar({
+    const { gerente, criar, terminar, instancias } = montar({
       interceptar: (a) =>
         a.at(-1) === 'esperar-banco' || a.at(-1)!.startsWith('user.api.motivo') ? falha('disco cheio') : undefined,
     });
-    const { id } = await gerente.criar();
+    const { id } = await criar();
     const sala = await terminar(id);
     expect(sala).toMatchObject({ estado: 'falhou', motivoDaFalha: expect.stringContaining('esperar-banco') });
     expect(instancias.get(`sala-x-${id}`)?.config?.['user.api.estado']).toBe('criando');
@@ -634,52 +658,221 @@ describe('GerenteIncus: falhas na montagem', () => {
 
 describe('GerenteIncus: atualização do código', () => {
   it('não sobe os serviços quando a atualização falha', async () => {
-    const { gerente, terminar, chamadas } = montar({
+    const { criar, terminar, chamadas } = montar({
       interceptar: (a) => (a.at(-1) === COMANDO_DE_ATUALIZACAO ? falha('sem o rascunho') : undefined),
     });
-    const sala = await terminar((await gerente.criar()).id);
+    const sala = await terminar((await criar()).id);
     expect(sala).toMatchObject({ estado: 'falhou', etapa: 'codigo' });
     expect(sala.motivoDaFalha).toContain('sem o rascunho');
     expect(chamadas.some((c) => c.at(-1) === 'docker compose up -d')).toBe(false);
   });
 });
 
-describe('GerenteIncus: uma sala por vez', () => {
-  it.each(['criando', 'pronta', 'pausada'])('criar com uma sala em %s lança ErroDeSalaExistente', async (estado) => {
-    const { gerente, instalar, chamadas } = montar();
-    instalar(NOME, { ...configPronta, 'user.api.estado': estado });
-    await expect(gerente.criar()).rejects.toBeInstanceOf(ErroDeSalaExistente);
+describe('GerenteIncus: várias salas', () => {
+  const Y: Partial<Projeto> = { id: 'x-y', nome: 'Y', receita: 'outra' };
+
+  it('duas montagens ao mesmo tempo, de projetos de id parecido: cada uma com a imagem, a receita e o nome dela', async () => {
+    const { gerente, criar, terminar, chamadas, instancias, enviados } = montar();
+    const [a, b] = await Promise.all([criar('00000001'), criar('00000002', Y)]);
+    expect((await gerente.listar()).map(({ id, projetoId, estado }) => [id, projetoId, estado])).toEqual([
+      ['00000001', 'x', 'criando'], ['00000002', 'x-y', 'criando'],
+    ]);
+    for (const { id } of [a, b]) expect((await terminar(id)).estado).toBe('pronta');
+    expect([...instancias.keys()].sort()).toEqual(['sala-x-00000001', 'sala-x-y-00000002']);
+    expect(chamadas).toContainEqual(['copy', 'api-base-x/pronta', 'sala-x-00000001']);
+    expect(chamadas).toContainEqual(['copy', 'api-base-x-y/pronta', 'sala-x-y-00000002']);
+    expect(enviados.filter(({ destino }) => destino === '/srv/iniciar-aplicacao.sh').map(({ conteudo }) => conteudo.split('exec ')[1]).sort())
+      .toEqual(['npm run dev -- --nome "a b"\n', 'subir outra\n']);
+    expect((await gerente.consultar()).salas.map(({ sala, endereco, prontidao }) => [sala.projetoId, endereco?.porta, prontidao])).toEqual([
+      ['x', 5133, { caminho: '/entrar', status: 200 }], ['x-y', 6000, { caminho: '/outra', status: 200 }],
+    ]);
+  });
+
+  it('a falha de uma não toca na outra, nem o encerramento', async () => {
+    const servico = trava<undefined>();
+    let paradas = 0;
+    const { gerente, criar, terminar, instancias, chamadas } = montar({
+      interceptar: (a) => {
+        if (a.at(-1) !== 'esperar-banco') return undefined;
+        if (a[1] === 'sala-x-00000001') return falha('banco recusou');
+        paradas++;
+        return servico.aberta;
+      },
+    });
+    for (const id of ['00000001', '00000002', '00000003']) await criar(id);
+    expect(await terminar('00000001')).toMatchObject({ estado: 'falhou', etapa: 'servicos' });
+    await ate(() => paradas === 2);
+    await gerente.destruir('00000002');
+    expect(await gerente.obter('00000003')).toMatchObject({ estado: 'criando', etapa: 'servicos' });
+    servico.abrir(undefined);
+    expect((await terminar('00000003')).estado).toBe('pronta');
+    expect((await gerente.obter('00000001'))?.estado).toBe('falhou');
+    expect([...instancias.keys()].sort()).toEqual(['sala-x-00000001', 'sala-x-00000003']);
+    expect(chamadas.filter(([operacao]) => operacao === 'delete')).toEqual([['delete', 'sala-x-00000002', '--force']]);
+  });
+
+  it('o código é obtido um por vez em cada projeto, sem um projeto esperar pelo outro, nem uma falha travar a fila', async () => {
+    const pedidos: { projeto: string; responder: (falhou?: boolean) => void }[] = [];
+    const { criar, terminar } = montar({
+      obterCodigo: ({ id }) => new Promise((resolver, rejeitar) => {
+        pedidos.push({ projeto: id, responder: (falhou) => (falhou ? rejeitar(new Error('sem rede')) : resolver({ arquivoTar: novoPacote(), commit: COMMIT })) });
+      }),
+    });
+    await criar('00000001');
+    await ate(() => pedidos.length === 1);
+    await criar('00000002');
+    await criar('00000003', Y);
+    await ate(() => pedidos.length === 2);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(pedidos.map(({ projeto: dele }) => dele)).toEqual(['x', 'x-y']);
+    pedidos[0]!.responder(true);
+    expect((await terminar('00000001')).estado).toBe('falhou');
+    await ate(() => pedidos.length === 3);
+    for (const { responder } of pedidos) responder();
+    for (const id of ['00000002', '00000003']) expect((await terminar(id)).estado).toBe('pronta');
+  });
+
+  it('avisa o commit assim que o código chega, e uma falha ao guardá-lo não derruba a sala', async () => {
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const avisos: unknown[] = [];
+    const { gerente, criar, terminar } = montar({
+      aoObterCodigo: async (...aviso) => {
+        avisos.push([...aviso, (await gerente.obter(ID))?.etapa]);
+        throw new Error('banco fora do ar');
+      },
+    });
+    await criar(ID);
+    expect((await terminar(ID)).estado).toBe('pronta');
+    expect(avisos).toEqual([[ID, COMMIT, 'codigo']]);
+    expect(registro).toHaveBeenCalledOnce();
+    registro.mockRestore();
+  });
+
+  it('avisa de quem é o endereço antes de a aplicação responder', async () => {
+    const ordem: unknown[] = [];
+    const { criar, terminar } = montar({
+      aoConhecerEndereco: (...aviso) => ordem.push(aviso),
+      verificarProntidao: async () => (ordem.push('verificou'), 200),
+    });
+    await criar(ID);
+    await terminar(ID);
+    expect(ordem).toEqual([[ID, { host: '10.77.0.23', porta: 5133 }], 'verificou']);
+  });
+
+  it('o ambiente do agente é montado com o projeto da sala, e a falha dele não derruba a sala', async () => {
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const pedidos: unknown[] = [];
+    const { criar, terminar } = montar({
+      montarAmbiente: async (salaId, { id }) => {
+        pedidos.push([salaId, id]);
+        throw new Error('Falta a chave da Anthropic.');
+      },
+    });
+    await criar(ID, Y);
+    expect((await terminar(ID)).estado).toBe('pronta');
+    expect(pedidos).toEqual([[ID, 'x-y']]);
+    expect(registro).toHaveBeenCalledOnce();
+    registro.mockRestore();
+  });
+
+  it('a receita que não pode ser lida deixa a sala em falhou, com o motivo, sem criar instância', async () => {
+    const { gerente, criar, terminar, chamadas } = montar();
+    vi.spyOn((gerente as unknown as { d: { lerReceita: () => Receita } }).d, 'lerReceita')
+      .mockImplementation(() => { throw new Error('A receita sumiu.'); });
+    await criar(ID);
+    expect(await terminar(ID)).toMatchObject({ estado: 'falhou', etapa: 'vm', motivoDaFalha: 'A receita sumiu.' });
+    expect(chamadas.filter(([operacao]) => operacao !== 'list')).toEqual([]);
+  });
+});
+
+describe('GerenteIncus: consultar', () => {
+  it('traz as salas, quem ocupa a máquina e os projetos com imagem base pronta, numa listagem só', async () => {
+    const { gerente, instalar, instancias, chamadas } = montar();
+    instalar('sala-x-00000001', { ...configPronta, 'user.api.estado': 'falhou' });
+    instalar('sala-x-00000002', null); // em criação ou remoção no Incus
+    instalar('outra-vm', {});
+    instalar('api-base-y', {}); // ligada: a imagem ainda está sendo construída
+    instancias.set('api-base-x', { status: 'Stopped', config: {} });
+    instancias.set('api-base-x-y', { status: 'Stopped', config: null });
+    const { salas, ocupantes, imagens } = await gerente.consultar();
+    expect(salas.map(({ sala }) => sala.id)).toEqual(['00000001']);
+    expect(ocupantes).toEqual(['00000001', '00000002']);
+    expect(imagens).toEqual(['x']);
     expect(chamadas).toEqual([['list', '--format', 'json']]);
   });
 
-  it('criar com uma sala em falhou remove a que falhou antes de começar', async () => {
-    const { gerente, instalar, instancias, chamadas, terminar } = montar();
-    instalar(NOME, { ...configPronta, 'user.api.estado': 'falhou' });
-    const { id } = await gerente.criar();
-    await terminar(id);
-    expect([...instancias.keys()]).toEqual([`sala-x-${id}`]);
-    const operacoes = chamadas.map(([operacao]) => operacao);
-    expect(operacoes.indexOf('delete')).toBeGreaterThan(-1);
-    expect(operacoes.indexOf('delete')).toBeLessThan(operacoes.indexOf('copy'));
-  });
-
-  it('duas chamadas simultâneas resultam em uma sala e um ErroDeSalaExistente', async () => {
-    const { gerente, instancias, terminar } = montar();
-    const [primeira, segunda] = await Promise.allSettled([gerente.criar(), gerente.criar()]);
-    expect(primeira.status).toBe('fulfilled');
-    expect(segunda).toMatchObject({ status: 'rejected', reason: expect.any(ErroDeSalaExistente) });
-    await terminar((primeira as PromiseFulfilledResult<Sala>).value.id);
-    expect(instancias.size).toBe(1);
-  });
-
-  it('uma falha ao consultar o Incus não impede a próxima tentativa', async () => {
-    let falhar = true;
-    const { gerente, terminar } = montar({
-      interceptar: ([operacao]) => (operacao === 'list' && falhar ? falha('fora do ar') : undefined),
+  /** Uma listagem que já saiu do Incus, com o que havia então, e só chega quando `abrir` é chamada. */
+  function comListagemAtrasada(opcoes: Opcoes = {}) {
+    const chegada = trava();
+    let atrasar = false;
+    let atrasada = false;
+    const montado = montar({
+      ...opcoes,
+      interceptar: async (a) => {
+        if (a[0] === 'list' && atrasar) {
+          atrasar = false;
+          const saida = JSON.stringify([...montado.instancias].map(([name, { status, config }]) => ({ name, status, config, state: null })));
+          atrasada = true;
+          await chegada.aberta;
+          return { codigo: 0, saida, erro: '' };
+        }
+        return opcoes.interceptar?.(a);
+      },
     });
-    await expect(gerente.criar()).rejects.toThrow('fora do ar');
-    falhar = false;
-    expect((await terminar((await gerente.criar()).id)).estado).toBe('pronta');
+    return {
+      ...montado,
+      consultarComAtraso: async () => {
+        atrasar = true;
+        const consulta = montado.gerente.consultar();
+        await ate(() => atrasada);
+        return { consulta, abrir: () => chegada.abrir() };
+      },
+    };
+  }
+
+  it('a listagem que começou antes de a instância existir e terminou depois da montagem ainda traz a sala', async () => {
+    const { gerente, criar, consultarComAtraso } = comListagemAtrasada();
+    await criar(ID);
+    const { consulta, abrir } = await consultarComAtraso();
+    await ate(() => (gerente as unknown as { montagens: Map<string, unknown> }).montagens.size === 0);
+    abrir();
+    const { salas, ocupantes } = await consulta;
+    expect(salas.map(({ sala }) => [sala.id, sala.estado])).toEqual([[ID, 'pronta']]);
+    expect(ocupantes).toEqual([ID]);
+  });
+
+  it('a sala que falhou e a que foi encerrada durante a listagem aparecem como ficaram', async () => {
+    const parado = trava<undefined>();
+    let esperando = false;
+    const { gerente, criar, consultarComAtraso } = comListagemAtrasada({
+      interceptar: (a) => {
+        if (a.at(-1) !== 'esperar-banco') return undefined;
+        if (a[1] === 'sala-x-00000001') return (async () => (await parado.aberta, falha('banco recusou')))();
+        esperando = true;
+        return new Promise(() => {});
+      },
+    });
+    await criar('00000001');
+    await criar('00000002');
+    await ate(() => esperando);
+    const { consulta, abrir } = await consultarComAtraso();
+    parado.abrir(undefined);
+    await ate(async () => (await gerente.obter('00000001'))?.estado === 'falhou');
+    await gerente.destruir('00000002');
+    abrir();
+    const { salas, ocupantes } = await consulta;
+    expect(salas.map(({ sala }) => [sala.id, sala.estado])).toEqual([['00000001', 'falhou']]);
+    expect(ocupantes).toEqual(['00000001']);
+  });
+
+  it('a sala sem a porta gravada, da fatia anterior, aparece, mas sem endereço', async () => {
+    const { gerente, instalar } = montar();
+    for (const aplicacao of [undefined, '{quebrado', '{"porta":"x"}', '[]']) {
+      const { 'user.api.aplicacao': _antiga, ...config } = configPronta;
+      instalar(NOME, { ...config, ...(aplicacao && { 'user.api.aplicacao': aplicacao }) }, '10.77.0.9');
+      const { salas } = await gerente.consultar();
+      expect(salas).toEqual([{ sala: expect.objectContaining({ id: ID, estado: 'pronta' }) }]);
+    }
   });
 });
 
@@ -694,7 +887,7 @@ describe('GerenteIncus: destruir', () => {
 
   it('não faz nada quando a sala não existe, nem alcança a sala de outro projeto', async () => {
     const { gerente, instalar, instancias } = montar();
-    instalar(`sala-x-outro-${ID}`, configPronta);
+    instalar(`sala-x-outro-${ID}`, configPronta); // a configuração diz que o projeto é outro
     await gerente.destruir(ID);
     await gerente.destruir(`outro-${ID}`);
     expect(instancias.size).toBe(1);
@@ -712,7 +905,7 @@ describe('GerenteIncus: destruir', () => {
   ])('durante %s cancela a montagem, e uma nova criar funciona', async (_caso, eOPasso) => {
     const passo = trava();
     let parado = false;
-    const { gerente, instancias, chamadas, terminar } = montar({
+    const { gerente, criar, instancias, chamadas, terminar } = montar({
       interceptar: async (argumentos) => {
         if (parado || !eOPasso(argumentos)) return undefined;
         parado = true;
@@ -721,7 +914,7 @@ describe('GerenteIncus: destruir', () => {
       },
       obterCodigo: async () => ({ arquivoTar: novoPacote(), commit: COMMIT }),
     });
-    const { id } = await gerente.criar();
+    const { id } = await criar();
     await ate(() => parado);
     const destruicao = gerente.destruir(id);
     // A cópia não pode ser interrompida: a remoção espera por ela. Nos demais passos, não.
@@ -737,7 +930,7 @@ describe('GerenteIncus: destruir', () => {
     expect(chamadas.slice(remocao + 1).filter((c) => c.join(' ').includes(id))).toEqual([]);
     expect(await gerente.listar()).toEqual([]);
 
-    const nova = await gerente.criar();
+    const nova = await criar();
     expect((await terminar(nova.id)).estado).toBe('pronta');
     expect([...instancias.keys()]).toEqual([`sala-x-${nova.id}`]);
   });
@@ -746,17 +939,17 @@ describe('GerenteIncus: destruir', () => {
     const primeira = trava<{ arquivoTar: string; commit: string }>();
     const pacoteAntigo = novoPacote();
     let chamadasDeCodigo = 0;
-    const { gerente, enviados, terminar, chamadas } = montar({
+    const { gerente, criar, enviados, terminar, chamadas } = montar({
       obterCodigo: () => {
         chamadasDeCodigo++;
         if (chamadasDeCodigo === 1) return primeira.aberta;
         return Promise.resolve({ arquivoTar: novoPacote(), commit: COMMIT });
       },
     });
-    const { id } = await gerente.criar();
+    const { id } = await criar();
     await ate(() => chamadasDeCodigo === 1);
     await gerente.destruir(id);
-    const nova = await gerente.criar();
+    const nova = await criar();
     await ate(() => chamadas.some((c) => c[2] === `sala-x-${nova.id}` && c[3] === 'user.api.etapa=codigo'));
     expect(chamadasDeCodigo).toBe(1);
     primeira.abrir({ arquivoTar: pacoteAntigo, commit: 'antigo' });
@@ -767,13 +960,13 @@ describe('GerenteIncus: destruir', () => {
 
   it('durante a espera da prontidão para de verificar', async () => {
     let verificacoes = 0;
-    const { gerente } = montar({
+    const { gerente, criar } = montar({
       verificarProntidao: async () => {
         verificacoes++;
         return undefined;
       },
     });
-    const { id } = await gerente.criar();
+    const { id } = await criar();
     await ate(() => verificacoes === 2);
     await gerente.destruir(id);
     await vi.advanceTimersByTimeAsync(20_000);
@@ -785,7 +978,7 @@ describe('GerenteIncus: destruir', () => {
     let falhar = true;
     const passo = trava<undefined>();
     let parado = false;
-    const { gerente, instancias } = montar({
+    const { gerente, criar, instancias } = montar({
       interceptar: (a) => {
         if (a[0] === 'delete' && falhar) return falha('volume ocupado');
         if (a.at(-1) !== 'esperar-banco') return undefined;
@@ -793,7 +986,7 @@ describe('GerenteIncus: destruir', () => {
         return passo.aberta;
       },
     });
-    const { id } = await gerente.criar();
+    const { id } = await criar();
     await ate(() => parado);
     await expect(gerente.destruir(id)).rejects.toThrow('volume ocupado');
     passo.abrir(undefined);
@@ -810,7 +1003,7 @@ describe('GerenteIncus: destruir', () => {
   it('durante a gravação de pronta, se a remoção falhar, a sala continua em falhou', async () => {
     const gravacao = trava<undefined>();
     let parado = false;
-    const { gerente } = montar({
+    const { gerente, criar } = montar({
       interceptar: (a) => {
         if (a[0] === 'delete') return falha('volume ocupado');
         if (a.at(-1) !== 'user.api.estado=pronta') return undefined;
@@ -818,7 +1011,7 @@ describe('GerenteIncus: destruir', () => {
         return gravacao.aberta;
       },
     });
-    const { id } = await gerente.criar();
+    const { id } = await criar();
     await ate(() => parado);
     await expect(gerente.destruir(id)).rejects.toThrow('volume ocupado');
     gravacao.abrir(undefined);
@@ -856,36 +1049,40 @@ describe('GerenteIncus: salas existentes', () => {
     expect(await gerente.obter('99999999')).toBeUndefined();
   });
 
-  it('ignora instâncias de outros projetos, mesmo com id que começa igual', async () => {
-    const { gerente, instalar, terminar } = montar();
+  it('o projeto vem da configuração, e a instância cujo nome não combina com ele é ignorada', async () => {
+    const { gerente, criar, instalar, terminar, chamadas } = montar();
     for (const nome of [`sala-x-y-${ID}`, `sala-x-${ID}-${ID}`, `sala-xy-${ID}`, `sala-x-${ID}0`, `outra-sala-x-${ID}`]) {
-      instalar(nome, { ...configPronta });
+      instalar(nome, { ...configPronta, 'user.api.estado': 'criando' });
     }
     expect(await gerente.listar()).toEqual([]);
     await gerente.recuperar();
-    const { id } = await gerente.criar();
+    expect(chamadas.filter(([operacao]) => operacao !== 'list')).toEqual([]);
+    instalar(`sala-x-y-${ID}`, { ...configPronta, 'user.api.projeto': 'x-y' });
+    expect(await gerente.listar()).toMatchObject([{ id: ID, projetoId: 'x-y' }]);
+    const { id } = await criar();
     expect((await terminar(id)).estado).toBe('pronta');
   });
 
   it('instância com config nula, em criação ou remoção no Incus, é ignorada e nunca apagada', async () => {
-    const { gerente, instalar, terminar, instancias, chamadas } = montar();
+    const { gerente, criar, instalar, terminar, instancias, chamadas } = montar();
     instalar(NOME, null);
     expect(await gerente.listar()).toEqual([]);
     expect(await gerente.endereco(ID)).toBeUndefined();
     await gerente.recuperar();
-    const { id } = await gerente.criar();
+    const { id } = await criar();
     expect((await terminar(id)).estado).toBe('pronta');
     expect(instancias.has(NOME)).toBe(true);
     expect(chamadas.filter(([operacao]) => operacao === 'delete')).toEqual([]);
   });
 
-  it('instância sem user.api.estado conta como criando', async () => {
-    const { gerente, instalar } = montar();
+  it('instância sem user.api.estado conta como criando, e sem user.api.projeto não se adivinha o projeto', async () => {
+    const { gerente, criar, instalar } = montar();
     instalar(NOME, { 'user.api.tempos': '{quebrado' });
     expect(await gerente.obter(ID)).toEqual({
-      id: ID, projetoId: 'x', branch: '', commit: '', estado: 'criando', criadaEm: '', temposMs: {},
+      id: ID, projetoId: '', branch: '', commit: '', estado: 'criando', criadaEm: '', temposMs: {},
     });
-    await expect(gerente.criar()).rejects.toBeInstanceOf(ErroDeSalaExistente);
+    await gerente.destruir(ID);
+    expect(await gerente.listar()).toEqual([]);
   });
 
   it('endereco devolve { host: ipv4, porta: receita.porta } para sala pronta e undefined para as demais', async () => {
@@ -901,14 +1098,14 @@ describe('GerenteIncus: salas existentes', () => {
     expect(await gerente.endereco('99999999')).toBeUndefined();
   });
 
-  it('listarComEndereco traz salas e endereços numa listagem só, com endereço só na pronta', async () => {
+  it('consultar traz o endereço e a prontidão só da sala pronta', async () => {
     const { gerente, instalar, chamadas } = montar();
     instalar('sala-x-00000001', { ...configPronta, 'user.api.estado': 'criando' }, '10.77.0.8');
     instalar(NOME, configPronta, '10.77.0.9');
-    const itens = await gerente.listarComEndereco();
-    expect(itens.map(({ sala, endereco }) => [sala.id, endereco])).toEqual([
-      ['00000001', undefined],
-      [ID, { host: '10.77.0.9', porta: 5133 }],
+    const { salas } = await gerente.consultar();
+    expect(salas.map(({ sala, endereco, prontidao }) => [sala.id, endereco, prontidao])).toEqual([
+      ['00000001', undefined, undefined],
+      [ID, { host: '10.77.0.9', porta: 5133 }, { caminho: '/entrar', status: 200 }],
     ]);
     expect(chamadas).toEqual([['list', '--format', 'json']]);
   });
@@ -947,6 +1144,18 @@ describe('GerenteIncus: salas existentes', () => {
     await expect(gerente.retomar(ID)).rejects.toThrow('pronta');
     instalar(NOME, { ...configPronta, 'user.api.estado': 'falhou' });
     await expect(gerente.pausar(ID)).rejects.toThrow('falhou');
+  });
+
+  it('recuperar segue com as outras salas quando uma não pode ser gravada', async () => {
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { gerente, instalar } = montar({
+      interceptar: (a) => (a[0] === 'config' && a[2] === 'sala-x-00000001' ? falha('ocupada') : undefined),
+    });
+    for (const id of ['00000001', '00000002']) instalar(`sala-x-${id}`, { ...configPronta, 'user.api.estado': 'criando' });
+    await gerente.recuperar();
+    expect((await gerente.listar()).map(({ estado }) => estado)).toEqual(['criando', 'falhou']);
+    expect(registro).toHaveBeenCalledOnce();
+    registro.mockRestore();
   });
 
   it('recuperar transforma em falhou toda sala em criando, e só elas', async () => {

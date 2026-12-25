@@ -4,7 +4,7 @@ import { comPastaTemporaria } from '../pasta-temporaria.js';
 import type { Receita } from '../receita.js';
 import { PACOTE_DO_AGENTE, PASTA_DE_DADOS_DO_AGENTE, PASTA_DO_AGENTE, PASTA_DOS_NAVEGADORES } from './agente.js';
 import type { CodigoObtido } from './codigo.js';
-import { USUARIO_DA_SALA, type ClienteIncus } from './incus.js';
+import { USUARIO_DA_SALA, type ClienteIncus, type InstanciaIncus } from './incus.js';
 
 export const SNAPSHOT_PRONTO = 'pronta';
 
@@ -51,8 +51,15 @@ const REGISTRO_EM_MEMORIA =
   "printf '%s\\n' '[Journal]' 'Storage=volatile' 'RuntimeMaxUse=64M' 'RateLimitIntervalSec=0' " +
   '> /etc/systemd/journald.conf.d/sala.conf';
 
+const PREFIXO_DA_IMAGEM = 'api-base-';
+
 export function nomeDaImagemBase(projetoId: string): string {
-  return `api-base-${projetoId}`;
+  return `${PREFIXO_DA_IMAGEM}${projetoId}`;
+}
+
+/** Ela só fica parada no fim da construção. */
+export function projetoDaImagemPronta({ nome, status, config }: InstanciaIncus): string | undefined {
+  return nome.startsWith(PREFIXO_DA_IMAGEM) && status === 'Stopped' && config ? nome.slice(PREFIXO_DA_IMAGEM.length) : undefined;
 }
 
 export async function construirImagemBase(

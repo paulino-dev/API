@@ -7,13 +7,14 @@ import { ClienteDoAgente, tokenDoAgente } from './chat/cliente-do-agente.js';
 import { executarProcesso } from './comando.js';
 import { carregarConfiguracao } from './config.js';
 import { lerDemonstracao } from './demonstracao.js';
-import { conferirDadosFicticios, Projetos } from './projetos/projetos.js';
+import { Projetos } from './projetos/projetos.js';
 import { verificarProntidao } from './prontidao.js';
 import { lerReceita } from './receita.js';
 import { empacotarAgente, montarAmbienteDoAgente } from './salas/agente.js';
 import { obterCodigo } from './salas/codigo.js';
 import { GerenteIncus } from './salas/gerente-incus.js';
 import { ClienteIncus } from './salas/incus.js';
+import { Salas } from './salas/salas.js';
 import { criarCifra } from './seguranca/cifra.js';
 import { obterSegredo } from './seguranca/segredo.js';
 import { criarServidor } from './servidor.js';
@@ -38,44 +39,38 @@ try {
   const usuarios = new Usuarios(banco, sessoes);
   await criarPrimeiroAdministrador(usuarios, configuracao.primeiroAdministrador);
   const projetos = new Projetos(banco, cifra);
-  // Por ora, a plataforma atende um projeto só.
-  const projeto = (await projetos.listar()).find(({ ativo }) => ativo);
-  if (!projeto) throw new Error('Não há nenhum projeto ativo no banco. Cadastre o seu com: npm run importar-projeto');
-  const chaves = await projetos.chaves(projeto.id);
-  const receita = lerReceita(projeto.receita);
-  conferirDadosFicticios(projeto, receita);
   const clienteDoAgente = (host: string, salaId: string) =>
     new ClienteDoAgente({ host, porta: PORTA_DO_AGENTE }, tokenDoAgente(segredo, salaId));
   const chat = new Chat({ pastaDeDados, conectar: (sala, { host }) => clienteDoAgente(host, sala.id) });
   const gerente = new GerenteIncus({
     incus: new ClienteIncus(executarProcesso),
-    projeto,
-    receita,
-    obterCodigo: () => obterCodigo(executarProcesso, projeto, chaves.github, pastaDeDados),
+    lerReceita: ({ receita }) => lerReceita(receita),
+    // As chaves são lidas só na hora do uso: uma trocada no cadastro já vale para a próxima sala.
+    obterCodigo: async (projeto) =>
+      obterCodigo(executarProcesso, projeto, (await projetos.chaves(projeto.id)).github, pastaDeDados),
     verificarProntidao,
     agente: {
       empacotar: (destino) => empacotarAgente(executarProcesso, destino),
-      montarAmbiente: (salaId) =>
-        montarAmbienteDoAgente({ chave: chaves.anthropic, token: tokenDoAgente(segredo, salaId), projeto, receita }),
+      montarAmbiente: async (salaId, projeto, receita) => {
+        const { anthropic: chave } = await projetos.chaves(projeto.id);
+        return montarAmbienteDoAgente({ chave, token: tokenDoAgente(segredo, salaId), projeto, receita });
+      },
       responde: (host, salaId) => clienteDoAgente(host, salaId).responde(),
     },
+    aoObterCodigo: (salaId, commit) => salas.registrarCommit(salaId, commit),
+    aoConhecerEndereco: (salaId, endereco) => salas.ocuparEndereco(salaId, endereco),
     aoFicarPronta: (sala, endereco) => chat.acompanhar(sala, endereco),
   });
+  const salas = new Salas({ banco, projetos, gerente, limites: configuracao.limites });
   const servidor = criarServidor({
-    projeto,
-    ...(projeto.demonstracao && { demonstracao: lerDemonstracao(projeto.demonstracao) }),
-    gerente,
-    chat,
-    usuarios,
-    sessoes,
-    verificarProntidao,
-    caminhoDeProntidao: receita.prontidao.caminho,
-    statusDeProntidao: receita.prontidao.status,
-    pastaPublica: PASTA_PUBLICA,
+    salas, projetos, chat, usuarios, sessoes, verificarProntidao, lerDemonstracao, pastaPublica: PASTA_PUBLICA,
   });
 
   await escutar(servidor, porta);
   console.log(`plataforma ouvindo na porta ${porta}`);
+  if ((await projetos.listar()).length === 0) {
+    console.warn('Aviso: não há nenhum projeto no banco. Cadastre o seu com: npm run importar-projeto');
+  }
 
   // Só depois de ocupar a porta: com outra plataforma no ar, a sala que ela está criando seria dada como falha.
   await gerente.recuperar().catch((erro: unknown) => {
@@ -83,7 +78,7 @@ try {
   });
   // A conversa continua na sala mesmo com a plataforma parada: busca logo o que faltou guardar.
   try {
-    for (const { sala, endereco } of await gerente.listarComEndereco()) if (endereco) chat.acompanhar(sala, endereco);
+    for (const { sala, endereco } of await salas.prontas()) chat.acompanhar(sala, endereco);
   } catch (erro) {
     console.warn(`Aviso: não foi possível retomar a conversa das salas. ${mensagemDe(erro)}`);
   }

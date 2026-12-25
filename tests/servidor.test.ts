@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import http, { type IncomingMessage, type RequestListener } from 'node:http';
@@ -12,18 +13,18 @@ import { Chat } from '../src/chat/chat.js';
 import { ClienteDoAgente } from '../src/chat/cliente-do-agente.js';
 import { abrirBanco, type Banco } from '../src/banco/banco.js';
 import { LimiteDeTentativas } from '../src/limite-de-tentativas.js';
-import type { Projeto } from '../src/projetos/projetos.js';
-import { ErroDeSalaExistente, type Endereco, type GerenteDeSalas, type Sala, type SalaComEndereco } from '../src/salas/gerente.js';
+import { lerDemonstracao } from '../src/demonstracao.js';
+import { Projetos } from '../src/projetos/projetos.js';
+import type { Endereco, Panorama, Sala } from '../src/salas/gerente.js';
+import { Salas, type Limites } from '../src/salas/salas.js';
+import { criarCifra } from '../src/seguranca/cifra.js';
 import { criarServidor, type DependenciasDoServidor } from '../src/servidor.js';
 import { Sessoes } from '../src/usuarios/sessoes.js';
 import { Usuarios, type Usuario } from '../src/usuarios/usuarios.js';
 import { abrirSessao, criarEsquemaDeTeste, type EsquemaDeTeste } from './apoio/banco-de-teste.js';
+import { GerenteFalso, novaSala } from './apoio/gerente-falso.js';
+import { criarRaizDeTeste, DADOS } from './apoio/projeto-de-teste.js';
 import { ConversaFalsa, pedido as eventoDePedido, subirServico, TOKEN } from './apoio/servico-falso.js';
-
-const projeto: Projeto = {
-  id: 'demo', nome: 'Projeto Demonstração', repositorio: 'r', branch: 'main', receita: 'r.json',
-  modelo: 'claude-opus-5-6', tetoPorSalaUsd: 10, ativo: true,
-};
 
 const ANA = { nome: 'Ana', email: 'ana@exemplo.com', senha: 'senha da ana ção' };
 
@@ -33,6 +34,8 @@ let esquema: EsquemaDeTeste | undefined;
 let banco: Banco;
 let sessoes: Sessoes;
 let usuarios: Usuarios;
+let projetos: Projetos;
+let raizDosProjetos: string;
 let ana: Usuario;
 let COOKIE: string; // de uma sessão da Ana
 beforeAll(async () => {
@@ -40,52 +43,36 @@ beforeAll(async () => {
   banco = await abrirBanco(esquema.url);
   sessoes = new Sessoes(banco);
   usuarios = new Usuarios(banco, sessoes);
+  raizDosProjetos = criarRaizDeTeste();
+  projetos = new Projetos(banco, criarCifra(randomBytes(32)), raizDosProjetos);
+  await projetos.criar({ ...DADOS, id: 'demo', nome: 'Projeto Demonstração' });
+  await projetos.criar({ ...DADOS, id: 'outro', nome: 'Outro', receita: 'receitas/sem-dados.json', dadosFicticios: null, demonstracao: null });
   ana = await usuarios.criar({ ...ANA, papel: 'administrador' });
   COOKIE = await novoCookie();
 });
 afterAll(async () => {
   await banco?.fechar();
   await esquema?.apagar();
+  rmSync(raizDosProjetos, { recursive: true, force: true });
 });
 const INVENTADO = `plataforma_sessao=${'x'.repeat(43)}`; // com a forma de um token
-const novoCookie = async (id = ana.id) => `plataforma_sessao=${await abrirSessao(banco, sessoes, id)}`;
+const novoToken = async (id = ana.id, salaId = novaSala().id) => {
+  const token = await abrirSessao(banco, sessoes, id);
+  await banco.consultar(
+    'UPDATE sessoes SET sala_ativa = (SELECT id FROM salas WHERE id = $2) WHERE usuario_id = $1 AND sala_ativa IS NULL', [id, salaId],
+  );
+  return token;
+};
+const novoCookie = async (id?: string, salaId?: string) => `plataforma_sessao=${await novoToken(id, salaId)}`;
 
-function novaSala(campos: Partial<Sala> = {}): Sala {
-  return {
-    id: '0a1b2c3d', projetoId: 'demo', branch: 'main', commit: 'abc', estado: 'pronta',
-    criadaEm: '2026-12-24T12:00:00.000Z', temposMs: {}, ...campos,
-  };
-}
-
-class GerenteFalso implements GerenteDeSalas {
-  consultasDeEndereco = 0;
-  destruidas: string[] = [];
-  constructor(public salas: Sala[] = [], public destino?: Endereco) {}
-
-  async criar(): Promise<Sala> {
-    if (this.salas.some((sala) => sala.estado !== 'falhou')) throw new ErroDeSalaExistente();
-    const sala = novaSala({ estado: 'criando', etapa: 'vm', commit: '' });
-    this.salas = [sala];
-    return sala;
+/** Grava as salas no banco, abertas e da Ana, a não ser que se diga outro dono. */
+async function registrar(salas: Sala[], donoId = ana.id): Promise<void> {
+  for (const { id, projetoId, branch } of salas) {
+    await banco.consultar(
+      `INSERT INTO salas (id, projeto_id, usuario_id, branch, teto_usd) VALUES ($1, $2, $3, $4, 10)
+       ON CONFLICT (id) DO UPDATE SET projeto_id = $2, usuario_id = $3, encerrada_em = NULL`, [id, projetoId, donoId, branch],
+    );
   }
-  async obter(id: string) { return this.salas.find((sala) => sala.id === id); }
-  async listar() { return this.salas; }
-  async pausar() {}
-  async retomar() {}
-  async destruir(id: string) {
-    this.destruidas.push(id);
-    this.salas = this.salas.filter((sala) => sala.id !== id);
-  }
-  async listarComEndereco(): Promise<SalaComEndereco[]> {
-    this.consultasDeEndereco++;
-    return (await this.listar()).map((sala) => ({
-      sala, endereco: sala.estado === 'pronta' ? this.destino : undefined,
-    }));
-  }
-  async endereco(id: string) {
-    return (await this.listarComEndereco()).find(({ sala }) => sala.id === id)?.endereco;
-  }
-  async recuperar() {}
 }
 
 let raiz: string;
@@ -132,20 +119,36 @@ async function escutar(servidor: net.Server): Promise<Endereco> {
 const subirAplicacao = (tratar: RequestListener = (req, res) => res.end(`app ${req.method} ${req.url}`)) =>
   escutar(http.createServer(tratar));
 
+let clientes = 0;
+/** Sem calcular o resumo de uma senha, que custa caro: ninguém entra com ele pelo login. */
+async function novoCliente(nome: string, projetoId = 'demo'): Promise<Usuario> {
+  const [cliente] = await banco.consultar<Usuario>(
+    `INSERT INTO usuarios (nome, email, resumo_da_senha, papel) VALUES ($1, $2, 'x', 'cliente') RETURNING id, nome, email, papel, ativo`,
+    [nome, `${nome}-${++clientes}@exemplo.com`],
+  );
+  if (projetoId) await projetos.vincular(projetoId, cliente!.id);
+  return cliente!;
+}
+
 type Verificar = (endereco: Endereco, caminho: string) => Promise<number | undefined>;
 
 const semAgente = () => new Chat({ pastaDeDados: join(raiz, 'dados'), conectar: () => { throw new Error('sem agente'); } });
 
-const subir = (
-  gerente: GerenteDeSalas = new GerenteFalso(),
-  verificarProntidao: Verificar = async () => 200,
-  prazoDaConsultaMs?: number,
-  outras: Partial<DependenciasDoServidor> = {},
-) =>
-  escutar(criarServidor({
-    projeto, gerente, verificarProntidao, pastaPublica, prazoDaConsultaMs, chat: semAgente(), usuarios, sessoes,
-    caminhoDeProntidao: '/conta/entrar', statusDeProntidao: 200, ...outras,
+type Outras = Partial<DependenciasDoServidor> & { limites?: Partial<Limites> };
+
+/** As salas do gerente são da Ana, e a sessão dela está na primeira. */
+async function subir(
+  gerente = new GerenteFalso(), verificarProntidao: Verificar = async () => 200, prazoDaConsultaMs?: number, { limites, ...outras }: Outras = {},
+): Promise<Endereco> {
+  await banco.consultar('UPDATE salas SET encerrada_em = now()'); // as dos outros testes
+  await registrar(gerente.salas);
+  await banco.consultar('UPDATE sessoes SET sala_ativa = $2 WHERE usuario_id = $1', [ana.id, gerente.salas[0]?.id ?? null]);
+  const salas = new Salas({ banco, projetos, gerente, prazoDaConsultaMs, limites: { ativas: 3, total: 8, ...limites } });
+  return escutar(criarServidor({
+    salas, projetos, verificarProntidao, pastaPublica, chat: semAgente(), usuarios, sessoes,
+    lerDemonstracao: (caminho) => lerDemonstracao(join(raizDosProjetos, caminho)), ...outras,
   }));
+}
 
 async function pedir({ host, porta }: Endereco, path: string, opcoes: http.RequestOptions = {}, corpo = '') {
   const pedido = http.request({
@@ -164,11 +167,16 @@ async function trocarBytes({ host, porta }: Endereco, bytes: string): Promise<st
   return (await buffer(socket)).toString('latin1');
 }
 
+const abrirSala = (servidor: Endereco, projetoId = 'demo', headers: http.OutgoingHttpHeaders = {}) =>
+  pedir(servidor, SALAS, { method: 'POST', headers: { cookie: COOKIE, ...headers } }, JSON.stringify({ projetoId }));
+
 const upgrade = (caminho: string, cabecalho = '') =>
   `GET ${caminho} HTTP/1.1\r\nHost: sala\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n${cabecalho}` +
   'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n';
 
 const API = '/_plataforma/api/sala';
+const SALAS = '/_plataforma/api/salas';
+const DA_SALA = `${SALAS}/${novaSala().id}`;
 const SAUDE = `${API}/saude`;
 
 const SESSAO = '/_plataforma/api/sessao';
@@ -193,7 +201,7 @@ describe('sem sessão', () => {
     }
     const formulario = await pedir(servidor, '/salvar', { method: 'POST', headers: pagina }, 'a=1');
     expect(formulario).toMatchObject({ status: 302, cabecalhos: { location: '/_plataforma/entrar.html' } });
-    expect(gerente.consultasDeEndereco).toBe(0);
+    expect(gerente.consultas).toBe(0);
   });
 
   it('a API, os outros arquivos e o que não é página recebem 401', async () => {
@@ -201,7 +209,7 @@ describe('sem sessão', () => {
     const servidor = await subir(gerente);
     for (const caminho of [
       '/_plataforma/', '/_plataforma/a.js', '/_plataforma/nao-existe', '/_plataforma/entrar%2Ehtml', '/x.css', '/api/x',
-      API, SAUDE, SESSAO, `${API}/chat/eventos?sala=0a1b2c3d`,
+      API, SAUDE, SESSAO, SALAS, `${API}/chat/eventos?sala=0a1b2c3d`,
     ]) {
       for (const cookie of invalidos()) {
         const { status, cabecalhos, texto } = await pedir(servidor, caminho, { headers: cookie ? { cookie } : {} });
@@ -211,9 +219,9 @@ describe('sem sessão', () => {
       }
     }
     expect((await pedir(servidor, API, { headers: pagina })).status).toBe(401); // da API, nem para o navegador
-    for (const caminho of [API, SESSAO]) expect((await pedir(servidor, caminho, { method: 'DELETE', headers: {} })).status).toBe(401);
+    for (const caminho of [DA_SALA, SESSAO]) expect((await pedir(servidor, caminho, { method: 'DELETE', headers: {} })).status).toBe(401);
     expect(gerente.destruidas).toEqual([]);
-    expect(gerente.consultasDeEndereco).toBe(0);
+    expect(gerente.consultas).toBe(0);
   });
 
   it('o login do navegador não vale mais', async () => {
@@ -236,7 +244,7 @@ describe('sem sessão', () => {
         expect(await trocarBytes(servidor, upgrade(caminho, cookie && `Cookie: ${cookie}\r\n`))).toMatch(/^HTTP\/1\.1 401 /);
       }
     }
-    expect(gerente.consultasDeEndereco).toBe(0);
+    expect(gerente.consultas).toBe(0);
   });
 });
 
@@ -350,44 +358,55 @@ describe('sessão', () => {
   });
 });
 
+/** Aplicação com um WebSocket de eco, que diz o nome dela, e uma resposta que não termina. */
+async function subirAplicacaoAberta(nome = 'eco'): Promise<Endereco> {
+  const aplicacao = http.createServer((_req, res) => { res.write(nome); });
+  new WebSocketServer({ server: aplicacao }).on('connection', (ws) => ws.on('message', (dados) => ws.send(`${nome} ${dados}`)));
+  return escutar(aplicacao);
+}
+
+/** Um WebSocket e uma resposta sem fim, abertos com a sessão do cookie. */
+async function abrirConexoes(servidor: Endereco, cookie: string) {
+  const headers = { cookie };
+  const ws = new WebSocket(`ws://127.0.0.1:${servidor.porta}/ws`, { headers });
+  encerramentos.push(() => ws.terminate());
+  await once(ws, 'open');
+  const pedido = http.get({ host: servidor.host, port: servidor.porta, path: '/eventos', agent: false, headers });
+  pedido.on('error', () => {});
+  const [resposta] = (await once(pedido, 'response')) as [IncomingMessage];
+  resposta.on('error', () => {}).resume();
+  return {
+    ws, resposta,
+    fechadas: Promise.all([ws, resposta].map((conexao) => new Promise((resolver) => conexao.once('close', resolver)))),
+    async conferirAberta(nome = 'eco') {
+      ws.send('oi');
+      expect(String((await once(ws, 'message'))[0])).toBe(`${nome} oi`);
+      expect(resposta.destroyed).toBe(false);
+    },
+  };
+}
+
 describe('sessão que cai durante o uso', () => {
-  /** Aplicação com um WebSocket de eco e uma resposta que não termina. */
   async function subirComAplicacaoAberta() {
-    const aplicacao = http.createServer((_req, res) => { res.write('início'); });
-    new WebSocketServer({ server: aplicacao }).on('connection', (ws) => ws.on('message', (dados) => ws.send(`eco ${dados}`)));
-    return subir(new GerenteFalso([novaSala()], await escutar(aplicacao)));
+    return subir(new GerenteFalso([novaSala()], await subirAplicacaoAberta()));
   }
 
   it.each(['desativar', 'trocar a senha', 'sair'])('%s encerra o WebSocket e a resposta sem fim, e só os dela', async (como) => {
     const servidor = await subirComAplicacaoAberta();
-    const caio = await usuarios.criar({ nome: 'Caio', email: `caio-${como.length}@exemplo.com`, senha: ANA.senha, papel: 'cliente' });
+    const caio = await usuarios.criar({ nome: 'Caio', email: `caio-${como.length}@exemplo.com`, senha: ANA.senha, papel: 'administrador' });
     const cookie = await novoCookie(caio.id);
-    const abrir = async (cookieDeQuem: string) => {
-      const headers = { cookie: cookieDeQuem };
-      const ws = new WebSocket(`ws://127.0.0.1:${servidor.porta}/ws`, { headers });
-      encerramentos.push(() => ws.terminate());
-      await once(ws, 'open');
-      const pedido = http.get({ host: servidor.host, port: servidor.porta, path: '/eventos', agent: false, headers });
-      pedido.on('error', () => {});
-      const [resposta] = (await once(pedido, 'response')) as [IncomingMessage];
-      resposta.on('error', () => {}).resume();
-      return { ws, resposta };
-    };
-    const [dele, daAna] = [await abrir(cookie), await abrir(COOKIE)];
-    const fechados = Promise.all([dele.ws, dele.resposta].map((conexao) => new Promise((resolver) => conexao.once('close', resolver))));
+    const [dele, daAna] = [await abrirConexoes(servidor, cookie), await abrirConexoes(servidor, COOKIE)];
     if (como === 'desativar') await usuarios.alterar(caio.id, { ativo: false });
     else if (como === 'sair') expect((await pedir(servidor, SESSAO, { method: 'DELETE', headers: { cookie } })).status).toBe(204);
     else await usuarios.alterar(caio.id, { senha: 'outra senha longa' });
-    await fechados;
+    await dele.fechadas;
     expect((await pedir(servidor, '/x', { headers: { cookie } })).status).toBe(401);
-    daAna.ws.send('oi');
-    expect(String((await once(daAna.ws, 'message'))[0])).toBe('eco oi');
-    expect(daAna.resposta.destroyed).toBe(false);
+    await daAna.conferirAberta();
   });
 
   it('a que cai logo depois de ser consultada não deixa o WebSocket abrir', async () => {
     const servidor = await subirComAplicacaoAberta();
-    const token = await abrirSessao(banco, sessoes, ana.id);
+    const token = await novoToken();
     const obter = sessoes.obter.bind(sessoes);
     vi.spyOn(sessoes, 'obter').mockImplementationOnce(async (dela) => {
       const sessao = await obter(dela);
@@ -400,14 +419,14 @@ describe('sessão que cai durante o uso', () => {
   it('a que cai enquanto o endereço da sala é procurado também não', async () => {
     const gerente = new GerenteFalso([novaSala()], await subirAplicacao());
     const servidor = await subir(gerente);
-    const pendente = Promise.withResolvers<SalaComEndereco[]>();
-    const consulta = vi.spyOn(gerente, 'listarComEndereco').mockReturnValueOnce(pendente.promise);
-    const token = await abrirSessao(banco, sessoes, ana.id);
+    const pendente = Promise.withResolvers<Panorama>();
+    const consulta = vi.spyOn(gerente, 'consultar').mockReturnValueOnce(pendente.promise);
+    const token = await novoToken();
     const resposta = trocarBytes(servidor, upgrade('/ws', `Cookie: plataforma_sessao=${token}\r\n`));
     await vi.waitFor(() => expect(consulta).toHaveBeenCalledOnce());
     await sessoes.encerrar(token);
     expect(await resposta).toBe('');
-    pendente.resolve([{ sala: novaSala(), endereco: gerente.destino }]);
+    pendente.resolve(gerente.panorama([novaSala()]));
     expect((await pedir(servidor, '/x')).status).toBe(200);
   });
 
@@ -429,7 +448,7 @@ describe('sessão que cai durante o uso', () => {
 
 describe('banco fora do ar', () => {
   /** Fica entre a plataforma e o banco, para tirá-lo do ar sem tocar no contêiner. */
-  async function subirComBancoInstavel() {
+  async function subirComBancoInstavel(gerente: GerenteFalso) {
     const url = new URL(esquema!.url);
     const [host, porta] = [url.hostname, Number(url.port)];
     let noAr = true;
@@ -446,8 +465,12 @@ describe('banco fora do ar', () => {
     const instavel = await abrirBanco(url.href);
     encerramentos.push(() => void instavel.fechar());
     const dele = new Sessoes(instavel);
+    const deles = new Projetos(instavel, criarCifra(randomBytes(32)), raizDosProjetos);
     return {
-      dependencias: { sessoes: dele, usuarios: new Usuarios(instavel, dele) },
+      dependencias: {
+        sessoes: dele, usuarios: new Usuarios(instavel, dele), projetos: deles,
+        salas: new Salas({ banco: instavel, projetos: deles, gerente, limites: { ativas: 3, total: 8 } }),
+      },
       derrubar() { noAr = false; for (const socket of abertos) socket.destroy(); },
       voltar() { noAr = true; },
     };
@@ -456,13 +479,14 @@ describe('banco fora do ar', () => {
   it('503 com texto claro, sem derrubar a plataforma, que volta sozinha com ele', async () => {
     const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { dependencias, derrubar, voltar } = await subirComBancoInstavel();
+    const gerente = new GerenteFalso([novaSala()], await subirAplicacao());
+    const { dependencias, derrubar, voltar } = await subirComBancoInstavel(gerente);
     const limite = new LimiteDeTentativas(2);
-    const servidor = await subir(new GerenteFalso([novaSala()], await subirAplicacao()), undefined, undefined, { ...dependencias, limite });
+    const servidor = await subir(gerente, undefined, undefined, { ...dependencias, limite });
     expect((await pedir(servidor, API)).status).toBe(200);
     derrubar();
     const erro = 'A plataforma está sem acesso ao banco de dados. Tente de novo em instantes.';
-    for (const caminho of [API, '/x.js', SESSAO]) {
+    for (const caminho of [API, SALAS, '/x.js', SESSAO]) {
       const { status, texto } = await pedir(servidor, caminho);
       expect({ status, dados: JSON.parse(texto) }, caminho).toEqual({ status: 503, dados: { erro } });
     }
@@ -543,78 +567,91 @@ describe('arquivos da plataforma', () => {
 });
 
 describe('API da sala', () => {
-  it('GET /_plataforma/api/sala devolve null sem sala e a sala quando existe', async () => {
-    const gerente = new GerenteFalso();
-    const servidor = await subir(gerente);
-    const vazia = await pedir(servidor, API);
+  it('GET api/sala devolve null se a sessão não entrou em nenhuma, e a ativa, com tudo o que o administrador vê', async () => {
+    const vazia = await pedir(await subir(), API);
     expect(vazia).toMatchObject({ status: 200, texto: 'null' });
     expect(vazia.cabecalhos['content-type']).toBe('application/json; charset=utf-8');
-    gerente.salas = [novaSala()];
+    const servidor = await subir(new GerenteFalso([novaSala()]));
     const { status, texto } = await pedir(servidor, `${API}?t=1`);
     expect(status).toBe(200);
-    expect(JSON.parse(texto)).toEqual({ ...novaSala(), projetoNome: 'Projeto Demonstração', comAgente: true });
+    expect(JSON.parse(texto)).toEqual({
+      ...novaSala(), projetoNome: 'Projeto Demonstração', usadaEm: expect.any(String), minha: true, comAgente: true,
+      comDadosFicticios: true, comDemonstracao: true, donoNome: 'Ana', tetoUsd: 10, gastoUsd: 0,
+    });
   });
 
-  it('GET /_plataforma/api/sala responde 503 em português se o Incus não responde no prazo', async () => {
+  it('responde 503 em português se o Incus falha ou não responde no prazo, com o detalhe só no console', async () => {
     const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
     const gerente = new GerenteFalso([novaSala()]);
-    const listar = vi.spyOn(gerente, 'listar').mockReturnValue(new Promise(() => {}));
     const servidor = await subir(gerente, undefined, 50);
-    const resposta = await pedir(servidor, API);
-    expect(resposta.status).toBe(503);
-    expect(JSON.parse(resposta.texto)).toEqual({ erro: 'A consulta da sala demorou demais. Tente de novo em instantes.' });
-    expect(registro).toHaveBeenCalledOnce();
-    listar.mockRestore();
+    for (const resposta of [() => new Promise<never>(() => {}), async () => { throw new Error('detalhe interno'); }]) {
+      vi.spyOn(gerente, 'listar').mockImplementationOnce(resposta);
+      const { status, texto } = await pedir(servidor, API);
+      expect({ status, dados: JSON.parse(texto) }).toEqual({
+        status: 503, dados: { erro: 'Não foi possível consultar as salas agora. Tente de novo em instantes.' },
+      });
+    }
+    expect(registro).toHaveBeenCalledTimes(2);
     expect((await pedir(servidor, API)).status).toBe(200);
-    registro.mockRestore();
   });
 
-  it('havendo mais de uma sala, prefere a que não falhou', async () => {
-    const falhou = novaSala({ id: '11111111', estado: 'falhou' });
-    const gerente = new GerenteFalso([falhou, novaSala()], await subirAplicacao());
+  it('POST api/salas abre, devolve 202 e já entra nela', async () => {
+    const gerente = new GerenteFalso();
     const servidor = await subir(gerente);
-    expect(JSON.parse((await pedir(servidor, API)).texto).id).toBe('0a1b2c3d');
-    expect((await pedir(servidor, '/x')).texto).toBe('app GET /x');
-    gerente.salas = [falhou];
-    expect(JSON.parse((await pedir(servidor, API)).texto).id).toBe('11111111');
+    const { status, texto } = await abrirSala(servidor);
+    expect(status).toBe(202);
+    const sala = JSON.parse(texto);
+    expect(sala).toMatchObject({ estado: 'criando', etapa: 'vm', projetoNome: 'Projeto Demonstração', minha: true, comAgente: true });
+    expect(gerente.criadas).toEqual([{ id: sala.id, projetoId: 'demo' }]);
+    expect(JSON.parse((await pedir(servidor, API)).texto)).toMatchObject({ id: sala.id });
   });
 
-  it('uma sala órfã em criação não esconde a que está pronta', async () => {
-    const orfa = novaSala({ id: '11111111', estado: 'criando' });
-    const gerente = new GerenteFalso([orfa, novaSala()], await subirAplicacao());
-    const servidor = await subir(gerente);
-    expect(JSON.parse((await pedir(servidor, API)).texto).id).toBe('0a1b2c3d');
-    expect((await pedir(servidor, '/x')).texto).toBe('app GET /x');
-    expect(gerente.destruidas).toEqual([]);
+  it('POST api/salas recusa corpo inválido, projeto desconhecido, sem imagem base e sem capacidade, dizendo o motivo', async () => {
+    const gerente = new GerenteFalso();
+    const servidor = await subir(gerente, undefined, undefined, { limites: { ativas: 1 } });
+    for (const corpo of ['', '{', 'null', '{}', '{"projetoId":1}']) {
+      expect((await pedir(servidor, SALAS, { method: 'POST' }, corpo)).status, corpo).toBe(400);
+    }
+    expect((await pedir(servidor, SALAS, { method: 'POST' }, 'x'.repeat(70_000))).status).toBe(413);
+    const recusa = async (projetoId: string) => {
+      const { status, texto } = await abrirSala(servidor, projetoId);
+      return [status, JSON.parse(texto).erro];
+    };
+    expect(await recusa('nao-existe')).toEqual([404, 'Projeto não encontrado.']);
+    expect(await recusa('outro')).toEqual([409, 'Este projeto ainda não está pronto para abrir salas. Fale com a equipe.']);
+    await abrirSala(servidor);
+    expect(await recusa('demo')).toEqual([409, 'Não há capacidade para outra sala agora. Tente de novo mais tarde.']);
+    expect(gerente.criadas).toHaveLength(1);
   });
 
-  it('POST cria e devolve 202; com sala existente devolve 409', async () => {
-    const servidor = await subir();
-    const criada = await pedir(servidor, API, { method: 'POST' });
-    expect(criada.status).toBe(202);
-    expect(JSON.parse(criada.texto)).toMatchObject({
-      id: '0a1b2c3d', estado: 'criando', etapa: 'vm', projetoNome: 'Projeto Demonstração', comAgente: true,
-    });
-    const repetida = await pedir(servidor, API, { method: 'POST' });
-    expect(repetida.status).toBe(409);
-    expect(JSON.parse(repetida.texto)).toEqual({ erro: 'Já existe uma sala aberta para este projeto.' });
-  });
-
-  it('DELETE destrói e devolve 204', async () => {
+  it('DELETE api/salas/<id> encerra, e a sessão fica sem sala', async () => {
     const gerente = new GerenteFalso([novaSala()]);
     const servidor = await subir(gerente);
-    expect(await pedir(servidor, API, { method: 'DELETE' })).toMatchObject({ status: 204, texto: '' });
+    expect(await pedir(servidor, DA_SALA, { method: 'DELETE' })).toMatchObject({ status: 204, texto: '' });
     expect(gerente.destruidas).toEqual(['0a1b2c3d']);
-    expect((await pedir(servidor, API, { method: 'DELETE' })).status).toBe(204);
+    expect(await pedir(servidor, API)).toMatchObject({ status: 200, texto: 'null' });
+    expect((await pedir(servidor, DA_SALA, { method: 'DELETE' })).status).toBe(404);
     expect(gerente.destruidas).toHaveLength(1);
+  });
+
+  it('GET api/salas traz as salas e os projetos que a pessoa pode abrir', async () => {
+    const servidor = await subir(new GerenteFalso([novaSala()]));
+    const { status, texto } = await pedir(servidor, SALAS);
+    expect(status).toBe(200);
+    expect(JSON.parse(texto)).toMatchObject({
+      salas: [{ id: novaSala().id, estado: 'pronta' }],
+      projetos: [{ id: 'outro', nome: 'Outro' }, { id: 'demo', nome: 'Projeto Demonstração' }],
+    });
   });
 
   it('método não suportado: 405 com Allow', async () => {
     const servidor = await subir();
-    expect(await pedir(servidor, API, { method: 'PUT' }))
-      .toMatchObject({ status: 405, cabecalhos: { allow: 'GET, HEAD, POST, DELETE' } });
-    expect(await pedir(servidor, SAUDE, { method: 'POST' }))
-      .toMatchObject({ status: 405, cabecalhos: { allow: 'GET, HEAD' } });
+    for (const [caminho, method, allow] of [
+      [API, 'DELETE', 'GET, HEAD'], [API, 'POST', 'GET, HEAD'], [SAUDE, 'POST', 'GET, HEAD'], [SALAS, 'DELETE', 'GET, HEAD, POST'],
+      [DA_SALA, 'GET', 'DELETE'], [`${DA_SALA}/entrar`, 'GET', 'POST'],
+    ] as const) {
+      expect(await pedir(servidor, caminho, { method }), caminho).toMatchObject({ status: 405, cabecalhos: { allow } });
+    }
   });
 
   describe('pedido que altera a sala vindo de outra origem', () => {
@@ -622,14 +659,14 @@ describe('API da sala', () => {
 
     async function alterar(cabecalhos: http.OutgoingHttpHeaders) {
       const gerente = new GerenteFalso([novaSala()]);
-      const criar = vi.spyOn(gerente, 'criar');
       const servidor = await subir(gerente);
       const headers = { cookie: COOKIE, ...cabecalhos };
       const respostas = [
-        await pedir(servidor, API, { method: 'POST', headers }),
-        await pedir(servidor, API, { method: 'DELETE', headers }),
+        await abrirSala(servidor, 'demo', headers),
+        await pedir(servidor, `${DA_SALA}/entrar`, { method: 'POST', headers }),
+        await pedir(servidor, DA_SALA, { method: 'DELETE', headers }),
       ];
-      return { respostas, chamadas: criar.mock.calls.length + gerente.destruidas.length };
+      return { respostas, chamadas: gerente.criadas.length + gerente.destruidas.length };
     }
 
     it.each<http.OutgoingHttpHeaders>([
@@ -656,7 +693,7 @@ describe('API da sala', () => {
       { host: 'localhost:8080', origin: 'http://localhost:8080' },
     ])('%j: permitido', async (cabecalhos) => {
       const { respostas, chamadas } = await alterar(cabecalhos);
-      expect(respostas.map(({ status }) => status)).toEqual([409, 204]);
+      expect(respostas.map(({ status }) => status)).toEqual([202, 204, 204]);
       expect(chamadas).toBe(2);
     });
 
@@ -666,31 +703,21 @@ describe('API da sala', () => {
     });
   });
 
-  it('o endereço pedido não é interpretado como formato no console', async () => {
-    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const gerente = new GerenteFalso();
-    const falha = new Error('x');
-    gerente.listar = async () => { throw falha; };
-    await pedir(await subir(gerente), `${API}?%s%o`);
-    expect(registro).toHaveBeenCalledExactlyOnceWith('Falha ao atender %s %s:', 'GET', `${API}?%s%o`, falha);
-  });
-
-  it('erro inesperado do gerente: 500 em português, com o detalhe só no console, e o servidor segue atendendo', async () => {
+  it('erro inesperado: 500 em português, com o detalhe só no console, e o servidor segue atendendo', async () => {
     const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
     const gerente = new GerenteFalso([novaSala()]);
     const falha = new Error('detalhe interno');
-    const falhar = async () => { throw falha; };
-    gerente.criar = gerente.destruir = falhar;
-    const consulta = vi.spyOn(gerente, 'listarComEndereco').mockImplementation(falhar);
+    gerente.criar = gerente.destruir = async () => { throw falha; };
     const servidor = await subir(gerente);
-    for (const [method, caminho] of [['POST', API], ['DELETE', API], ['GET', SAUDE]] as const) {
-      const { status, texto } = await pedir(servidor, caminho, { method });
+    // O endereço pedido não é interpretado como formato no console.
+    for (const [method, caminho, corpo] of [['POST', `${SALAS}?%s%o`, '{"projetoId":"demo"}'], ['DELETE', DA_SALA, '']] as const) {
+      const { status, texto } = await pedir(servidor, caminho, { method }, corpo);
       expect(status, method).toBe(500);
       expect(JSON.parse(texto)).toEqual({ erro: expect.any(String) });
       expect(texto).not.toContain('detalhe interno');
-      expect(registro.mock.lastCall).toContain(falha);
+      expect(registro).toHaveBeenLastCalledWith('Falha ao atender %s %s:', method, caminho, falha);
     }
-    consulta.mockRestore();
+    expect(registro).toHaveBeenCalledTimes(2);
     expect((await pedir(servidor, API)).status).toBe(200);
   });
 });
@@ -708,7 +735,8 @@ describe('saude', () => {
     expect(await pronta(await subir(new GerenteFalso([novaSala()], destino), verificar))).toEqual({ pronta: true });
     expect(verificar).toHaveBeenCalledExactlyOnceWith(destino, '/conta/entrar');
 
-    for (const salas of [[], [novaSala({ estado: 'criando' })], [novaSala({ estado: 'falhou' })]]) {
+    expect((await pedir(await subir(new GerenteFalso([], destino)), SAUDE)).status).toBe(404); // não há de que dizer
+    for (const salas of [[novaSala({ estado: 'criando' })], [novaSala({ estado: 'falhou' })]]) {
       expect(await pronta(await subir(new GerenteFalso(salas, destino)))).toEqual({ pronta: false });
     }
     const gerente = new GerenteFalso([novaSala()], destino);
@@ -729,7 +757,7 @@ describe('saude', () => {
 
   it('o limite de 1 s cobre também a consulta do destino', async () => {
     const gerente = new GerenteFalso([novaSala()]);
-    gerente.listarComEndereco = () => new Promise(() => {});
+    gerente.consultar = () => new Promise(() => {});
     const servidor = await subir(gerente);
     const inicio = performance.now();
     expect(await pronta(servidor)).toEqual({ pronta: false });
@@ -787,7 +815,7 @@ describe('entrega ao proxy', () => {
       expect(await trocarBytes(servidor, upgrade(caminho, `Cookie: ${COOKIE}\r\n`)))
         .toMatch(/^HTTP\/1\.1 404 /);
     }
-    expect(gerente.consultasDeEndereco).toBe(0);
+    expect(gerente.consultas).toBe(0);
   });
 });
 
@@ -797,21 +825,17 @@ describe('destino memorizado', () => {
     const servidor = await subir(gerente);
     await Promise.all(Array.from({ length: 10 }, () => pedir(servidor, '/a.js')));
     await pedir(servidor, '/b.js');
-    expect(gerente.consultasDeEndereco).toBe(1);
+    expect(gerente.consultas).toBe(1);
     await new Promise((resolver) => setTimeout(resolver, 1050));
     await pedir(servidor, '/c.js');
-    expect(gerente.consultasDeEndereco).toBe(2);
+    expect(gerente.consultas).toBe(2);
   });
 
-  it('é descartado no POST e no DELETE', async () => {
-    const gerente = new GerenteFalso([novaSala()], await subirAplicacao());
-    const servidor = await subir(gerente);
+  it('é descartado ao encerrar', async () => {
+    const servidor = await subir(new GerenteFalso([novaSala()], await subirAplicacao()));
     expect((await pedir(servidor, '/x')).status).toBe(200);
-    await pedir(servidor, API, { method: 'DELETE' });
+    await pedir(servidor, DA_SALA, { method: 'DELETE' });
     expect((await pedir(servidor, '/x')).status).toBe(404);
-    await pedir(servidor, API, { method: 'POST' });
-    gerente.salas = [novaSala()];
-    expect((await pedir(servidor, '/x')).status).toBe(200);
   });
 
   it('consulta que não termina no prazo conta como falha e não fica memorizada', async () => {
@@ -837,7 +861,7 @@ describe('destino memorizado', () => {
     expect(recebidos).toBe(0);
     pendente.reject(new Error('incus\nfora do ar'));
     expect((await Promise.all(respostas)).map(({ status }) => status)).toEqual([502, 502, 502, 502, 502]);
-    expect(registro).toHaveBeenCalledExactlyOnceWith('Falha ao consultar o destino da sala: %s', 'incus fora do ar');
+    expect(registro).toHaveBeenCalledExactlyOnceWith('Falha ao consultar as salas no Incus: %s', 'incus fora do ar');
   });
 
   it('consulta que falha não fica memorizada', async () => {
@@ -847,22 +871,6 @@ describe('destino memorizado', () => {
     vi.spyOn(gerente, 'listar').mockRejectedValueOnce(new Error('incus fora do ar'));
     expect((await pedir(servidor, '/x')).status).toBe(502);
     expect((await pedir(servidor, '/x')).status).toBe(200);
-  });
-
-  it('consulta iniciada antes do descarte não regrava o destino antigo', async () => {
-    const antiga = await subirAplicacao((_req, res) => res.end('antiga'));
-    const gerente = new GerenteFalso([novaSala()], await subirAplicacao((_req, res) => res.end('nova')));
-    const servidor = await subir(gerente);
-    const pendente = Promise.withResolvers<SalaComEndereco[]>();
-    const consulta = vi.spyOn(gerente, 'listarComEndereco').mockReturnValueOnce(pendente.promise);
-    const pedidoAntigo = pedir(servidor, '/x');
-    await vi.waitFor(() => expect(consulta).toHaveBeenCalledOnce());
-    await pedir(servidor, API, { method: 'DELETE' });
-    gerente.salas = [novaSala()];
-    expect((await pedir(servidor, '/x')).texto).toBe('nova');
-    pendente.resolve([{ sala: novaSala(), endereco: antiga }]);
-    expect((await pedidoAntigo).texto).toBe('antiga');
-    expect((await pedir(servidor, '/x')).texto).toBe('nova');
   });
 
   describe('com o endereço já conhecido', () => {
@@ -907,27 +915,30 @@ describe('destino memorizado', () => {
     });
 
     it.each([
-      ['não existe mais', []],
-      ['não está pronta', [novaSala({ estado: 'pausada' })]],
-    ])('revalidação que conclui que a sala %s descarta o endereço', async (_caso, salas) => {
+      ['não existe mais', [], 404],
+      ['não está pronta', [novaSala({ estado: 'pausada' })], 200],
+    ])('revalidação que conclui que a sala %s descarta o endereço', async (_caso, salas, saude) => {
       const { gerente, servidor } = await subirConhecendo();
       gerente.salas = salas;
       await vencer();
-      await pedir(servidor, '/x'); // dispara a revalidação
+      // Dispara a revalidação; se ela descobrir que a sala acabou, a resposta em andamento cai junto.
+      await pedir(servidor, '/x').catch(() => {});
       await vi.waitFor(async () => expect((await pedir(servidor, '/x')).status).toBe(404));
-      expect(JSON.parse((await pedir(servidor, SAUDE)).texto)).toEqual({ pronta: false });
+      const { status, texto } = await pedir(servidor, SAUDE);
+      expect(status).toBe(saude);
+      if (status === 200) expect(JSON.parse(texto)).toEqual({ pronta: false });
     });
 
     it('revalidação iniciada antes do DELETE não ressuscita o endereço', async () => {
       const { gerente, servidor } = await subirConhecendo();
-      const pendente = Promise.withResolvers<SalaComEndereco[]>();
-      const consulta = vi.spyOn(gerente, 'listarComEndereco').mockReturnValueOnce(pendente.promise);
+      const pendente = Promise.withResolvers<Panorama>();
+      const consulta = vi.spyOn(gerente, 'consultar').mockReturnValueOnce(pendente.promise);
       await vencer();
       await esperarNoAr(servidor);
       expect(consulta).toHaveBeenCalledOnce();
-      await pedir(servidor, API, { method: 'DELETE' });
+      await pedir(servidor, DA_SALA, { method: 'DELETE' });
       expect((await pedir(servidor, '/x')).status).toBe(404);
-      pendente.resolve([{ sala: novaSala(), endereco: gerente.destino }]);
+      pendente.resolve(gerente.panorama([novaSala()]));
       await new Promise((resolver) => setImmediate(resolver));
       expect((await pedir(servidor, '/x')).status).toBe(404);
     });
@@ -1009,6 +1020,7 @@ describe('limite de tentativas de login', () => {
 });
 
 describe('chat', () => {
+  const OUTRA = '22222222';
   const SALA = `?sala=${novaSala().id}`;
   const CHAT = `${API}/chat${SALA}`;
   const INTERROMPER = `${API}/chat/interromper${SALA}`;
@@ -1025,7 +1037,7 @@ describe('chat', () => {
       conectar: () => new ClienteDoAgente(servico.endereco, TOKEN, { esperaInicialMs: 10, esperaMaximaMs: 40 }),
     });
     encerramentos.push(() => {
-      chat.encerrar(novaSala().id);
+      for (const id of [novaSala().id, OUTRA]) chat.encerrar(id);
       void servico.parar().catch(() => {});
     });
     const gerente = new GerenteFalso([novaSala()], { host: '10.77.0.5', porta: 5133 });
@@ -1093,15 +1105,15 @@ describe('chat', () => {
     primeira.sair();
     await vi.waitFor(() => expect(sair).toHaveBeenCalledOnce());
     expect(conversa.assinantes.size).toBe(1);
-    expect((await pedir(servidor, API, { method: 'DELETE' })).status).toBe(204);
+    expect((await pedir(servidor, DA_SALA, { method: 'DELETE' })).status).toBe(204);
     await vi.waitFor(() => expect(segunda.terminou).toBe(true));
     await vi.waitFor(() => expect(conversa.assinantes.size).toBe(0));
-    expect((await pedir(servidor, EVENTOS)).status).toBe(409);
+    expect((await pedir(servidor, EVENTOS)).status).toBe(404);
   });
 
   it('o SSE termina quando a sessão cai, e só o dela', async () => {
     const { conversa, servidor } = await montar();
-    const token = await abrirSessao(banco, sessoes, ana.id);
+    const token = await novoToken();
     const [dela, outra] = [await abrir(servidor, EVENTOS, { cookie: `plataforma_sessao=${token}` }), await abrir(servidor)];
     await sessoes.encerrar(token);
     await vi.waitFor(() => expect(dela.terminou).toBe(true));
@@ -1115,14 +1127,16 @@ describe('chat', () => {
     for (const [id, caminho, method, corpo] of [
       ['11111111', EVENTOS, 'GET', ''], ['22222222', CHAT, 'POST', '{"texto":"oi"}'], ['33333333', INTERROMPER, 'POST', ''],
     ] as const) {
-      const pendente = Promise.withResolvers<SalaComEndereco[]>();
-      const consulta = vi.spyOn(gerente, 'listarComEndereco').mockReturnValue(pendente.promise);
+      const pendente = Promise.withResolvers<Panorama>();
+      await registrar([novaSala({ id })]);
+      const consulta = vi.spyOn(gerente, 'consultar').mockReturnValue(pendente.promise);
       const token = await abrirSessao(banco, sessoes, ana.id);
-      const outra = caminho.replace(novaSala().id, id); // não está na memória: consulta de novo
+      await sessoes.ativarSala(token, id);
+      const outra = caminho.replace(novaSala().id, id);
       const resposta = pedir(servidor, outra, { method, headers: { cookie: `plataforma_sessao=${token}` } }, corpo);
       await vi.waitFor(() => expect(consulta).toHaveBeenCalled());
       await sessoes.encerrar(token);
-      pendente.resolve([{ sala: novaSala({ id }), endereco: gerente.destino }]);
+      pendente.resolve(gerente.panorama([novaSala({ id })]));
       expect((await resposta).status, caminho).toBe(401);
       consulta.mockRestore();
     }
@@ -1134,7 +1148,7 @@ describe('chat', () => {
     const { gerente, servidor } = await montar();
     const tela = await abrir(servidor);
     vi.spyOn(gerente, 'destruir').mockRejectedValue(new Error('volume ocupado'));
-    expect((await pedir(servidor, API, { method: 'DELETE' })).status).toBe(500);
+    expect((await pedir(servidor, DA_SALA, { method: 'DELETE' })).status).toBe(500);
     expect(tela.terminou).toBe(false);
   });
 
@@ -1197,15 +1211,15 @@ describe('chat', () => {
     expect(conversa).toMatchObject({ pedidos: [], interrupcoes: 0 });
   });
 
-  it('sem sala pronta: 409 com o motivo, sem deixar a conexão aberta', async () => {
-    for (const salas of [[], [novaSala({ estado: 'criando' })]]) {
-      const servidor = await subir(new GerenteFalso(salas));
+  it('sem sala, 404, e sem ela estar pronta, 409; os dois com o motivo, sem deixar a conexão aberta', async () => {
+    for (const [salas, status] of [[[], 404], [[novaSala({ estado: 'criando' })], 409]] as const) {
+      const servidor = await subir(new GerenteFalso([...salas]));
       for (const resposta of [
         await pedir(servidor, EVENTOS),
         await postar(servidor, '{"texto":"oi"}'),
         await pedir(servidor, INTERROMPER, { method: 'POST' }),
       ]) {
-        expect(resposta.status).toBe(409);
+        expect(resposta.status).toBe(status);
         expect(JSON.parse(resposta.texto)).toEqual({ erro: expect.any(String) });
       }
     }
@@ -1215,7 +1229,7 @@ describe('chat', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const { gerente, servidor } = await montar();
     await Promise.all(Array.from({ length: 5 }, () => postar(servidor, '{"texto":"oi"}')));
-    expect(gerente.consultasDeEndereco).toBe(1);
+    expect(gerente.consultas).toBe(1);
     const quebrado = new GerenteFalso([novaSala()]);
     quebrado.listar = async () => { throw new Error('incus fora do ar'); };
     const outro = await subir(quebrado);
@@ -1224,8 +1238,9 @@ describe('chat', () => {
     expect(texto).not.toContain('incus');
   });
 
-  it('as três rotas exigem a sala, e a que não é a ativa recebe 409', async () => {
+  it('as três rotas exigem a sala: a que não existe recebe 404, e a que é da pessoa mas não é a ativa, 409', async () => {
     const { conversa, servidor } = await montar();
+    await registrar([novaSala({ id: OUTRA })]);
     const [chat, interromper, eventos] = [CHAT, INTERROMPER, EVENTOS].map((rota) => rota.replace(SALA, ''));
     const responder = async (consulta: string) => {
       const respostas = [
@@ -1239,7 +1254,8 @@ describe('chat', () => {
     for (const consulta of ['', '?sala=', '?sala=../x', '?sala=0A1B2C3D']) {
       expect(await responder(consulta), consulta).toEqual([400, 400, 400]);
     }
-    expect(await responder('?sala=11111111')).toEqual([409, 409, 409]);
+    expect(await responder('?sala=ffffffff')).toEqual([404, 404, 404]);
+    expect(await responder(`?sala=${OUTRA}`)).toEqual([409, 409, 409]);
     expect(conversa).toMatchObject({ pedidos: [], interrupcoes: 0, desdes: [] });
   });
 
@@ -1252,87 +1268,264 @@ describe('chat', () => {
     expect((await abrir(servidor)).resposta.statusCode).toBe(200);
   });
 
-  it('sala trocada por fora: a nova é atendida mesmo com a antiga na memória, que segue valendo se a consulta falha', async () => {
+  it('a conversa da sala apagada por fora termina na listagem que dá certo, e não na que falha', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    const { gerente, servidor } = await montar();
-    gerente.destino = await subirAplicacao();
-    expect((await pedir(servidor, '/x')).status).toBe(200);
-    const listar = vi.spyOn(gerente, 'listar').mockRejectedValueOnce(new Error('incus fora do ar'));
-    const outra = EVENTOS.replace(novaSala().id, '22222222');
-    expect((await pedir(servidor, outra)).status).toBe(503);
-    expect((await pedir(servidor, '/x')).status).toBe(200);
-    listar.mockRestore();
-    gerente.salas = [novaSala({ id: '22222222' })];
-    expect((await abrir(servidor, outra)).resposta.statusCode).toBe(200);
-  });
-
-  it('esquece a sala que sumiu da listagem, mas não por uma listagem que falhou ou que é mais antiga que ela', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    const { conversa, chat, gerente, servidor } = await montar();
-    const antiga = Promise.withResolvers<SalaComEndereco[]>();
-    const consulta = vi.spyOn(gerente, 'listarComEndereco').mockReturnValueOnce(antiga.promise);
-    const resposta = pedir(servidor, API);
-    await vi.waitFor(() => expect(consulta).toHaveBeenCalledOnce());
-    chat.acompanhar(novaSala(), gerente.destino!);
+    const { conversa, gerente, servidor } = await montar();
+    const tela = await abrir(servidor);
     await vi.waitFor(() => expect(conversa.assinantes.size).toBe(1));
-    antiga.resolve([]);
-    await resposta;
-    consulta.mockRejectedValueOnce(new Error('incus fora do ar'));
-    expect((await pedir(servidor, API)).status).toBe(500);
-    await new Promise((resolver) => setTimeout(resolver, 100));
-    expect(conversa.assinantes.size).toBe(1);
-
+    vi.spyOn(gerente, 'consultar').mockRejectedValueOnce(new Error('incus fora do ar'));
+    expect((await pedir(servidor, API)).status).toBe(503);
+    expect(tela.terminou).toBe(false);
     gerente.salas = [];
-    expect((await pedir(servidor, API)).texto).toBe('null');
+    expect((await pedir(servidor, API)).status).toBe(404);
+    await vi.waitFor(() => expect(tela.terminou).toBe(true));
     await vi.waitFor(() => expect(conversa.assinantes.size).toBe(0));
     await new Promise((resolver) => setTimeout(resolver, 100));
     expect(conversa.desdes).toHaveLength(1); // não tenta de novo
   });
+
+  it('o gasto de cada pedido só vai para o administrador', async () => {
+    const { conversa, servidor } = await montar();
+    const bento = await novoCliente('bento');
+    await registrar([novaSala()], bento.id);
+    const [dele, daAna] = [await abrir(servidor, EVENTOS, { cookie: await novoCookie(bento.id) }), await abrir(servidor)];
+    conversa.emitir(eventoDePedido(1), { ...fim, custoUsd: 0.5, custoDaSalaUsd: 1.5 });
+    await vi.waitFor(() => { for (const tela of [dele, daAna]) expect(tela.texto).toContain('id: 2\n'); });
+    expect(daAna.texto).toContain('"custoUsd":0.5,"custoDaSalaUsd":1.5');
+    expect(dele.texto).toContain('"situacao":"concluido"');
+    expect(dele.texto).not.toMatch(/custo|Usd/);
+  });
+
+  it('trocar de sala na sessão termina a conversa da anterior, só naquela sessão', async () => {
+    const { servidor, gerente } = await montar();
+    gerente.salas = [novaSala(), novaSala({ id: OUTRA })];
+    await registrar([novaSala({ id: OUTRA })]);
+    const cookie = await novoCookie();
+    const [dela, daOutraSessao] = [await abrir(servidor, EVENTOS, { cookie }), await abrir(servidor)];
+    expect((await pedir(servidor, `${SALAS}/${OUTRA}/entrar`, { method: 'POST', headers: { cookie } })).status).toBe(204);
+    await vi.waitFor(() => expect(dela.terminou).toBe(true));
+    expect(daOutraSessao.terminou).toBe(false);
+    expect((await pedir(servidor, EVENTOS, { headers: { cookie } })).status).toBe(409);
+    expect((await abrir(servidor, EVENTOS.replace(novaSala().id, OUTRA), { cookie })).resposta.statusCode).toBe(200);
+  });
 });
 
-describe('dados fictícios e usuários de demonstração', () => {
+describe('usuários de demonstração', () => {
   const ROTA = `${API}/demonstracao?sala=${novaSala().id}`;
-  const comDemonstracao = {
-    projeto: { ...projeto, dadosFicticios: 'x.sql' },
-    demonstracao: {
-      entrar: { caminho: '/entrar', campoUsuario: '#u', campoSenha: '#s', botao: 'button' },
-      usuarios: [{ perfil: 'Perfil', usuario: 'fulano', senha: 'senha-inventada', extra: 'não vai' } as never],
-    },
-  };
-  const montar = async (salas: Sala[], doProjeto: Partial<DependenciasDoServidor> = comDemonstracao) =>
-    subir(new GerenteFalso(salas, await subirAplicacao()), undefined, undefined, doProjeto);
+  const montar = async (campos: Partial<Sala> = {}) => subir(new GerenteFalso([novaSala(campos)], await subirAplicacao()));
 
   it('devolve como entrar e só perfil, usuário e senha, sem guardar em cache', async () => {
-    const { status, cabecalhos, texto } = await pedir(await montar([novaSala()]), ROTA);
+    const { status, cabecalhos, texto } = await pedir(await montar(), ROTA);
     expect(status).toBe(200);
     expect(cabecalhos['cache-control']).toBe('no-store');
     expect(JSON.parse(texto)).toEqual({
-      entrar: comDemonstracao.demonstracao.entrar,
+      entrar: { caminho: '/entrar', campoUsuario: '#u', campoSenha: '#s', botao: 'button' },
       usuarios: [{ perfil: 'Perfil', usuario: 'fulano', senha: 'senha-inventada' }],
     });
   });
 
   it('exige sessão e a sala pronta que a tela informa', async () => {
-    const pronta = await montar([novaSala()]);
+    const pronta = await montar();
     expect((await pedir(pronta, ROTA, { headers: {} })).status).toBe(401);
     expect((await pedir(pronta, `${API}/demonstracao`)).status).toBe(400);
-    expect((await pedir(pronta, `${API}/demonstracao?sala=ffffffff`)).status).toBe(409);
-    const criando = await pedir(await montar([novaSala({ estado: 'criando' })]), ROTA);
+    expect((await pedir(pronta, `${API}/demonstracao?sala=ffffffff`)).status).toBe(404);
+    const criando = await pedir(await montar({ estado: 'criando' }), ROTA);
     expect(criando.status).toBe(409);
     expect(criando.texto).not.toContain('senha-inventada');
   });
 
   it('GET api/sala diz o que há, sem as senhas', async () => {
-    const { texto } = await pedir(await montar([novaSala()]), API);
+    const { texto } = await pedir(await montar(), API);
     expect(JSON.parse(texto)).toMatchObject({ comDadosFicticios: true, comDemonstracao: true });
     expect(texto).not.toContain('senha-inventada');
   });
 
-  it('sem nada configurado, não há rota nem marcas', async () => {
-    const servidor = await montar([novaSala()], {});
-    expect((await pedir(servidor, ROTA)).status).toBe(404);
+  it('no projeto sem eles, não há marcas, e a rota responde 404', async () => {
+    const id = '33333333';
+    const servidor = await montar({ id, projetoId: 'outro' });
+    expect((await pedir(servidor, `${API}/demonstracao?sala=${id}`)).status).toBe(404);
     const sala = JSON.parse((await pedir(servidor, API)).texto);
     expect(sala).not.toHaveProperty('comDadosFicticios');
     expect(sala).not.toHaveProperty('comDemonstracao');
+  });
+
+  it('se o arquivo sumiu, 404, com o motivo só no console', async () => {
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const servidor = await subir(new GerenteFalso([novaSala()], await subirAplicacao()), undefined, undefined, {
+      lerDemonstracao: () => { throw new Error('Não foi possível ler: config/x.json'); },
+    });
+    const { status, texto } = await pedir(servidor, ROTA);
+    expect(status).toBe(404);
+    expect(texto).not.toContain('config/x.json');
+    expect(registro).toHaveBeenCalledOnce();
+  });
+});
+
+describe('cada sala com seu dono', () => {
+  const [A, B] = ['aaaaaaa1', 'bbbbbbb2'];
+  const NAO_EXISTE = 'ffffffff';
+
+  /** A sala A é da Duda e a B, do Edu, do mesmo projeto; a Fabi é de outro projeto. Cada aplicação diz de que sala é. */
+  async function montar() {
+    const [duda, edu, fabi] = [await novoCliente('duda'), await novoCliente('edu'), await novoCliente('fabi', 'outro')];
+    const gerente = new GerenteFalso([novaSala({ id: A }), novaSala({ id: B })]);
+    gerente.destinos = { [A]: await subirAplicacaoDe('A'), [B]: await subirAplicacaoDe('B') };
+    const servidor = await subir(gerente);
+    await registrar([novaSala({ id: A })], duda.id);
+    await registrar([novaSala({ id: B })], edu.id);
+    await banco.consultar('UPDATE sessoes SET sala_ativa = NULL');
+    const cookies = {
+      duda: await novoCookie(duda.id, A), edu: await novoCookie(edu.id, B), fabi: await novoCookie(fabi.id, ''), ana: await novoCookie(ana.id, ''),
+    };
+    return { gerente, servidor, cookies, duda, edu };
+  }
+  const subirAplicacaoDe = async (nome: string) => {
+    const aplicacao = http.createServer((req, res) => {
+      if (req.url === '/eventos') res.write(nome);
+      else res.end(`${nome} ${req.url}`);
+    });
+    new WebSocketServer({ server: aplicacao }).on('connection', (ws) => ws.on('message', (dados) => ws.send(`${nome} ${dados}`)));
+    return escutar(aplicacao);
+  };
+  const com = (cookie: string, outros: http.OutgoingHttpHeaders = {}) => ({ headers: { cookie, ...outros } });
+  const entrarNa = (servidor: Endereco, id: string, cookie: string) =>
+    pedir(servidor, `${SALAS}/${id}/entrar`, { method: 'POST', ...com(cookie) });
+
+  const ROTAS = [
+    ['POST', (id: string) => `${SALAS}/${id}/entrar`, ''],
+    ['GET', (id: string) => `${API}/demonstracao?sala=${id}`, ''],
+    ['GET', (id: string) => `${API}/chat/eventos?sala=${id}`, ''],
+    ['POST', (id: string) => `${API}/chat?sala=${id}`, '{"texto":"oi"}'],
+    ['POST', (id: string) => `${API}/chat/interromper?sala=${id}`, ''],
+    ['DELETE', (id: string) => `${SALAS}/${id}`, ''], // por último, porque a encerra
+  ] as const;
+
+  it('em cada rota com id, a sala de outro responde o mesmo que um id que não existe', async () => {
+    const { gerente, servidor, cookies } = await montar();
+    for (const [method, rota, corpo] of ROTAS) {
+      for (const quem of ['edu', 'fabi'] as const) {
+        const [alheia, inexistente] = [
+          await pedir(servidor, rota(A), { method, ...com(cookies[quem]) }, corpo),
+          await pedir(servidor, rota(NAO_EXISTE), { method, ...com(cookies[quem]) }, corpo),
+        ];
+        expect(alheia.status, `${method} ${rota(A)} ${quem}`).toBe(404);
+        const semHora = ({ cabecalhos: { date: _hora, ...cabecalhos }, ...resposta }: typeof alheia) => ({ ...resposta, cabecalhos });
+        expect(semHora(alheia)).toEqual(semHora(inexistente));
+      }
+    }
+    expect(gerente.destruidas).toEqual([]);
+    for (const quem of ['edu', 'fabi'] as const) expect((await pedir(servidor, SALAS, com(cookies[quem]))).texto).not.toContain(A);
+  });
+
+  it.each(['duda', 'ana'] as const)('o dono e o administrador passam em todas (%s)', async (quem) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { gerente, servidor, cookies } = await montar();
+    for (const [method, rota, corpo] of ROTAS) {
+      // Com HEAD, a conversa responde sem ficar aberta. Sem agente neste teste, o pedido a ele falha depois do acesso.
+      const metodo = rota(A).includes('/eventos') ? 'HEAD' : method;
+      const { status } = await pedir(servidor, rota(A), { method: metodo, ...com(cookies[quem]) }, corpo);
+      expect([200, 204, 500, 503], `${method} ${rota(A)}`).toContain(status);
+    }
+    expect(gerente.destruidas).toEqual([A]);
+  });
+
+  it('cada sessão recebe a aplicação da sala dela, também pelo WebSocket, e a de quem não entrou em nenhuma, nada', async () => {
+    const { servidor, cookies } = await montar();
+    const respostas = await Promise.all(Array.from({ length: 20 }, (_, i) => pedir(servidor, `/${i}`, com(i % 2 ? cookies.edu : cookies.duda))));
+    expect(respostas.map(({ texto }) => texto)).toEqual(Array.from({ length: 20 }, (_, i) => `${i % 2 ? 'B' : 'A'} /${i}`));
+    await (await abrirConexoes(servidor, cookies.duda)).conferirAberta('A');
+    await (await abrirConexoes(servidor, cookies.edu)).conferirAberta('B');
+    expect((await pedir(servidor, '/x', com(cookies.fabi))).status).toBe(404);
+    expect(await trocarBytes(servidor, upgrade('/ws', `Cookie: ${cookies.fabi}\r\n`))).toMatch(/^HTTP\/1\.1 404 /);
+  });
+
+  it('nem com a sala alheia gravada na sessão: o acesso é conferido a cada pedido', async () => {
+    const { servidor, cookies, edu } = await montar();
+    expect((await pedir(servidor, '/x', com(cookies.edu))).texto).toBe('B /x'); // o destino está na memória
+    await registrar([novaSala({ id: B })], ana.id); // passou a ser de outra pessoa
+    await banco.consultar('UPDATE sessoes SET sala_ativa = $2 WHERE usuario_id = $1', [edu.id, B]);
+    for (const caminho of ['/x', API, SAUDE]) expect((await pedir(servidor, caminho, com(cookies.edu))).status, caminho).toBe(404);
+    expect(await trocarBytes(servidor, upgrade('/ws', `Cookie: ${cookies.edu}\r\n`))).toMatch(/^HTTP\/1\.1 404 /);
+    expect(await pedir(servidor, '/x', com(cookies.edu, pagina))).toMatchObject({ status: 302, cabecalhos: { location: '/_plataforma/' } });
+  });
+
+  it('a sala encerrada deixa de ser a ativa: a página leva à tela, e a API explica com 404', async () => {
+    const { servidor, cookies } = await montar();
+    expect((await pedir(servidor, `${SALAS}/${A}`, { method: 'DELETE', ...com(cookies.ana) })).status).toBe(204);
+    const { status, texto } = await pedir(servidor, API, com(cookies.duda));
+    expect({ status, dados: JSON.parse(texto) }).toEqual({
+      status: 404, dados: { erro: 'Esta sala foi encerrada, ou você não tem mais acesso a ela.' },
+    });
+    expect((await pedir(servidor, SAUDE, com(cookies.duda))).status).toBe(404);
+    expect((await pedir(servidor, '/x', com(cookies.duda))).status).toBe(404);
+    expect(await pedir(servidor, '/x', com(cookies.duda, pagina))).toMatchObject({ status: 302, cabecalhos: { location: '/_plataforma/' } });
+  });
+
+  it('encerrar derruba o WebSocket e a resposta sem fim da sala, e só os dela', async () => {
+    const { servidor, cookies } = await montar();
+    const [daDuda, doEdu] = [await abrirConexoes(servidor, cookies.duda), await abrirConexoes(servidor, cookies.edu)];
+    await pedir(servidor, `${SALAS}/${A}`, { method: 'DELETE', ...com(cookies.duda) });
+    await daDuda.fechadas;
+    await doEdu.conferirAberta('B');
+  });
+
+  it('trocar de sala na sessão derruba as conexões com a anterior, só daquela sessão, e os pedidos vão à nova', async () => {
+    const { servidor, cookies } = await montar();
+    const outraDaAna = await novoCookie(ana.id, '');
+    for (const cookie of [cookies.ana, outraDaAna]) expect((await entrarNa(servidor, A, cookie)).status).toBe(204);
+    const [aba, outraSessao, daDuda] = [
+      await abrirConexoes(servidor, cookies.ana), await abrirConexoes(servidor, outraDaAna), await abrirConexoes(servidor, cookies.duda),
+    ];
+    await entrarNa(servidor, A, cookies.ana); // já estava nela: nada muda
+    await aba.conferirAberta('A');
+    await entrarNa(servidor, B, cookies.ana);
+    await aba.fechadas;
+    expect((await pedir(servidor, '/x', com(cookies.ana))).texto).toBe('B /x');
+    for (const outra of [outraSessao, daDuda]) await outra.conferirAberta('A');
+  });
+
+  it('o WebSocket que lia a sessão enquanto ela trocava de sala não fica na anterior', async () => {
+    const { servidor, cookies } = await montar();
+    await entrarNa(servidor, A, cookies.ana);
+    const obter = sessoes.obter.bind(sessoes);
+    vi.spyOn(sessoes, 'obter').mockImplementationOnce(async (token) => {
+      const sessao = await obter(token);
+      await entrarNa(servidor, B, cookies.ana);
+      return sessao;
+    });
+    expect(await trocarBytes(servidor, upgrade('/ws', `Cookie: ${cookies.ana}\r\n`))).not.toContain('101');
+  });
+
+  it('o cliente não recebe branch, commit, gasto, teto, dono nem o motivo técnico; o administrador, sim', async () => {
+    const { gerente, servidor, cookies } = await montar();
+    gerente.salas = [novaSala({ id: A, estado: 'falhou', etapa: 'servicos', motivoDaFalha: 'docker: segredo técnico' }), novaSala({ id: B })];
+    const lerDe = async (cookie: string) => JSON.parse((await pedir(servidor, SALAS, com(cookie))).texto).salas;
+    const [dela] = await lerDe(cookies.duda);
+    expect(dela).toEqual({
+      id: A, projetoId: 'demo', projetoNome: 'Projeto Demonstração', estado: 'falhou', etapa: 'servicos', criadaEm: novaSala().criadaEm,
+      usadaEm: expect.any(String), temposMs: {}, minha: true, comDadosFicticios: true, comDemonstracao: true, comAgente: true,
+    });
+    expect(JSON.parse((await pedir(servidor, API, com(cookies.duda))).texto)).toEqual(dela);
+    const criada = await abrirSala(servidor, 'demo', { cookie: cookies.edu });
+    expect(Object.keys(JSON.parse(criada.texto)).sort()).toEqual(Object.keys(dela).sort());
+    expect((await lerDe(cookies.ana)).find(({ id }: Sala) => id === A)).toMatchObject({
+      minha: false, donoNome: 'duda', motivoDaFalha: 'docker: segredo técnico', branch: 'main', commit: 'abc', tetoUsd: 10, gastoUsd: 0,
+    });
+  });
+
+  it('a sem dono só aparece para o administrador, marcada, e ele a encerra', async () => {
+    const { gerente, servidor, cookies } = await montar();
+    gerente.salas = [...gerente.salas, novaSala({ id: 'ccccccc3' })];
+    const { salas } = JSON.parse((await pedir(servidor, SALAS, com(cookies.ana))).texto);
+    expect(salas.at(-1)).toMatchObject({ id: 'ccccccc3', donoNome: 'sem dono', semDono: true, minha: false });
+    expect((await pedir(servidor, SALAS, com(cookies.duda))).texto).not.toContain('ccccccc3');
+    expect((await pedir(servidor, `${SALAS}/ccccccc3`, { method: 'DELETE', ...com(cookies.duda) })).status).toBe(404);
+    expect((await pedir(servidor, `${SALAS}/ccccccc3`, { method: 'DELETE', ...com(cookies.ana) })).status).toBe(204);
+  });
+
+  it('quem não tem projeto recebe a lista vazia', async () => {
+    const gil = await novoCliente('gil', '');
+    const servidor = await subir();
+    expect(JSON.parse((await pedir(servidor, SALAS, com(await novoCookie(gil.id, '')))).texto)).toEqual({ salas: [], projetos: [] });
   });
 });

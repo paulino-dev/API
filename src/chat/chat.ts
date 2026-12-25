@@ -89,22 +89,6 @@ export class Chat {
   /** A conversa continua gravada. */
   encerrar(salaId: string): void {
     this.encerradas.add(salaId);
-    this.fechar(salaId);
-  }
-
-  get salasAbertas(): string[] {
-    return [...this.conversas.keys()];
-  }
-
-  /**
-   * Fecha as conversas de salas que não existem mais. `abertas` é o que `salasAbertas` dizia antes de a listagem
-   * começar: uma sala aberta durante ela pode faltar sem ter sumido.
-   */
-  esquecerAusentes(abertas: string[], existentes: string[]): void {
-    for (const id of abertas) if (!existentes.includes(id)) this.fechar(id);
-  }
-
-  private fechar(salaId: string): void {
     const conversa = this.conversas.get(salaId);
     if (!conversa) return;
     this.conversas.delete(salaId);

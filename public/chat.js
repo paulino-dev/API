@@ -142,9 +142,10 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminar, aoEntra
       conectada = semAgente = false;
       caiu = true;
       marcarDesenho();
+      // A sala pode ter acabado, ou a sessão pode ter entrado em outra: o navegador não diz por que caiu.
+      const conferencia = conferirSala();
       if (esta.readyState !== EventSource.CLOSED) return; // o navegador tenta de novo sozinho
-      // O servidor recusou, e o navegador não diz por quê: a sala pode ser outra.
-      await conferirSala();
+      await conferencia;
       if (fonte !== esta) return;
       prazos.tentativa = setTimeout(() => { if (!document.hidden) conectar(); }, espera);
       espera = Math.min(espera * 2, ESPERA_MAXIMA_MS);
@@ -193,7 +194,7 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminar, aoEntra
     } catch (erro) {
       if (erro.status) aplicar({ tipo: 'recusado', id, erro: erro.message, status: erro.status });
       else desistirDoEnvio(id, SEM_RESPOSTA, ESPERA_DO_EVENTO_MS);
-      if ([401, 409].includes(erro.status)) conferirSala();
+      if ([401, 404, 409].includes(erro.status)) conferirSala();
     }
   }
 
@@ -213,7 +214,7 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminar, aoEntra
       await postar('/interromper');
     } catch (erro) {
       aplicar({ tipo: 'pararFalhou', erro: erro.status ? erro.message : PARAR_SEM_RESPOSTA });
-      if ([401, 409].includes(erro.status)) conferirSala();
+      if ([401, 404, 409].includes(erro.status)) conferirSala();
     }
   }
 

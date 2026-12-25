@@ -7,18 +7,20 @@ describe('carregarConfiguracao', () => {
   it('lê as variáveis, sem levar as chaves, que ficam no banco', () => {
     const c = carregarConfiguracao({
       ...ambienteMinimo, API_PORTA: '9090', API_DADOS: '/var/api', API_USUARIO: 'dono@exemplo.com', API_SENHA: 'segredo',
-      GITHUB_TOKEN: 't', ANTHROPIC_API_KEY: 'chave',
+      API_SALAS_ATIVAS: '2', API_SALAS_TOTAL: '5', GITHUB_TOKEN: 't', ANTHROPIC_API_KEY: 'chave',
     });
     expect(c).toEqual({
       porta: 9090,
       primeiroAdministrador: { email: 'dono@exemplo.com', senha: 'segredo' },
       pastaDeDados: '/var/api',
       banco: 'postgres://banco',
+      limites: { ativas: 2, total: 5 },
     });
   });
 
-  it('usa a porta 8080 e a pasta ./dados quando não informadas', () => {
+  it('usa a porta 8080, a pasta ./dados e 3 salas ativas de 8 quando não informadas', () => {
     const c = carregarConfiguracao(ambienteMinimo);
+    expect(c.limites).toEqual({ ativas: 3, total: 8 });
     expect(c.porta).toBe(8080);
     expect(c.pastaDeDados).toBe('./dados');
   });
@@ -33,5 +35,11 @@ describe('carregarConfiguracao', () => {
 
   it.each(['abc', '80.5', '0', '65536', '-1', ' '])('recusa a porta inválida "%s", citando API_PORTA', (porta) => {
     expect(() => carregarConfiguracao({ ...ambienteMinimo, API_PORTA: porta })).toThrow('API_PORTA');
+  });
+
+  it.each(['API_SALAS_ATIVAS', 'API_SALAS_TOTAL'])('recusa %s que não seja um inteiro a partir de 1, citando-a', (nome) => {
+    for (const valor of ['0', '-1', '2.5', 'três', ' ', '9'.repeat(20)]) {
+      expect(() => carregarConfiguracao({ ...ambienteMinimo, [nome]: valor }), valor).toThrow(nome);
+    }
   });
 });

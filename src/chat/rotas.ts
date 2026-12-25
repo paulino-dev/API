@@ -1,68 +1,68 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Evento } from '../../agente/src/protocolo.ts';
 import { lerCorpo } from '../corpo-do-pedido.js';
 import { eObjeto } from '../json.js';
 import { responderJson } from '../resposta-json.js';
+import type { Acesso } from '../rotas/sessao.js';
 import { eIdDeSala } from '../salas/configuracao-da-sala.js';
-import type { Endereco, Sala } from '../salas/gerente.js';
+import type { SalaPronta } from '../salas/destinos.js';
+import type { Sala } from '../salas/gerente.js';
+import { SALA_NAO_ENCONTRADA, type Salas } from '../salas/salas.js';
 import type { Chat } from './chat.js';
-import type { Demonstracao } from '../demonstracao.js';
 import { CABECALHOS_DO_SSE, transmitir } from './sse.js';
 
 const LIMITE_DO_TEXTO = 8000; // o mesmo do serviço do agente
 
 export const SEM_SESSAO = 'Entre na plataforma para continuar.';
+const OUTRA_SALA = 'Você abriu outra sala neste navegador.';
 const RECUSAS = {
   ocupado: [409, 'O agente ainda está trabalhando no pedido anterior.'],
   teto: [402, 'O limite de uso desta sala foi atingido.'],
   indisponivel: [503, 'O agente está indisponível. Tente de novo em instantes.'],
 } as const;
 
-export interface SalaPronta { sala: Sala; endereco: Endereco }
-
 export interface DependenciasDasRotas {
   chat: Chat;
-  salaPronta: () => Promise<SalaPronta | undefined>; // pode vir da memória
-  consultarSalaPronta: () => Promise<SalaPronta | undefined>; // sempre consulta
-  queda: AbortSignal; // a sessão de quem pede caiu
+  salas: Salas;
+  acesso: Acesso;
   intervaloDoComentarioMs?: number;
-  demonstracao?: Demonstracao; // só o que a tela usa
+  /** Do projeto da sala: só o que a tela usa, ou `undefined` se ele não tiver. */
+  lerDemonstracao: (sala: Sala) => Promise<unknown>;
 }
 
 export function rotasDoChat(d: DependenciasDasRotas, req: IncomingMessage, res: ServerResponse) {
+  const { sessao: { usuario, salaAtiva }, queda, conexao } = d.acesso;
   const recusar = (status: number, erro: string) => responderJson(res, status, { erro });
 
   /**
-   * A tela diz de que sala é: os números dos eventos recomeçam em cada uma. Se ela não for a que está pronta,
-   * responde e devolve `undefined`. A sessão pode cair durante a espera: quem a perdeu não é mais atendido.
+   * A tela diz de que sala é: os números dos eventos recomeçam em cada uma. Se ela não for a ativa da sessão, ou não
+   * estiver pronta, responde e devolve `undefined`. A de outra pessoa responde como a que não existe.
    */
   async function exigirSala(): Promise<SalaPronta | undefined> {
     const id = lerConsulta(req).get('sala') ?? '';
     if (!eIdDeSala(id)) return void recusar(400, 'Informe a sala em `sala`.');
-    let pronta;
-    try {
-      pronta = await d.salaPronta();
-      // A memória pode ser de antes de a sala ficar pronta, e o navegador não tenta de novo depois de um 409.
-      if (pronta?.sala.id !== id) pronta = await d.consultarSalaPronta();
-    } catch {
-      // Quem consulta já registrou a falha.
-      return void recusar(503, 'Não foi possível consultar a sala. Tente de novo em instantes.');
-    }
-    if (d.queda.aborted) return void recusar(401, SEM_SESSAO);
-    if (pronta?.sala.id === id) return pronta;
-    recusar(409, pronta ? 'Esta conversa é de uma sala que já foi encerrada.' : 'Não há sala pronta para conversar.');
-    return undefined;
+    if (!(await d.salas.podeAcessar(usuario, id))) return void recusar(404, SALA_NAO_ENCONTRADA);
+    if (salaAtiva !== id) return void recusar(409, OUTRA_SALA);
+    conexao.usar(id);
+    // A memória pode ser de antes de a sala ficar pronta, e o navegador não tenta de novo depois de um 409.
+    const pronta = (await d.salas.destino(id)) ?? (await d.salas.renovarDestino(id));
+    // Durante a espera, a sessão pode ter caído ou trocado de sala: quem a perdeu não é mais atendido.
+    if (queda.aborted) return void recusar(401, SEM_SESSAO);
+    if (conexao.queda.aborted) return void recusar(409, OUTRA_SALA);
+    return pronta ?? void recusar(409, 'Não há sala pronta para conversar.');
   }
 
-  const { demonstracao } = d;
   return {
     // Fica aqui pela conferência de sala, que é a mesma da conversa.
-    ...(demonstracao && {
-      'api/sala/demonstracao': {
-        async GET() {
-          if (await exigirSala()) responderJson(res, 200, demonstracao);
-        },
+    'api/sala/demonstracao': {
+      async GET() {
+        const pronta = await exigirSala();
+        if (!pronta) return;
+        const demonstracao = await d.lerDemonstracao(pronta.sala);
+        if (demonstracao) responderJson(res, 200, demonstracao);
+        else recusar(404, 'Este projeto não tem usuários de demonstração.');
       },
-    }),
+    },
     'api/sala/chat': {
       async POST() {
         const corpo = await lerCorpo(req);
@@ -100,12 +100,22 @@ export function rotasDoChat(d: DependenciasDasRotas, req: IncomingMessage, res: 
         if (req.method === 'HEAD') return void res.writeHead(200, CABECALHOS_DO_SSE).end();
         transmitir(
           res,
-          (receber, avisos) => d.chat.assinar(pronta.sala, pronta.endereco, desde, receber, avisos),
-          { queda: d.queda, intervaloMs: d.intervaloDoComentarioMs },
+          (receber, avisos) => {
+            const entregar = usuario.papel === 'administrador' ? receber : (evento: Evento) => receber(semGasto(evento));
+            return d.chat.assinar(pronta.sala, pronta.endereco, desde, entregar, avisos);
+          },
+          { queda: AbortSignal.any([queda, conexao.queda]), intervaloMs: d.intervaloDoComentarioMs },
         );
       },
     },
   };
+}
+
+/** O gasto é assunto da equipe. */
+function semGasto(evento: Evento): Evento {
+  if (evento.tipo !== 'fim') return evento;
+  const { custoUsd: _custo, custoDaSalaUsd: _total, ...resto } = evento;
+  return resto as Evento;
 }
 
 function lerConsulta(req: IncomingMessage): URLSearchParams {

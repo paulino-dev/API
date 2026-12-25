@@ -1,5 +1,5 @@
 import { eObjeto } from '../json.js';
-import type { EstadoDaSala, EtapaDaCriacao, Sala } from './gerente.js';
+import type { EstadoDaSala, EtapaDaCriacao, Prontidao, Sala } from './gerente.js';
 import type { InstanciaIncus } from './incus.js';
 
 // Traduz entre `Sala` e a instância do Incus: o nome e as chaves `user.api.*`.
@@ -7,6 +7,8 @@ import type { InstanciaIncus } from './incus.js';
 const ESTADOS: readonly string[] = ['criando', 'pronta', 'pausada', 'falhou'] satisfies EstadoDaSala[];
 const ETAPAS: readonly EtapaDaCriacao[] = ['vm', 'codigo', 'servicos', 'aplicacao', 'dados', 'agente'];
 const FORMATO_DO_ID = /^[0-9a-f]{8}$/;
+const FORMATO_DO_NOME = /^sala-[a-z0-9-]{1,20}-([0-9a-f]{8})$/;
+const CHAVE_DA_APLICACAO = 'user.api.aplicacao';
 
 const LINHAS_DO_MOTIVO = 40;
 // O motivo é gravado por um argumento de linha de comando, que tem limite de tamanho.
@@ -37,15 +39,29 @@ export function paraConfiguracao(campos: Partial<Sala>): [chave: string, valor: 
   return valores.filter((par): par is [string, string] => Boolean(par[1]));
 }
 
-// Devolve undefined quando a instância não é uma sala do projeto, ou está sem configuração.
-export function lerSala({ nome, config }: InstanciaIncus, projetoId: string): Sala | undefined {
-  const prefixo = nomeDaInstancia(projetoId, '');
-  // Conferir o resto do nome evita confundir com projetos cujo id começa igual, como "x" e "x-y".
-  const id = nome.slice(prefixo.length);
-  if (!nome.startsWith(prefixo) || !eIdDeSala(id)) return undefined;
-  // Em criação ou remoção: sem a marcação, não é sala que se possa mostrar, mudar ou apagar.
-  if (!config) return undefined;
+/** Onde a aplicação responde, segundo a receita com que a sala foi montada: a do projeto pode mudar depois. */
+export interface AplicacaoDaSala { porta: number; prontidao: Prontidao }
 
+export function configuracaoDaAplicacao({ porta, prontidao: { caminho, status } }: AplicacaoDaSala): [chave: string, valor: string] {
+  return [CHAVE_DA_APLICACAO, JSON.stringify({ porta, caminho, status })];
+}
+
+/** `sala` falta na instância que o Incus ainda cria ou remove: não há como mostrá-la, mas ela ocupa a máquina. */
+export interface InstanciaDeSala { id: string; nome: string; ipv4?: string; sala?: Sala; aplicacao?: AplicacaoDaSala }
+
+/** Devolve undefined quando a instância não é uma sala. */
+export function lerInstancia({ nome, config, ipv4 }: InstanciaIncus): InstanciaDeSala | undefined {
+  const id = FORMATO_DO_NOME.exec(nome)?.[1];
+  if (!id) return undefined;
+  if (!config) return { id, nome };
+  // O nome não diz de que projeto é: `x-y` também poderia ser o projeto `x`. Vazio, a criação parou antes de gravá-lo.
+  const projetoId = config['user.api.projeto'] ?? '';
+  if (projetoId && nome !== nomeDaInstancia(projetoId, id)) return undefined;
+  const aplicacao = lerAplicacao(config[CHAVE_DA_APLICACAO]);
+  return { id, nome, sala: lerSala(id, projetoId, config), ...(ipv4 && { ipv4 }), ...(aplicacao && { aplicacao }) };
+}
+
+function lerSala(id: string, projetoId: string, config: Record<string, string>): Sala {
   const estado = lerEstado(config['user.api.estado']);
   const etapa = ETAPAS.find((e) => e === config['user.api.etapa']);
   const motivoDaFalha = config['user.api.motivo'];
@@ -62,24 +78,33 @@ export function lerSala({ nome, config }: InstanciaIncus, projetoId: string): Sa
   };
 }
 
+function lerAplicacao(valor: string | undefined): AplicacaoDaSala | undefined {
+  const { porta, caminho, status } = lerObjeto(valor);
+  if (typeof porta !== 'number' || typeof caminho !== 'string' || typeof status !== 'number') return undefined;
+  return { porta, prontidao: { caminho, status } };
+}
+
 function lerEstado(valor: string | undefined): EstadoDaSala {
   return valor !== undefined && ESTADOS.includes(valor) ? (valor as EstadoDaSala) : 'criando';
 }
 
 function lerTempos(valor: string | undefined): Sala['temposMs'] {
-  let dados: unknown;
-  try {
-    dados = JSON.parse(valor ?? '{}');
-  } catch {
-    return {};
-  }
-  if (!eObjeto(dados)) return {};
+  const dados = lerObjeto(valor);
   const tempos: Sala['temposMs'] = {};
   for (const etapa of ETAPAS) {
     const tempo = dados[etapa];
     if (typeof tempo === 'number') tempos[etapa] = tempo;
   }
   return tempos;
+}
+
+function lerObjeto(valor: string | undefined): Record<string, unknown> {
+  try {
+    const dados: unknown = JSON.parse(valor ?? '{}');
+    return eObjeto(dados) ? dados : {};
+  } catch {
+    return {};
+  }
 }
 
 // Mantém a primeira linha, que diz o que falhou, e o fim, onde costuma estar a causa.

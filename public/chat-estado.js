@@ -110,7 +110,7 @@ const MUDANCAS = {
       mensagens: nota ? [...mensagens, nota] : mensagens,
       ocupado: false, parando: false, mudou: undefined, inicio: undefined, parcial: '', atividade: undefined,
       aviso: '', origemDoAviso: undefined,
-      gastoDaSalaUsd: evento.custoDaSalaUsd,
+      gastoDaSalaUsd: evento.custoDaSalaUsd ?? estado.gastoDaSalaUsd, // só o administrador o recebe
     };
   },
   parcial: ({ ocupado }, { texto }) => (ocupado ? { parcial: texto } : {}), // já vem acumulado

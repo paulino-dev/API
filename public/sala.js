@@ -1,13 +1,12 @@
 import { criarChat } from './chat.js';
 import { entrarNaAplicacao } from './entrar.js';
 import { escrever } from './escrever.js';
-import { avisoDaConsulta, etapaAparece, nomeDaTela } from './sala-estado.js';
+import { avisoDaConsulta, convidar, etapaAparece, nomeDaTela } from './sala-estado.js';
 import { formatarTempo, tempoDaEtapaCorrente } from './sala-tempo.js';
 import { enderecoDaEntrada } from './volta.js';
 
 // Absoluto porque o fetch recusa endereços com credenciais, que a página pode ter recebido na URL.
-const API = `${location.origin}/_plataforma/api/sala`;
-const SESSAO = `${location.origin}/_plataforma/api/sessao`;
+const API = `${location.origin}/_plataforma/api`;
 const INTERVALO_CRIANDO_MS = 2000;
 const INTERVALO_MS = 5000;
 const LIMITE_DA_CONSULTA_MS = 10_000;
@@ -26,7 +25,8 @@ const ETAPAS = [
 const TELAS = {
   consultando: { estado: 'Consultando a sala…', semPreview: '' },
   indisponivel: { estado: 'Não foi possível consultar a sala.', semPreview: '' },
-  semSala: { estado: 'Sem sala', semPreview: 'Nenhuma sala aberta.', abrir: 'Abrir sala' },
+  semSala: { estado: 'Sem sala', semPreview: 'Nenhuma sala aberta.' },
+  outraSala: { estado: 'Você abriu outra sala neste navegador.', semPreview: '', abrir: 'Voltar para esta' },
   criando: { estado: 'Abrindo a sala', semPreview: 'A aplicação aparece aqui quando a sala ficar pronta.', encerrar: true },
   pronta: { estado: 'Pronta', semPreview: '', encerrar: true },
   pausada: { estado: 'Pausada', semPreview: 'A sala está pausada.', encerrar: true },
@@ -36,7 +36,10 @@ const TELAS = {
 const elementos = Object.fromEntries([...document.querySelectorAll('[id]')].map((elemento) => [elemento.id, elemento]));
 const linhasDasEtapas = ETAPAS.map(([etapa, nome]) => criarLinhaDaEtapa(etapa, nome));
 
-let sala; // undefined: ainda não se sabe; null: não há sala
+let sala; // a desta aba. undefined: ainda não se sabe; null: não há sala
+let trocada = false; // a sessão entrou em outra: os pedidos à aplicação e à conversa já não são desta
+let convite; // o que oferecer a quem não está em nenhuma sala
+let explicacao = ''; // por que a sala deixou de ser a da pessoa
 let acaoEmAndamento = ''; // texto mostrado no lugar do estado
 let erroDaAcao = '';
 let aviso = ''; // por que a última consulta falhou
@@ -57,13 +60,15 @@ if (window.parent !== window) {
   setTimeout(() => location.replace('/'), 1000);
 } else {
   document.querySelector('main').hidden = false;
-  elementos.abrir.addEventListener('click', () => agir('POST', 'Abrindo a sala…'));
+  elementos.abrir.addEventListener('click', aoClicarEmAbrir);
   elementos.encerrar.addEventListener('click', () => {
     elementos.confirmacao.returnValue = '';
     elementos.confirmacao.showModal();
   });
   elementos.confirmacao.addEventListener('close', () => {
-    if (elementos.confirmacao.returnValue === 'encerrar') agir('DELETE', 'Encerrando a sala…');
+    if (elementos.confirmacao.returnValue === 'encerrar') {
+      agir('Encerrando a sala…', encerrar);
+    }
   });
   elementos.sair.addEventListener('click', sair);
   elementos['ver-conversa'].addEventListener('click', () => mostrarVista('conversa'));
@@ -111,30 +116,82 @@ async function consultar() {
   let nova;
   let falha = '';
   try {
-    nova = await pedir('GET', LIMITE_DA_CONSULTA_MS);
+    nova = await consultarSala();
+    if (!nova.sala) nova.convite = convidar(await pedir('GET', 'salas', LIMITE_DA_CONSULTA_MS));
   } catch (erro) {
     falha = avisoDaConsulta(erro);
   }
   if (esta !== consultaCorrente) return; // uma ação começou depois: a resposta pode ser de antes dela
   consultaPendente = false;
   aviso = falha;
-  if (!falha) atualizarSala(nova); // na falha, fica na tela o último estado conhecido
+  if (!falha) { // na falha, fica na tela o último estado conhecido
+    ({ convite, explicacao = '' } = nova);
+    trocada = Boolean(sala && nova.sala && nova.sala.id !== sala.id);
+    if (trocada) elementos.confirmacao.close('');
+    else atualizarSala(nova.sala);
+  }
   desenhar();
   if (document.hidden) return;
   proximaConsulta = setTimeout(consultar, sala?.estado === 'criando' ? INTERVALO_CRIANDO_MS : INTERVALO_MS);
 }
 
-async function agir(metodo, descricao) {
+/** A ativa da sessão, ou null, com a explicação se ela deixou de ser da pessoa. */
+async function consultarSala() {
+  try {
+    return { sala: await pedir('GET', 'sala', LIMITE_DA_CONSULTA_MS) };
+  } catch (erro) {
+    if (erro.status !== 404) throw erro;
+    return { sala: null, explicacao: erro.message };
+  }
+}
+
+function aoClicarEmAbrir() {
+  if (trocada) return agir('Voltando para a sala…', () => entrar(sala.id));
+  if (sala) return agir('Abrindo a sala…', tentarDeNovo);
+  if (convite.salaId) return agir('Entrando na sala…', () => entrar(convite.salaId));
+  return agir('Abrindo a sala…', () => abrir(convite.projetoId));
+}
+
+async function abrir(projetoId) {
+  atualizarSala(await pedir('POST', 'salas', LIMITE_DA_ACAO_MS, { projetoId }));
+}
+
+/** A consulta que vem depois de toda ação mostra a sala. */
+async function entrar(id) {
+  try {
+    await pedir('POST', `salas/${id}/entrar`, LIMITE_DA_ACAO_MS);
+  } catch (erro) {
+    if (erro.status === 404) atualizarSala(null); // acabou: esta aba passa a mostrar a ativa
+    throw erro;
+  }
+}
+
+async function encerrar() {
+  try {
+    await pedir('DELETE', `salas/${sala.id}`, LIMITE_DA_ACAO_MS);
+  } catch (erro) {
+    if (erro.status !== 404) throw erro; // já tinha acabado
+  }
+  atualizarSala(null);
+}
+
+/** A que falhou ainda ocupa uma vaga. */
+async function tentarDeNovo() {
+  const { projetoId } = sala;
+  await encerrar();
+  await abrir(projetoId);
+}
+
+async function agir(descricao, operacao) {
   clearTimeout(proximaConsulta);
   consultaCorrente++;
   acaoEmAndamento = descricao;
   erroDaAcao = '';
   desenhar();
   try {
-    atualizarSala(await pedir(metodo, LIMITE_DA_ACAO_MS));
+    await operacao();
   } catch (erro) {
-    // 409: a sala foi aberta em outra aba, e a consulta abaixo a mostra.
-    if (erro.status !== 409) erroDaAcao = erro.status ? erro.message : 'A plataforma não respondeu. Tente de novo.';
+    erroDaAcao = erro.status ? erro.message : 'A plataforma não respondeu. Tente de novo.';
   }
   await consultar();
   acaoEmAndamento = '';
@@ -148,7 +205,7 @@ async function sair() {
   elementos.sair.disabled = true;
   erroDaAcao = '';
   try {
-    const resposta = await fetch(SESSAO, { method: 'DELETE', signal: AbortSignal.timeout(LIMITE_DA_CONSULTA_MS) });
+    const resposta = await fetch(`${API}/sessao`, { method: 'DELETE', signal: AbortSignal.timeout(LIMITE_DA_CONSULTA_MS) });
     // 401: a sessão já tinha acabado.
     if (resposta.ok || resposta.status === 401) return location.replace('/_plataforma/entrar.html');
     erroDaAcao = (await resposta.json().catch(() => undefined))?.erro;
@@ -166,9 +223,14 @@ function atualizarSala(nova) {
   sala = nova;
 }
 
-/** Devolve a sala, ou null se não houver. */
-async function pedir(metodo, limiteMs) {
-  const resposta = await fetch(API, { method: metodo, cache: 'no-store', signal: AbortSignal.timeout(limiteMs) });
+async function pedir(metodo, caminho, limiteMs, dadosDoPedido) {
+  const resposta = await fetch(`${API}/${caminho}`, {
+    method: metodo,
+    headers: dadosDoPedido && { 'Content-Type': 'application/json' },
+    body: dadosDoPedido && JSON.stringify(dadosDoPedido),
+    cache: 'no-store',
+    signal: AbortSignal.timeout(limiteMs),
+  });
   const data = Date.parse(resposta.headers.get('Date'));
   if (data) adiantamentoDoServidor = data - Date.now();
   if (resposta.status === 204) return null;
@@ -182,29 +244,35 @@ async function pedir(metodo, limiteMs) {
 }
 
 function desenhar() {
-  const nome = nomeDaTela(sala, aviso);
-  const tela = TELAS[nome];
+  const nome = nomeDaTela(sala, aviso, trocada);
+  const tela = { ...TELAS[nome] };
+  if (nome === 'semSala' && convite) {
+    tela.abrir = convite.botao;
+    if (convite.estado) Object.assign(tela, { estado: convite.estado, semPreview: '' });
+  }
   document.body.dataset.estado = nome;
   document.title = sala ? `Sala · ${sala.projetoNome}` : 'Sala';
 
-  const pronta = sala?.estado === 'pronta';
+  const pronta = estaPronta();
   elementos.vistas.hidden = elementos.chat.hidden = !pronta;
   chat.acompanhar(pronta ? sala.id : undefined);
 
   elementos.identificacao.hidden = !sala;
   escrever(elementos.projeto, sala?.projetoNome);
+  // Só o administrador recebe a branch, o commit e o motivo da falha.
+  elementos.versao.hidden = !sala?.branch;
   escrever(elementos.branch, sala?.branch);
-  escrever(elementos.commit, sala?.commit.slice(0, 7));
+  escrever(elementos.commit, sala?.commit?.slice(0, 7));
   elementos['versao-do-codigo'].hidden = !sala?.commit;
 
   escrever(elementos.estado, acaoEmAndamento || tela.estado);
-  escrever(elementos.motivo, sala?.estado === 'falhou' ? sala.motivoDaFalha : '');
+  escrever(elementos.motivo, nome === 'falhou' ? sala.motivoDaFalha : '');
   elementos.motivo.hidden = !elementos.motivo.textContent;
   // Sem sala pronta, o chat está escondido, e com ele o motivo de um pedido não ter ido.
   const erro = erroDaAcao || (pronta ? '' : chat.aviso());
   escrever(elementos.erro, erro);
   elementos.erro.hidden = !erro;
-  escrever(elementos.conexao, aviso === erroDaAcao ? '' : aviso);
+  escrever(elementos.conexao, aviso === erroDaAcao ? explicacao : aviso || explicacao);
 
   desenharBotao(elementos.abrir, Boolean(tela.abrir));
   escrever(elementos.abrir, tela.abrir);
@@ -216,6 +284,10 @@ function desenhar() {
   escrever(elementos.anuncio, textoDoAnuncio(tela));
 }
 
+function estaPronta() {
+  return sala?.estado === 'pronta' && !trocada;
+}
+
 function desenharBotao(botao, visivel) {
   botao.hidden = !visivel;
   botao.disabled = Boolean(acaoEmAndamento);
@@ -223,7 +295,7 @@ function desenharBotao(botao, visivel) {
 
 /** Também roda a cada segundo, para o tempo da etapa corrente andar entre as consultas. */
 function desenharEtapas() {
-  elementos.etapas.hidden = !['criando', 'falhou'].includes(sala?.estado);
+  elementos.etapas.hidden = trocada || !['criando', 'falhou'].includes(sala?.estado);
   if (elementos.etapas.hidden) return;
   for (const { etapa, linha, situacao } of linhasDasEtapas) {
     linha.hidden = !etapaAparece(sala, etapa);
@@ -246,7 +318,7 @@ function situacaoDaEtapa(etapa) {
 /** O iframe só é criado quando a sala fica pronta: recriá-lo perderia a página em que a pessoa está. */
 function desenharPreview(tela) {
   let quadro = elementos.preview.querySelector('iframe');
-  const salaDoPreview = sala?.estado === 'pronta' ? sala.id : undefined;
+  const salaDoPreview = estaPronta() ? sala.id : undefined;
   if (quadro?.dataset.sala !== salaDoPreview) {
     quadro?.remove();
     mudou = mudouNaCarga = false;
@@ -268,7 +340,7 @@ function desenharPreview(tela) {
 
 /** Os usuários são buscados uma vez por sala; se falhar, a próxima consulta tenta de novo. */
 function desenharDemonstracao() {
-  const id = sala?.estado === 'pronta' && sala.comDemonstracao ? sala.id : undefined;
+  const id = estaPronta() && sala.comDemonstracao ? sala.id : undefined;
   if (id === salaDaDemonstracao) return;
   salaDaDemonstracao = id;
   demonstracaoDaSala = undefined;
@@ -280,9 +352,10 @@ function desenharDemonstracao() {
 
 async function buscarUsuarios(id) {
   try {
-    const resposta = await fetch(`${API}/demonstracao?sala=${id}`, {
+    const resposta = await fetch(`${API}/sala/demonstracao?sala=${id}`, {
       cache: 'no-store', signal: AbortSignal.timeout(LIMITE_DA_CONSULTA_MS),
     });
+    if (resposta.status === 404) return; // o arquivo do projeto não pôde ser lido, e insistir não o traz
     if (!resposta.ok) throw new Error();
     const demonstracao = await resposta.json();
     if (id !== salaDaDemonstracao) return;
@@ -415,7 +488,7 @@ function recarregarPreview() {
 
 function textoDoAnuncio(tela) {
   if (acaoEmAndamento) return acaoEmAndamento;
-  if (!['criando', 'falhou'].includes(sala?.estado)) return tela.estado;
+  if (trocada || !['criando', 'falhou'].includes(sala?.estado)) return tela.estado;
   const etapas = ETAPAS.filter(([etapa]) => etapaAparece(sala, etapa));
   const posicao = etapas.findIndex(([etapa]) => etapa === sala.etapa);
   if (posicao === -1) return tela.estado;
