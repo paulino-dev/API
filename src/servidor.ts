@@ -30,6 +30,7 @@ export interface DependenciasDoServidor {
   lerDemonstracao: (caminho: string) => Demonstracao;
   usou: (salaId: string) => void; // alguém, e não uma consulta automática
   porQueNaoGuardou: (salaId: string) => string | undefined; // da sala vencida que por isso não foi encerrada
+  conferirPermissao: (projetoId: string) => Promise<unknown>; // o que a chave do GitHub pode fazer; nunca rejeita
   pastaPublica: string;
   intervaloDoComentarioMs?: number; // no SSE do chat
   limite?: LimiteDeTentativas; // de senha
@@ -174,11 +175,11 @@ export function criarServidor(d: DependenciasDoServidor): Server {
   }
 
   function rotasDaApi(recurso: string, req: IncomingMessage, res: ServerResponse, acesso: Acesso): Record<string, Metodos> {
-    const { chat, projetos, usuarios, sessoes, usou, porQueNaoGuardou, intervaloDoComentarioMs } = d;
+    const { chat, projetos, usuarios, sessoes, usou, porQueNaoGuardou, conferirPermissao, intervaloDoComentarioMs } = d;
     return {
       ...rotasDoChat({ chat, salas, acesso, usou, intervaloDoComentarioMs, lerDemonstracao }, req, res),
       ...rotasDasSalas({ salas, projetos, sessoes, conexoes, acesso, aplicacaoPronta, usou }, recurso, req, res),
-      ...rotasDaAdministracao({ salas, projetos, usuarios, chat, limite, acesso, porQueNaoGuardou }, recurso, req, res),
+      ...rotasDaAdministracao({ salas, projetos, usuarios, chat, limite, acesso, porQueNaoGuardou, conferirPermissao }, recurso, req, res),
     };
   }
 

@@ -144,9 +144,11 @@ async function procurarNosObjetos(
   return achados;
 }
 
+const CAMPO_DE_HASH = /^(tree|parent) ([0-9a-f]{40}|[0-9a-f]{64})$/;
+
 /** Tudo o que alguém escreveu nele: sem os hashes e as datas, em que um segredo curto apareceria. */
 function textoDoCommit(conteudo: string): string {
   const fim = conteudo.indexOf('\n\n');
-  const campos = conteudo.slice(0, fim).split('\n').filter((linha) => !/^(tree|parent) /.test(linha));
+  const campos = conteudo.slice(0, fim).split('\n').filter((linha) => !CAMPO_DE_HASH.test(linha));
   return [...campos.map((linha) => linha.replace(/^(author|committer) (.*) \d+ [+-]\d+$/, '$2')), conteudo.slice(fim + 2)].join('\n');
 }

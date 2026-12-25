@@ -9,7 +9,7 @@ import { lerReceita } from '../../src/receita.js';
 import { GerenteIncus } from '../../src/salas/gerente-incus.js';
 import type { GerenteDeSalas, Panorama, Sala } from '../../src/salas/gerente.js';
 import {
-  ErroDeAcesso, ErroDeCapacidade, ErroDeConsulta, ErroDeEncerramento, ErroDeEstado, ErroDeImagemBase, ErroDeRetomada, ErroDeSalaDesligada, Salas, type Limites,
+  ErroDeAcesso, ErroDeCapacidade, ErroDeConsulta, ErroDeEncerramento, ErroDeEstado, ErroDeImagemBase, ErroDeRetomada, ErroDeSalaDesligada, ErroDeSalaOcupada, Salas, type Limites,
 } from '../../src/salas/salas.js';
 import { criarCifra } from '../../src/seguranca/cifra.js';
 import { Sessoes } from '../../src/usuarios/sessoes.js';
@@ -59,8 +59,8 @@ async function criarUsuario(nome: string, papel: Usuario['papel']): Promise<Usua
   return usuario!;
 }
 
-function montar(gerente: GerenteDeSalas = new GerenteFalso(), limites: Partial<Limites> = {}, prazoDaConsultaMs?: number) {
-  const salas = new Salas({ banco, projetos, gerente, limites: { ativas: 3, total: 8, ...limites }, prazoDaConsultaMs, pastaDeDados: '/dados' });
+function montar(gerente: GerenteDeSalas = new GerenteFalso(), limites: Partial<Limites> = {}, prazoDaConsultaMs?: number, terminarEspelho?: (id: string, prazoMs: number) => Promise<void>) {
+  const salas = new Salas({ banco, projetos, gerente, limites: { ativas: 3, total: 8, ...limites }, prazoDaConsultaMs, pastaDeDados: '/dados', terminarEspelho });
   const encerradas: string[] = [];
   const avisos: string[] = [];
   salas.aoEncerrar((id) => encerradas.push(id));
@@ -152,6 +152,79 @@ describe('abrir', () => {
     }
     expect(await linhas()).toEqual([]);
     expect(registro.mock.calls.map(([, detalhe]) => detalhe)).toEqual(['incus fora do ar', 'a consulta não terminou em 50 ms']);
+  });
+});
+
+describe('a branch da sala', () => {
+  const [A, B] = ['0000000a', '0000000b'];
+
+  it('a sala guarda o repositório de que abriu, e não o que o projeto tiver depois', async () => {
+    const { salas } = montar();
+    const { id } = await salas.abrir(ana, 'demo');
+    const repositorio = async () => (await banco.consultar('SELECT repositorio FROM salas WHERE id = $1', [id]))[0];
+    expect(await repositorio()).toEqual({ repositorio: DADOS.repositorio });
+  });
+
+  it('abertas e encerradas trazem o endereço dela e o motivo do atraso', async () => {
+    for (const id of [A, B]) await inserirSala(id, ana);
+    await banco.consultar(
+      `UPDATE salas SET repositorio = 'https://github.com/exemplo/loja.git', branch_commit = 'abc', branch_erro = 'O GitHub recusou.'`,
+    );
+    await banco.consultar('UPDATE salas SET encerrada_em = now(), branch_erro = NULL WHERE id = $1', [B]);
+    const { salas } = montar(new GerenteFalso([novaSala({ id: A })]));
+    expect((await salas.abertas()).salas).toMatchObject([
+      { id: A, branchNoGithub: `https://github.com/exemplo/loja/tree/sala/${A}`, atrasoDaBranch: 'O GitHub recusou.' },
+    ]);
+    const [encerrada] = (await salas.encerradas()).salas;
+    expect(encerrada).toMatchObject({ id: B, branchNoGithub: `https://github.com/exemplo/loja/tree/sala/${B}` });
+    expect(encerrada).not.toHaveProperty('atrasoDaBranch');
+    await banco.consultar('UPDATE salas SET branch_commit = NULL');
+    expect((await salas.abertas()).salas[0]).not.toHaveProperty('branchNoGithub'); // ainda não foi criada
+  });
+
+  describe('a busca dos commits', () => {
+    async function comBuscaPresa(estado: Sala['estado'] = 'pronta') {
+      await inserirSala(A, ana);
+      const gerente = new GerenteFalso([novaSala({ id: A, estado })], { host: '10.77.0.9', porta: 80 });
+      const { salas } = montar(gerente);
+      const presa = Promise.withResolvers<'commits'>();
+      const buscar = vi.spyOn(gerente, 'guardarCommits').mockReturnValueOnce(presa.promise);
+      const busca = salas.guardarCommits(A, '/d');
+      busca.catch(() => {});
+      await vi.waitFor(() => expect(buscar).toHaveBeenCalled());
+      return { gerente, salas, presa, busca, buscar };
+    }
+
+    it('a pausa fica para a próxima conferência, e a retomada espera a vez', async () => {
+      const { gerente, salas, presa, busca } = await comBuscaPresa();
+      await salas.pausar(A);
+      expect(gerente.pausadas).toEqual([]);
+      gerente.mudar(A, 'pausada');
+      const retomada = salas.retomar(ana, A);
+      await new Promise((resolver) => setTimeout(resolver, 50));
+      expect(gerente.retomadas).toEqual([]);
+      presa.resolve('commits');
+      expect(await busca).toBe('commits');
+      await retomada;
+      expect(gerente.retomadas).toEqual([A]);
+    });
+
+    it('quem encerra não espera por ela, que é desfeita como se a sala estivesse ocupada', async () => {
+      const { gerente, salas, busca, buscar } = await comBuscaPresa();
+      await salas.encerrar(ana, A);
+      await expect(busca).rejects.toBeInstanceOf(ErroDeSalaOcupada);
+      expect(buscar.mock.calls[0]![2]!.aborted).toBe(true);
+      expect(gerente.destruidas).toEqual([A]);
+    });
+
+    it('com outra operação na sala, nem começa', async () => {
+      const { gerente, salas, presa, busca } = await comBuscaPresa();
+      await expect(salas.guardarCommits(A, '/d')).rejects.toBeInstanceOf(ErroDeSalaOcupada);
+      presa.resolve('commits');
+      await busca;
+      gerente.guardarCommits = async () => { throw new Error('git quebrou'); };
+      await expect(salas.guardarCommits(A, '/d')).rejects.toThrow('git quebrou');
+    });
   });
 });
 
@@ -896,7 +969,8 @@ describe('pausa e retomada', () => {
     async function preparar() {
       const gerente = new GerenteFalso([novaSala({ id: A, estado: 'desligada' })], DESTINO);
       await inserirSala(A, ana);
-      const { salas } = montar(gerente);
+      const terminarEspelho = vi.fn(async (_id: string, _prazoMs: number) => {});
+      const { salas } = montar(gerente, {}, undefined, terminarEspelho);
       // Com uma consulta ao banco em andamento, adiantar o relógio venceria o limite dela.
       const acesso = vi.spyOn(salas, 'podeAcessar');
       const guardar = vi.spyOn(gerente, 'guardarAlteracoes');
@@ -910,7 +984,7 @@ describe('pausa e retomada', () => {
         return pedido;
       };
       const listadas = async () => (await salas.listar(ana)).map(({ id }) => id);
-      return { gerente, salas, acesso, guardar, destruir, aguardarParada, encerrar, listadas };
+      return { gerente, salas, acesso, guardar, destruir, aguardarParada, encerrar, listadas, terminarEspelho };
     }
 
     it('guardar para em 75 s, e a remoção recebe o que falta dos 115', async () => {
@@ -925,6 +999,41 @@ describe('pausa e retomada', () => {
       expect(pedido.fim).toBe('encerrada');
       expect(guardar.mock.calls[0]![2]!.aborted).toBe(true);
       expect(destruir.mock.calls).toEqual([[A, 40_000]]);
+    });
+
+    it.each([
+      [0, 15_000, 100_000], [70_000, 15_000, 30_000], [75_000, 15_000, 25_000],
+    ])('depois de %i ms guardando, o último envio tem %i ms, e a remoção, ao menos %i', async (guardarMs, envioMs, removerMs) => {
+      const { guardar, destruir, encerrar, terminarEspelho } = await preparar();
+      guardar.mockImplementation(async () => { await dormir(guardarMs); return true; });
+      terminarEspelho.mockImplementation(async (_id, prazoMs) => {
+        expect(destruir).not.toHaveBeenCalled();
+        await dormir(prazoMs);
+      });
+      const pedido = encerrar();
+      await ate(() => guardar.mock.calls.length);
+      await passar(guardarMs);
+      await ate(() => terminarEspelho.mock.calls.length);
+      expect(terminarEspelho.mock.calls).toEqual([[A, envioMs]]);
+      await passar(envioMs);
+      await ate(() => pedido.fim);
+      expect([pedido.fim, destruir.mock.calls]).toEqual(['encerrada', [[A, removerMs]]]);
+    });
+
+    it('com a espera pela VM, o último envio só tem o que sobrar da reserva para remover; sem nada, nem começa', async () => {
+      for (const [esperaMs, envioMs] of [[25_000, 5000], [30_000, undefined]] as const) {
+        await banco.consultar('TRUNCATE sessoes, salas');
+        const { aguardarParada, guardar, encerrar, terminarEspelho } = await preparar();
+        aguardarParada.mockImplementationOnce(() => dormir(esperaMs));
+        guardar.mockImplementation(async () => { await dormir(60_000); return true; });
+        const pedido = encerrar();
+        await ate(() => aguardarParada.mock.calls.length);
+        await passar(esperaMs);
+        await ate(() => guardar.mock.calls.length);
+        await passar(60_000);
+        await ate(() => pedido.fim);
+        expect([pedido.fim, terminarEspelho.mock.calls]).toEqual(['encerrada', envioMs ? [[A, envioMs]] : []]);
+      }
     });
 
     /** Um pedido depois de `esperaMs` parado na VM, com um guardar que precisa de `guardarMs`. */
@@ -1187,6 +1296,17 @@ describe('pausa e retomada', () => {
     await salas.retomar(ana, A);
     expect(await salas.situacao(A)).toMatchObject({ pronta: { endereco: DESTINO } });
     expect(avisos).toEqual([`pausou ${A}`, `retomou ${A} pronta ${DESTINO.host}`]);
+  });
+
+  it('o último envio também acontece por prazo, depois de guardar; na que nunca ficou pronta, não', async () => {
+    const passos: string[] = [];
+    const gerente = new GerenteFalso([novaSala({ id: A, estado: 'pausada' }), novaSala({ id: B, estado: 'falhou' })]);
+    for (const id of [A, B]) await inserirSala(id, ana);
+    const { salas } = montar(gerente, {}, undefined, async (id, prazoMs) => { passos.push(`enviar ${id} ${prazoMs} ${gerente.guardadas.length}`); });
+    const destruir = gerente.destruir.bind(gerente);
+    gerente.destruir = async (id) => { passos.push(`destruir ${id}`); return destruir(id); };
+    for (const id of [A, B]) await salas.encerrarPorPrazo(id, async () => true);
+    expect(passos).toEqual([`enviar ${A} 15000 1`, `destruir ${A}`, `destruir ${B}`]);
   });
 
   it('por prazo: guarda e destrói; sem conseguir guardar, ou se alguém usou a sala enquanto isso, não', async () => {

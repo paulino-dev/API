@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -116,6 +116,20 @@ describe('tabelas', () => {
       [id],
     );
     expect(sala).toEqual({ gasto: 0, em_uso: true, encerrada_em: null });
+  });
+
+  it('a migração da branch: a sala de antes fica com o repositório do projeto, e nada pendente', async () => {
+    const daPlataforma = new URL('../../src/banco/migracoes/', import.meta.url);
+    for (const nome of readdirSync(daPlataforma).filter((nome) => nome < '004')) cpSync(new URL(nome, daPlataforma), join(pasta, nome));
+    const antes = await abrir(pasta);
+    const [{ id }] = await novoUsuario(antes, 'ana@exemplo.com');
+    await novoProjeto(antes, 'p');
+    await antes.consultar(`INSERT INTO salas (id, projeto_id, usuario_id, branch, teto_usd) VALUES ('s1', 'p', $1, 'main', 10)`, [id]);
+    const depois = await abrir();
+    expect(await depois.consultar(
+      `SELECT salas.repositorio = projetos.repositorio AS mesmo, branch_commit, branch_erro, branch_pendente, permissao_do_github
+       FROM salas JOIN projetos ON projetos.id = projeto_id`,
+    )).toEqual([{ mesmo: true, branch_commit: null, branch_erro: null, branch_pendente: false, permissao_do_github: null }]);
   });
 });
 

@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Chat } from '../chat/chat.js';
 import { lerConsulta, SEM_SESSAO } from '../chat/rotas.js';
+import { comLimite } from '../com-limite.js';
 import { lerCorpo } from '../corpo-do-pedido.js';
 import { eObjeto } from '../json.js';
 import { conferirComLimite, type LimiteDeTentativas } from '../limite-de-tentativas.js';
@@ -20,6 +21,7 @@ export interface DependenciasDaAdministracao {
   limite: LimiteDeTentativas;
   acesso: Acesso;
   porQueNaoGuardou: (salaId: string) => string | undefined; // da sala vencida que por isso não foi encerrada
+  conferirPermissao: (projetoId: string) => Promise<unknown>; // o que a chave do GitHub pode fazer; nunca rejeita
 }
 
 interface Pedido {
@@ -32,6 +34,7 @@ type Resposta = { status?: number; dados: unknown; cabecalhos?: Record<string, s
 type Tratar = (d: DependenciasDaAdministracao, pedido: Pedido) => Promise<Resposta>;
 
 const PREFIXO = 'api/admin/';
+const LIMITE_DA_PERMISSAO_MS = 5000; // a conferência continua depois, e a lista mostra o resultado quando ele chegar
 
 /** O que começa por `:` é um id. Quem deixa só o administrador chegar aqui é o servidor, pelo prefixo do endereço. */
 export const ROTAS_DA_ADMINISTRACAO: Record<string, Record<string, Tratar>> = {
@@ -49,14 +52,16 @@ export const ROTAS_DA_ADMINISTRACAO: Record<string, Record<string, Tratar>> = {
         },
       };
     },
-    async POST({ projetos }, { dados }) {
+    async POST({ projetos, conferirPermissao }, { dados }) {
       const { id } = await projetos.criar(dados as unknown as DadosDoProjeto);
+      await comLimite(LIMITE_DA_PERMISSAO_MS, () => conferirPermissao(id), () => {});
       return { status: 201, dados: { id } };
     },
   },
   'projetos/:projeto': {
-    async PATCH({ projetos }, { ids: [id], dados }) {
+    async PATCH({ projetos, conferirPermissao }, { ids: [id], dados }) {
       await projetos.alterar(id!, dados);
+      await comLimite(LIMITE_DA_PERMISSAO_MS, () => conferirPermissao(id!), () => {});
     },
   },
   'projetos/:projeto/clientes/:usuario': {
@@ -195,10 +200,11 @@ async function conferirSenhaAtual({ usuarios, limite, acesso }: DependenciasDaAd
 /** Campo a campo, como na lista do cliente. O que for `undefined` não vai na resposta. */
 function paraTela(sala: SalaAberta, usuario: Usuario, naoGuardou: string | undefined) {
   const { id, projetoId, projetoNome, donoId, donoNome, estado, branch, commit, motivoDaFalha, criadaEm, usadaEm, tetoUsd, gastoUsd } = sala;
+  const { branchNoGithub, atrasoDaBranch } = sala;
   return {
     id, projetoId, projetoNome, donoNome, minha: donoId === usuario.id, estado, branch, commit, motivoDaFalha, criadaEm, usadaEm, tetoUsd, gastoUsd,
     ...(donoId === undefined && { semDono: true }),
-    naoGuardou,
+    naoGuardou, branchNoGithub, atrasoDaBranch,
   };
 }
 

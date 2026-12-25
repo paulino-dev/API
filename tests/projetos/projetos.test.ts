@@ -297,3 +297,48 @@ describe('clientes do projeto', () => {
     }
   });
 });
+
+describe('o acesso ao GitHub', () => {
+  const REPOSITORIO_NOVO = 'https://github.com/exemplo/outra.git';
+  const permissao = async () => (await projetos.listar())[0]!.permissaoDoGithub;
+
+  it('o projeto e a chave dele, lidos de uma vez; sem a chave, diz o que falta', async () => {
+    await projetos.criar({ ...DADOS, github: CHAVES.github });
+    expect(await projetos.acessoAoGithub('loja')).toEqual({ projeto: { ...DADOS, ativo: true }, chave: CHAVES.github });
+    await projetos.criar({ ...DADOS, id: 'sem' });
+    await expect(projetos.acessoAoGithub('sem')).rejects.toThrow('Falta cadastrar no projeto "sem": a chave do GitHub.');
+    await expect(projetos.acessoAoGithub('nada')).rejects.toBeInstanceOf(ErroDeProjeto);
+  });
+
+  it('a permissão conferida fica guardada, e uma conferência que não deu certo não apaga o que se sabia', async () => {
+    await projetos.criar({ ...DADOS, ...CHAVES });
+    expect(await permissao()).toBeUndefined();
+    const perguntar = vi.fn(async () => 'desconhecida' as const);
+    expect(await projetos.conferirPermissao('loja', perguntar)).toEqual({ agora: 'desconhecida' });
+    expect(perguntar).toHaveBeenCalledWith(DADOS.repositorio, CHAVES.github);
+    expect(await projetos.conferirPermissao('loja', async () => 'so-le')).toEqual({ antes: 'desconhecida', agora: 'so-le' });
+    expect(await projetos.conferirPermissao('loja', perguntar)).toEqual({ antes: 'so-le', agora: 'so-le' });
+    expect(await permissao()).toBe('so-le');
+  });
+
+  it('chave ou repositório novos: a permissão volta a ser desconhecida, e a resposta sobre a anterior não vale', async () => {
+    await projetos.criar({ ...DADOS, ...CHAVES });
+    await projetos.conferirPermissao('loja', async () => 'grava');
+    await projetos.alterar('loja', { nome: 'Outro nome' });
+    expect(await permissao()).toBe('grava');
+    for (const mudanca of [{ github: 'ghp_nova' }, { repositorio: REPOSITORIO_NOVO, github: 'ghp_outra' }]) {
+      const conferencia = await projetos.conferirPermissao('loja', async () => {
+        await projetos.alterar('loja', mudanca); // trocada enquanto o GitHub respondia
+        return 'grava';
+      });
+      expect(conferencia.agora).toBeUndefined();
+      expect(await permissao()).toBeUndefined();
+      await projetos.conferirPermissao('loja', async () => 'grava');
+    }
+  });
+
+  it('sem chave, ou sem projeto, não pergunta nada', async () => {
+    await projetos.criar(DADOS);
+    for (const id of ['loja', 'nada']) expect(await projetos.conferirPermissao(id, () => expect.unreachable())).toEqual({});
+  });
+});

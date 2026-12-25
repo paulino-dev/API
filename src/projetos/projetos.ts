@@ -2,6 +2,7 @@ import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { join, posix, sep } from 'node:path';
 import type { Banco } from '../banco/banco.js';
 import { lerDemonstracao } from '../demonstracao.js';
+import type { Permissao } from '../github/acesso.js';
 import { modeloTemPreco } from '../portao/precos.js';
 import { lerReceita, type Receita } from '../receita.js';
 import type { Cifra } from '../seguranca/cifra.js';
@@ -22,7 +23,10 @@ export interface Projeto {
 }
 
 /** De cada chave, só o final, como "…ab12": o bastante para saber qual está cadastrada. */
-export interface ProjetoParaAdmin extends Projeto { chaves: { github?: string; anthropic?: string } }
+export interface ProjetoParaAdmin extends Projeto {
+  chaves: { github?: string; anthropic?: string };
+  permissaoDoGithub?: Permissao;      // falta até a chave ser conferida
+}
 
 export interface DadosDoProjeto extends Omit<Projeto, 'ativo' | 'dadosFicticios' | 'demonstracao'> {
   ativo?: boolean;                    // ao criar, verdadeiro
@@ -44,12 +48,12 @@ type Linha = Omit<Projeto, 'dadosFicticios' | 'demonstracao' | 'tetoPorSalaUsd'>
   demonstracao: string | null;
   tetoPorSalaUsd: string;             // o `pg` devolve numeric como texto
 };
-type LinhaComChaves = Linha & { github: string | null; anthropic: string | null };
+type LinhaComChaves = Linha & { github: string | null; anthropic: string | null; permissao: Permissao | null };
 
 const COLUNAS = `projetos.id, projetos.nome, projetos.repositorio, projetos.branch, projetos.receita, projetos.modelo,
   projetos.teto_por_sala_usd AS "tetoPorSalaUsd", projetos.dados_ficticios AS "dadosFicticios", projetos.demonstracao,
   projetos.ativo`;
-const COLUNAS_DAS_CHAVES = 'projetos.chave_do_github AS github, projetos.chave_da_anthropic AS anthropic';
+const COLUNAS_DAS_CHAVES = 'projetos.chave_do_github AS github, projetos.chave_da_anthropic AS anthropic, projetos.permissao_do_github AS permissao';
 const ORDEM = 'ORDER BY lower(projetos.nome), projetos.id';
 
 const OBRIGATORIOS = ['id', 'nome', 'repositorio', 'branch', 'receita', 'modelo', 'tetoPorSalaUsd'] as const;
@@ -93,7 +97,9 @@ export class Projetos {
     if (d.id !== undefined && d.id !== id) {
       throw new ErroDeProjeto('O id não pode mudar: ele faz parte do nome das salas e da imagem base.', 'id');
     }
-    const valores = this.conferir(d);
+    const conferidos = this.conferir(d);
+    const outroAcesso = conferidos.chave_do_github !== undefined || conferidos.repositorio !== undefined;
+    const valores = { ...conferidos, ...(outroAcesso && { permissao_do_github: null }) }; // a que se sabia era do acesso anterior
     const colunas = Object.keys(valores);
     return this.banco.transacao(async (banco) => {
       // A trava mantém a receita e os dados fícticios coerentes entre duas alterações ao mesmo tempo.
@@ -127,8 +133,9 @@ export class Projetos {
     const linhas = await this.banco.consultar<LinhaComChaves>(
       `SELECT ${COLUNAS}, ${COLUNAS_DAS_CHAVES} FROM projetos ${ORDEM}`,
     );
-    return linhas.map(({ github, anthropic, ...linha }) => ({
+    return linhas.map(({ github, anthropic, permissao, ...linha }) => ({
       ...paraProjeto(linha),
+      ...(permissao !== null && { permissaoDoGithub: permissao }),
       chaves: {
         ...(github !== null && { github: this.finalDaChave(github) }),
         ...(anthropic !== null && { anthropic: this.finalDaChave(anthropic) }),
@@ -161,6 +168,30 @@ export class Projetos {
       throw new ErroDeProjeto(`Falta cadastrar no projeto "${id}": ${faltam.join(' e ')}.`);
     }
     return { github: this.cifra.decifrar(github), anthropic: this.cifra.decifrar(anthropic) };
+  }
+
+  /** Só para enviar as salas: lidos de uma vez, a chave é a deste repositório. */
+  async acessoAoGithub(id: string): Promise<{ projeto: Projeto; chave: string }> {
+    const linha = await this.ler(id);
+    if (!linha) throw naoEncontrado();
+    if (linha.github === null) throw new ErroDeProjeto(`Falta cadastrar no projeto "${id}": a chave do GitHub.`);
+    return { projeto: paraProjeto(linha), chave: this.cifra.decifrar(linha.github) };
+  }
+
+  /** Guarda o que `perguntar` responder. Sem `agora`, não há o que conferir, ou a chave foi trocada nesse meio-tempo. */
+  async conferirPermissao(
+    id: string, perguntar: (repositorio: string, chave: string) => Promise<Permissao>,
+  ): Promise<{ antes?: Permissao; agora?: Permissao }> {
+    const linha = await this.ler(id);
+    if (!linha || linha.github === null) return {};
+    const resposta = await perguntar(linha.repositorio, this.cifra.decifrar(linha.github));
+    // Cifrada de novo, até a mesma chave fica diferente. Sem resposta do GitHub, vale o que já se sabia.
+    const [gravada] = await this.banco.consultar<{ permissao: Permissao }>(
+      `UPDATE projetos SET permissao_do_github = CASE WHEN $2 = 'desconhecida' THEN coalesce(permissao_do_github, $2) ELSE $2 END
+       WHERE id = $1 AND repositorio = $3 AND chave_do_github = $4 RETURNING permissao_do_github AS permissao`,
+      [id, resposta, linha.repositorio, linha.github],
+    );
+    return { ...(linha.permissao !== null && { antes: linha.permissao }), ...(gravada && { agora: gravada.permissao }) };
   }
 
   async vincular(id: string, usuarioId: string): Promise<void> {
@@ -369,7 +400,7 @@ function exigirRepositorio(valor: unknown): string {
 }
 
 /** Para o GitHub, maiúsculas e o `.git` do fim não mudam o repositório. Os dois já passaram por `exigirRepositorio`. */
-function mesmoRepositorio(a: string, b: string): boolean {
+export function mesmoRepositorio(a: string, b: string): boolean {
   const normalizar = (repositorio: string) => repositorio.toLowerCase().replace(/\.git$/, '');
   return normalizar(a) === normalizar(b);
 }

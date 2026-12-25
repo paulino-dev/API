@@ -49,6 +49,12 @@ export class GerenteFalso implements GerenteDeSalas {
     this.guardadas.push({ id, destino });
     return true;
   }
+  commitsGuardados: { id: string; destino: string }[] = [];
+  async guardarCommits(id: string, destino: string, _desistir?: AbortSignal): Promise<'commits' | 'nada' | undefined> {
+    if (!['pronta', 'pausada', 'desligada'].includes(this.salas.find((sala) => sala.id === id)?.estado ?? '')) return undefined;
+    this.commitsGuardados.push({ id, destino });
+    return 'commits';
+  }
   mudar(id: string, estado: EstadoDaSala) {
     this.salas = this.salas.map((sala) => (sala.id === id ? { ...sala, estado } : sala));
   }

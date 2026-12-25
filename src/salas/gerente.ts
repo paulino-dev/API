@@ -43,6 +43,8 @@ export interface GerenteDeSalas {
   // O que mudou no código, em `destino`. `false` se nada mudou; `undefined` se a sala nunca ficou pronta, ou acabou. A pausada continua pausada, e a desligada,
   // desligada, a não ser que se desista: quem desiste vai destruir a sala.
   guardarAlteracoes(id: string, destino: string, desistir?: AbortSignal): Promise<boolean | undefined>;
+  // O que foi publicado nela, num bundle em `destino`; com 'nada', o arquivo fica vazio. No resto, como `guardarAlteracoes`.
+  guardarCommits(id: string, destino: string, desistir?: AbortSignal): Promise<'commits' | 'nada' | undefined>;
   // Não lança quando a sala já não existe. Se passar do limite, ou falhar, ela continua listada e pode-se repetir.
   destruir(id: string, limiteMs?: number): Promise<void>;
   endereco(id: string): Promise<Endereco | undefined>; // só para sala 'pronta'

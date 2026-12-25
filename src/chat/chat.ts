@@ -9,6 +9,7 @@ export interface DependenciasDoChat {
   conectar: (sala: Sala, endereco: Endereco) => ClienteDoAgente;
   contas: Pick<Portao, 'conta' | 'fecharConta'>;
   usou?: (salaId: string) => void; // um pedido enviado daqui foi aceito, ou terminou
+  aoMudarCodigo?: (salaId: string) => void; // uma publicação ou um "desfazer" acabou de chegar
   limiteDoHistorico?: number; // por sala, em bytes
   esperaDaReposicaoMs?: number;
 }
@@ -193,6 +194,7 @@ export class Chat {
         if (evento.n > conversa.recebido) {
           conversa.recebido = evento.n;
           this.anotarAndamento(salaId, conversa, evento);
+          if (evento.tipo === 'publicada' || evento.tipo === 'desfeita') protegido(() => this.d.aoMudarCodigo?.(salaId));
           return this.guardar(salaId, conversa, evento);
         }
         // O serviço só manda o que vem depois do último: ele perdeu os dados e recomeçou a contagem.
@@ -311,11 +313,11 @@ function avisarDaConexao(tela: Tela, conectado: boolean): void {
   protegido(() => tela.avisos.conexao?.(conectado));
 }
 
-/** Uma tela com defeito não pode atrapalhar as outras. */
+/** Uma tela com defeito não pode atrapalhar as outras, nem quem é avisado de uma mudança. */
 function protegido(acao: () => void): void {
   try {
     acao();
   } catch (erro) {
-    console.error('Falha ao entregar um evento à tela:', erro);
+    console.error('Falha ao entregar um evento:', erro);
   }
 }

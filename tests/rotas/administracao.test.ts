@@ -91,6 +91,7 @@ async function subir(gerente = new GerenteFalso(), outras: Partial<DependenciasD
   const salas = new Salas({ banco, projetos, gerente, limites: { ativas: 3, total: 8 }, pastaDeDados });
   const servidor = criarServidor({
     salas, projetos, usuarios, sessoes, usou: () => {}, porQueNaoGuardou: () => undefined, verificarProntidao: async () => 200,
+    conferirPermissao: async () => undefined,
     lerDemonstracao: () => { throw new Error('sem demonstração'); }, pastaPublica: join(raiz, 'public'),
     chat: new Chat({ pastaDeDados, contas: new ContasFalsas(), conectar: () => { throw new Error('sem agente'); } }), ...outras,
   });
@@ -225,6 +226,25 @@ describe('projetos', () => {
     });
     for (const chave of Object.values(CHAVES)) expect(JSON.stringify([criado, lista])).not.toContain(chave);
   });
+
+  it('cadastrar e editar conferem o que a chave do GitHub pode fazer, e a lista já traz', async () => {
+    const conferirPermissao = vi.fn(async (id: string) => (await projetos.conferirPermissao(id, async () => 'so-le')).agora);
+    const { pedir } = await subir(undefined, { conferirPermissao });
+    await pedir('POST', 'projetos', NOVO);
+    await pedir('PATCH', 'projetos/demo', { github: 'ghp_outra' });
+    expect(conferirPermissao.mock.calls).toEqual([['novo'], ['demo']]);
+    const { dados } = await pedir('GET', 'projetos');
+    expect(dados.projetos.map((projeto: { permissaoDoGithub: string }) => projeto.permissaoDoGithub)).toEqual(['so-le', 'so-le']);
+    expect((await pedir('PATCH', 'projetos/demo', { modelo: 'inventado' })).status).toBe(400);
+    expect(conferirPermissao).toHaveBeenCalledTimes(2);
+  });
+
+  it('o GitHub que demora não segura quem salvou', async () => {
+    const { pedir } = await subir(undefined, { conferirPermissao: () => new Promise(() => {}) });
+    const inicio = performance.now();
+    expect((await pedir('PATCH', 'projetos/demo', { nome: 'Outro' })).status).toBe(204);
+    expect(performance.now() - inicio).toBeLessThan(8000);
+  }, 20_000);
 
   it('a chave curta não é revelada pelo final', async () => {
     const { pedir } = await subir();
@@ -443,6 +463,16 @@ describe('salas', () => {
     expect(porId[B]).toMatchObject({ estado: 'pausada', naoGuardou: 'O git falhou.' });
     expect(porId.ccccccc3).toMatchObject({ semDono: true });
     expect(dados).toMatchObject({ encerradas: [], haMais: false, semIncus: false });
+  });
+
+  it('a branch no GitHub e o motivo do atraso vão nas abertas e nas encerradas', async () => {
+    const gerente = new GerenteFalso([novaSala({ id: A }), novaSala({ id: B })]);
+    const { pedir } = await subir(gerente);
+    await banco.consultar(`UPDATE salas SET repositorio = 'https://github.com/exemplo/loja.git', branch_commit = 'abc', branch_erro = 'O GitHub recusou.'`);
+    await pedir('DELETE', `/_plataforma/api/salas/${B}`);
+    const { dados } = await pedir('GET', 'salas');
+    const daBranch = (id: string) => ({ id, branchNoGithub: `https://github.com/exemplo/loja/tree/sala/${id}`, atrasoDaBranch: 'O GitHub recusou.' });
+    expect([dados.abertas, dados.encerradas]).toMatchObject([[daBranch(A)], [daBranch(B)]]);
   });
 
   it('com o Incus fora do ar, a lista vem do banco e diz que falta a situação', async () => {

@@ -42,14 +42,19 @@ export function conter(executor: Executor, prazoMs: number, arquivos?: Arquivos)
     }, prazoMs);
 }
 
+/** O mesmo conteúdo passaria do limite de novo. */
+export function passouDoLimite(erro: string): boolean {
+  return LIMITE_NOSSO.test(erro);
+}
+
 /** O defeito é do conteúdo, e não de um limite nosso nem da máquina. */
 export function eDoConteudo({ erro }: Resultado): boolean {
-  return !LIMITE_NOSSO.test(erro) && !FALTA_DA_MAQUINA.test(erro);
+  return !passouDoLimite(erro) && !FALTA_DA_MAQUINA.test(erro);
 }
 
 export function exigir({ codigo, saida, erro }: Resultado): string {
   if (codigo === 0) return saida;
-  if (LIMITE_NOSSO.test(erro)) throw grandeDemais(erro.trim());
+  if (passouDoLimite(erro)) throw grandeDemais(erro.trim());
   throw new Error(erro.trim() || `código ${codigo}`);
 }
 

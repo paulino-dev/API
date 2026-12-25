@@ -43,6 +43,21 @@ describe('projetos', () => {
     expect(montar({ chaves: {} }).avisos).toEqual(['Falta cadastrar a chave do GitHub e a chave da Anthropic.']);
   });
 
+  it('diz se as alterações vão para o GitHub', () => {
+    const envia = montar({ permissaoDoGithub: 'grava' });
+    expect(envia.linhas.at(-1)).toMatch(/^Envia as alterações para o GitHub\. .*automações/);
+    expect(envia.avisos).toEqual([]);
+    const soLe = montar({ permissaoDoGithub: 'so-le' });
+    expect(soLe.linhas.at(-1)).toBe(
+      'A chave só lê: as alterações ficam na plataforma. Para enviá-las, dê a ela a permissão Contents: Read and write.',
+    );
+    expect(soLe.avisos).toEqual([]); // pode ser de propósito
+    expect(montar({ permissaoDoGithub: 'recusada' }).avisos).toEqual([expect.stringContaining('recusou a chave')]);
+    expect(montar({ permissaoDoGithub: 'desconhecida' }).avisos).toEqual([expect.stringContaining('Não foi possível conferir')]);
+    expect(montar({ permissaoDoGithub: 'recusada', ativo: false }).avisos).toEqual([]);
+    expect(montar({ permissaoDoGithub: undefined })).toEqual(montar());
+  });
+
   it('a dica do campo da chave diz o que acontece se ele ficar vazio', () => {
     expect(dicaDaChave('…ab12')).toBe('Cadastrada, termina em ab12. Deixe vazio para manter.');
     expect(dicaDaChave('…')).toBe('Cadastrada. Deixe vazio para manter.');
@@ -126,6 +141,18 @@ describe('salas', () => {
     expect(item.avisos).toEqual([]);
     expect(montarEncerradas([{ ...sala, encerradaEm: '2026-12-25T11:30:00Z', semCopia: true }])[0]!.avisos)
       .toEqual(['Não foi possível guardar uma cópia das alterações do código.']);
+  });
+
+  it('a branch no GitHub vira um link, e o atraso, um aviso, na aberta e na encerrada', () => {
+    const branchNoGithub = 'https://github.com/exemplo/loja/tree/sala/aaaaaaa1';
+    const encerrada = (campos: object) => montarEncerradas([{ ...sala, encerradaEm: '2026-12-25T11:30:00Z', ...campos }])[0]!;
+    for (const montarUma of [montar, encerrada]) {
+      expect(montarUma({ branchNoGithub })).toMatchObject({ acoes: expect.arrayContaining(['verBranch', 'conversa']), avisos: [] });
+      expect(montarUma({ branchNoGithub, atrasoDaBranch: 'O GitHub recusou.' }).avisos).toEqual(['A branch no GitHub está atrasada: O GitHub recusou.']);
+      const semBranch = montarUma({ atrasoDaBranch: 'O GitHub recusou.' });
+      expect(semBranch.avisos).toEqual(['As alterações ainda não estão no GitHub: O GitHub recusou.']);
+      expect(semBranch.acoes).not.toContain('verBranch');
+    }
   });
 
   it('a pergunta do encerramento diz de quem é a sala', () => {

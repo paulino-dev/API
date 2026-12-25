@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { executarProcesso, type Executor } from '../../src/comando.js';
-import { BUNDLE, enviarBranch, ErroDeEnvio, type Envio } from '../../src/github/branch-da-sala.js';
+import { branchExiste, BUNDLE, enviarBranch, ErroDeEnvio, limparEnvios, type Envio } from '../../src/github/branch-da-sala.js';
 import { Quarentena } from '../../src/github/quarentena.js';
 import { recusarSegredos } from '../../src/github/segredos.js';
 import type { Projeto } from '../../src/projetos/projetos.js';
@@ -308,6 +308,18 @@ describe('enviarBranch', () => {
       await semBranch();
     });
 
+    it.each(['tree', 'parent'])('recusa numa linha a mais do commit que imite a do campo %s', async (campo) => {
+      const arvore = await naVm('rev-parse', 'HEAD^{tree}');
+      const pessoa = 'sala <sala@sala.invalid> 1766600000 +0000';
+      const arquivo = join(raiz, 'commit');
+      writeFileSync(arquivo, `tree ${arvore}\nparent ${origem}\nauthor ${pessoa}\ncommitter ${pessoa}\n${campo} ${SEGREDO}\n\nmuda\n`);
+      const commit = await naVm('hash-object', '-w', '-t', 'commit', '--literally', arquivo);
+      const quarentena = new Quarentena(executarProcesso, mkdtempSync(join(raiz, 'quarentena-')));
+      await quarentena.criar(join(vm, '.git/objects'));
+      await expect(recusarSegredos(quarentena, origem, [commit], [SEGREDO])).rejects.toThrow('segredo de teste');
+      await recusarSegredos(quarentena, origem, [commit], [arvore, origem]); // os hashes dos campos de verdade não contam
+    });
+
     it('recusa no nome e no e-mail de quem assina o commit', async () => {
       writeFileSync(join(vm, 'a.txt'), 'a');
       await naVm('add', '-A');
@@ -484,6 +496,40 @@ describe('enviarBranch', () => {
     const erro = await falhar({}, executor);
     expect(erro).toMatchObject({ definitivo, message: expect.stringContaining(trecho) });
     for (const valor of [CHAVE, CHAVE_CODIFICADA]) expect(tudoDe(erro)).not.toContain(valor);
+  });
+
+  it.each([
+    'fatal: Out of memory, malloc failed (tried to allocate 3000000000 bytes)',
+    'error: pack-objects died of signal 24',
+    'Processo "prlimit" encerrado pelo sinal SIGXCPU',
+  ])('passar dos nossos limites no envio é definitivo: %s', async (resposta) => {
+    const { executor } = comGithubLocal((linha) => (linha.includes(' push ') ? resposta : undefined));
+    expect(await falhar({}, executor)).toMatchObject({ definitivo: true, message: expect.stringContaining('grandes demais') });
+    // O mesmo dito pelo GitHub é um problema dele, que passa.
+    const remoto = comGithubLocal((linha) => (linha.includes(' push ') ? `remote: ${resposta}` : undefined));
+    expect((await falhar({}, remoto.executor)).definitivo).toBe(false);
+  });
+
+  it('diz se a branch da sala existe no GitHub, sem confundi-la com outra', async () => {
+    const existe = (executor = comGithubLocal().executor) => branchExiste(executor, projeto, SALA, CHAVE, dados);
+    expect(await existe()).toBe(false);
+    await publicar('a.txt', 'a');
+    await enviar({ bundle: await tirarBundle() });
+    expect(await existe()).toBe(true);
+    expect(await branchExiste(comGithubLocal().executor, projeto, 'ffffffff', CHAVE, dados)).toBe(false);
+    const fora = comGithubLocal(() => `fatal: Could not resolve host ${CHAVE}`);
+    const erro = await existe(fora.executor).then(() => expect.unreachable(), (motivo: Error) => motivo);
+    expect(erro).toMatchObject({ definitivo: false });
+    expect(tudoDe(erro)).not.toContain(CHAVE);
+    expect(fora.chamadas[0]!.linha).toMatch(/^prlimit .* ls-remote /);
+  });
+
+  it('na subida, apaga só as pastas de envio que uma queda deixou', async () => {
+    for (const nome of ['envio-abc123', 'loja-abc123']) mkdirSync(join(dados, 'tmp', nome, 'objects'), { recursive: true });
+    await limparEnvios(dados);
+    expect(readdirSync(join(dados, 'tmp'))).toEqual(['loja-abc123']);
+    rmSync(join(dados, 'tmp'), { recursive: true });
+    await limparEnvios(dados); // numa instalação nova, a pasta ainda não existe
   });
 
   it('uma branch chamada "sala" no repositório impede o envio em definitivo', async () => {

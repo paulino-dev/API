@@ -2,8 +2,9 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
-import { gravarAlteracoes } from '../../src/salas/alteracoes.js';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ErroDeEnvio } from '../../src/github/erro-de-envio.js';
+import { gravarAlteracoes, gravarCommits } from '../../src/salas/alteracoes.js';
 import type { ClienteIncus } from '../../src/salas/incus.js';
 
 let pasta: string;
@@ -63,4 +64,75 @@ it('a configuração do git da sala não muda o patch nem executa nada, e ele se
 
   git(original, 'apply', '--index', destino);
   expect(git(original, 'write-tree')).toBe(git(sala, 'rev-parse', 'HEAD^{tree}'));
+});
+
+describe('os commits da sala', () => {
+  let sala: string;
+  let destino: string;
+  const head = () => git(sala, 'rev-parse', 'HEAD').trim();
+  function publicar(conteudo: string) {
+    writeFileSync(join(sala, 'a.txt'), conteudo);
+    git(sala, 'add', '-A');
+    git(sala, 'commit', '-qm', conteudo);
+  }
+  beforeEach(() => {
+    sala = join(pasta, 'sala');
+    destino = join(pasta, 'dados', 'commits.bundle');
+    git(pasta, 'init', '-q', '-b', 'main', sala);
+    publicar('início');
+    git(sala, 'update-ref', 'refs/sala/inicio', 'HEAD');
+  });
+
+  it('a sala de antes ganha a origem, igual ao início; sem nada publicado, o arquivo fica vazio', async () => {
+    expect(await gravarCommits(incusDaqui(sala), 'n', destino)).toBe('nada');
+    expect(readFileSync(destino, 'utf8')).toBe('');
+    expect(git(sala, 'rev-parse', 'refs/sala/origem').trim()).toBe(head());
+  });
+
+  it('traz o que foi publicado desde a origem, que não muda, e volta a vazio quando tudo é desfeito', async () => {
+    git(sala, 'update-ref', 'refs/sala/origem', 'HEAD');
+    const origem = head();
+    publicar('ajuste');
+    git(sala, 'update-ref', 'refs/sala/inicio', 'HEAD'); // o início não é a origem quando a receita tem ajuste
+    publicar('um');
+    expect(await gravarCommits(incusDaqui(sala), 'n', destino)).toBe('commits');
+    expect(git(sala, 'bundle', 'list-heads', destino)).toBe(`${head()} HEAD\n`);
+    expect(git(sala, 'rev-parse', 'refs/sala/origem').trim()).toBe(origem);
+    git(sala, 'reset', '-q', '--hard', origem);
+    expect(await gravarCommits(incusDaqui(sala), 'n', destino)).toBe('nada');
+    expect(readFileSync(destino, 'utf8')).toBe('');
+  });
+
+  it('a falha do git na VM não é tomada por "nada", e a cópia anterior continua', async () => {
+    publicar('um');
+    await gravarCommits(incusDaqui(sala), 'n', destino);
+    const antes = readFileSync(destino);
+    rmSync(join(sala, '.git/HEAD'));
+    await expect(gravarCommits(incusDaqui(sala), 'n', destino)).rejects.toThrow();
+    expect(readFileSync(destino)).toEqual(antes);
+  });
+
+  it('a busca de que se desistiu, se terminar depois, não troca a cópia que veio em seguida', async () => {
+    const desistencia = new AbortController();
+    const { promise: livre, resolve: soltar } = Promise.withResolvers<void>();
+    const lento = {
+      gravarSaida: async (_n: string, _c: string, arquivo: string) => { writeFileSync(arquivo, 'velho'); await livre; },
+    } as unknown as ClienteIncus;
+    const velha = gravarCommits(lento, 'n', destino, desistencia.signal);
+    velha.catch(() => {});
+    desistencia.abort();
+    publicar('um');
+    await gravarCommits(incusDaqui(sala), 'n', destino);
+    const nova = readFileSync(destino);
+    soltar();
+    await expect(velha).rejects.toThrow();
+    expect(readFileSync(destino)).toEqual(nova);
+  });
+
+  it('o que passa do limite é uma falha definitiva', async () => {
+    const cheio = { gravarSaida: async () => { throw new Error('Falha no comando: A saída de "incus" passou de 52428800 bytes'); } };
+    const erro = await gravarCommits(cheio as unknown as ClienteIncus, 'n', destino).then(() => expect.unreachable(), (motivo) => motivo);
+    expect(erro).toBeInstanceOf(ErroDeEnvio);
+    expect(erro).toMatchObject({ definitivo: true, message: expect.stringContaining('grandes demais') });
+  });
 });

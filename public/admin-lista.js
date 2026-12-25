@@ -2,7 +2,7 @@ import { escrever } from './escrever.js';
 
 /**
  * Desenha os itens de `admin-estado.js` numa lista. Cada um mantém o elemento dele: recriá-lo tiraria o foco de quem usa o
- * teclado. `acoes`: pelo nome, `{ rotulo, agir }` ou, se for um link, `{ rotulo, endereco }`; recebem o dado que gerou o item.
+ * teclado. `acoes`: pelo nome, `{ rotulo, agir }` ou, se for um link, `{ rotulo, endereco, outraAba }`; recebem o dado que gerou o item.
  * `titulo`: recebe o foco se o item que o tinha sair da lista.
  */
 export function criarLista({ lista, titulo, acoes, copiar, distinguir = () => '' }) {
@@ -73,8 +73,8 @@ export function criarLista({ lista, titulo, acoes, copiar, distinguir = () => ''
       }
       for (const nome of nomes) {
         if (item.botoes.has(nome)) continue;
-        const { rotulo, agir, endereco } = acoes[nome];
-        item.botoes.set(nome, endereco ? criarLink(rotulo, endereco(item.dado)) : criarBotao(rotulo, () => agir(item.dado)));
+        const { rotulo, agir, endereco, outraAba } = acoes[nome];
+        item.botoes.set(nome, endereco ? criarLink(rotulo, endereco(item.dado), outraAba) : criarBotao(rotulo, () => agir(item.dado)));
       }
       const comFoco = document.activeElement;
       item.acoes.append(...nomes.map((nome) => item.botoes.get(nome)));
@@ -102,9 +102,10 @@ function criarBotao(rotulo, aoClicar) {
   return botao;
 }
 
-function criarLink(rotulo, endereco) {
+function criarLink(rotulo, endereco, outraAba) {
   const link = criar('a', 'botao');
   link.href = endereco;
+  if (outraAba) Object.assign(link, { target: '_blank', rel: 'noopener' });
   link.append(rotulo, criar('span', 'so-leitor'));
   return link;
 }

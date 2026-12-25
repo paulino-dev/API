@@ -19,11 +19,13 @@ export interface SalaDoUsuario extends Sala {
   gastoUsd: number;
   comDadosFicticios: boolean;
   demonstracao?: string;              // caminho do arquivo do projeto
+  branchNoGithub?: string;            // o endereço da branch da sala; falta se ela não foi criada
+  atrasoDaBranch?: string;            // por que ela não tem o que está na sala
 }
 
 /** Para o administrador. Sem `estado`, o Incus não pôde ser consultado, ou está criando ou removendo a instância. */
 export type SalaAberta = Omit<SalaDoUsuario, 'estado'> & { estado?: Sala['estado'] };
-export type SalaEncerrada = Pick<SalaDoUsuario, 'id' | 'projetoNome' | 'donoNome' | 'branch' | 'commit' | 'criadaEm' | 'tetoUsd' | 'gastoUsd'> &
+export type SalaEncerrada = Pick<SalaDoUsuario, 'id' | 'projetoNome' | 'donoNome' | 'branch' | 'commit' | 'criadaEm' | 'tetoUsd' | 'gastoUsd' | 'branchNoGithub' | 'atrasoDaBranch'> &
   { encerradaEm: string; semCopia?: boolean }; // sem cópia: as alterações do código não puderam ser guardadas
 
 /** O que foi feito das alterações do código da sala encerrada. */
@@ -77,6 +79,12 @@ export class ErroAoGuardar extends Error {
     super(causa instanceof Error ? causa.message : String(causa), { cause: causa });
   }
 }
+/** Outra operação está mexendo na sala, ou chegou querendo mexer. */
+export class ErroDeSalaOcupada extends Error {
+  constructor() {
+    super('A sala está ocupada com outra operação.');
+  }
+}
 /** A mensagem pode ir para a tela, ao lado do campo. */
 export class ErroDeTeto extends Error {}
 export class ErroDeConsulta extends Error {
@@ -92,6 +100,7 @@ export interface DependenciasDasSalas {
   limites: Limites;
   pastaDeDados: string;
   prazoDaConsultaMs?: number;         // ao Incus
+  terminarEspelho?: (id: string, prazoMs: number) => Promise<void>; // o último envio da branch; nunca rejeita nem passa do prazo
 }
 
 interface Linha {
@@ -108,6 +117,9 @@ interface Linha {
   usadaEm: Date;
   encerradaEm: Date | null;
   guardou: Guardou;
+  repositorio: string | null;
+  branchCommit: string | null;
+  branchErro: string | null;
   tetoUsd: string;                    // o `pg` devolve numeric como texto
   gastoUsd: string;
 }
@@ -125,6 +137,7 @@ const PRAZO_PARA_ENCERRAR_MS = 115_000;
 const PRAZO_PARA_GUARDAR_MS = 75_000;
 const MINIMO_PARA_GUARDAR_MS = 60_000; // com menos que isso não se tenta, porque a sala é destruída mesmo se não der certo
 const RESERVA_PARA_REMOVER_MS = 25_000; // a VM que estava ligando pode recusar a remoção por até 15 s
+const PRAZO_DO_ULTIMO_ENVIO_MS = 15_000; // da branch, dentro do que sobrar dos outros
 const VALIDADE_DO_INICIO_MS = 2000;
 const SEM_DONO = 'sem dono';
 const ENCERRADAS_POR_VEZ = 20;
@@ -228,10 +241,13 @@ export class Salas {
        AND ($1::text IS NULL OR (encerrada_em, salas.id) < (SELECT encerrada_em, id FROM salas WHERE id = $1))
        ORDER BY encerrada_em DESC, salas.id DESC LIMIT ${ENCERRADAS_POR_VEZ + 1}`, [antes ?? null],
     );
-    const salas = linhas.slice(0, ENCERRADAS_POR_VEZ).map(({ id, projetoNome, donoNome, branch, commit, criadaEm, encerradaEm, guardou, tetoUsd, gastoUsd }) => ({
-      id, projetoNome, donoNome, branch, commit, criadaEm: criadaEm.toISOString(), encerradaEm: encerradaEm!.toISOString(),
-      tetoUsd: Number(tetoUsd), gastoUsd: Number(gastoUsd), ...(guardou === false && { semCopia: true }),
-    }));
+    const salas = linhas.slice(0, ENCERRADAS_POR_VEZ).map((linha) => {
+      const { id, projetoNome, donoNome, branch, commit, criadaEm, encerradaEm, guardou, tetoUsd, gastoUsd } = linha;
+      return {
+        id, projetoNome, donoNome, branch, commit, criadaEm: criadaEm.toISOString(), encerradaEm: encerradaEm!.toISOString(),
+        tetoUsd: Number(tetoUsd), gastoUsd: Number(gastoUsd), ...(guardou === false && { semCopia: true }), ...daBranch(linha),
+      };
+    });
     return { salas, haMais: linhas.length > ENCERRADAS_POR_VEZ };
   }
 
@@ -337,8 +353,10 @@ export class Salas {
     let guardou: Guardou | undefined;
     await this.d.gerente.aguardarParada(id);
     const guardarMs = Math.min(PRAZO_PARA_GUARDAR_MS, restaMs() - RESERVA_PARA_REMOVER_MS);
-    if (guardarMs >= MINIMO_PARA_GUARDAR_MS) guardou = await this.tentarGuardar(id, guardarMs);
-    else {
+    if (guardarMs >= MINIMO_PARA_GUARDAR_MS) {
+      guardou = await this.tentarGuardar(id, guardarMs);
+      if (guardou !== undefined) await this.enviarPorUltimo(id, restaMs() - RESERVA_PARA_REMOVER_MS);
+    } else {
       const naoConsultou = (erro: unknown) => this.naoEncerrou(id, erro);
       const sala = await this.d.gerente.obter(id).catch(naoConsultou);
       if (!sala) {
@@ -356,6 +374,12 @@ export class Salas {
       this.naoEncerrou(id, erro);
     }
     return guardou;
+  }
+
+  /** A branch não segura o encerramento: o que não couber no prazo continua depois, com o que já tiver sido copiado. */
+  private async enviarPorUltimo(id: string, sobraMs = Infinity): Promise<void> {
+    const prazoMs = Math.min(PRAZO_DO_ULTIMO_ENVIO_MS, sobraMs);
+    if (prazoMs > 0) await this.d.terminarEspelho?.(id, prazoMs);
   }
 
   private naoEncerrou(id: string, motivo: unknown): never {
@@ -395,6 +419,7 @@ export class Salas {
     if (this.operacoes.has(id)) return; // fica para a próxima conferência
     await this.naVezDa(id, async (desistir) => {
       const guardou = await this.guardarAlteracoes(id, desistir).catch((erro: unknown) => { throw new ErroAoGuardar(erro); });
+      if (guardou !== undefined) await this.enviarPorUltimo(id);
       // Quem pediu a retomada enquanto isso está na fila, e quer a sala.
       if (!(await aindaVencida()) || this.retomadas.has(id)) return;
       await this.registrarGuardou(id, guardou);
@@ -427,6 +452,19 @@ export class Salas {
         this.mudancas.set(id, ++this.relogio);
       }
     });
+  }
+
+  /**
+   * O que foi publicado na sala, num bundle em `destino`. Lança `ErroDeSalaOcupada` se outra operação já estiver mexendo
+   * nela, ou se alguém a encerrar nesse meio-tempo.
+   */
+  async guardarCommits(id: string, destino: string): Promise<'commits' | 'nada' | undefined> {
+    if (this.operacoes.has(id)) throw new ErroDeSalaOcupada();
+    return this.naVezDa(id, (desistir) => (
+      ateDesistir(desistir, () => this.d.gerente.guardarCommits(id, destino, desistir)).catch((erro: unknown) => {
+        throw desistir.aborted ? new ErroDeSalaOcupada() : erro;
+      })
+    ));
   }
 
   /** Termina com a aplicação respondendo. Os pedidos simultâneos esperam a mesma retomada; a que já está pronta, nada. */
@@ -550,19 +588,10 @@ export class Salas {
     for (const avisar of this.avisosDaRetomada) protegido(pronta.sala.id, () => avisar(pronta));
   }
 
-  /** Desistir não espera a VM, que pode estar presa. */
   private async guardarAlteracoes(id: string, desistir: AbortSignal): Promise<Guardou | undefined> {
-    const desistencia = Promise.withResolvers<never>();
-    const aoDesistir = () => desistencia.reject(desistir.reason);
-    desistir.addEventListener('abort', aoDesistir);
-    if (desistir.aborted) aoDesistir();
-    try {
-      const destino = join(this.d.pastaDeDados, 'salas', id, 'alteracoes.patch');
-      const guardou = await Promise.race([this.d.gerente.guardarAlteracoes(id, destino, desistir), desistencia.promise]);
-      return guardou === false ? null : guardou;
-    } finally {
-      desistir.removeEventListener('abort', aoDesistir);
-    }
+    const destino = join(this.d.pastaDeDados, 'salas', id, 'alteracoes.patch');
+    const guardou = await ateDesistir(desistir, () => this.d.gerente.guardarAlteracoes(id, destino, desistir));
+    return guardou === false ? null : guardou;
   }
 
   private async destruir(id: string, ...limiteMs: [number?]): Promise<void> {
@@ -630,8 +659,8 @@ export class Salas {
     await this.comTrava(async (banco) => {
       if (!(await this.haVaga(banco, panorama, inicio))) throw new ErroDeCapacidade();
       await banco.consultar(
-        'INSERT INTO salas (id, projeto_id, usuario_id, branch, teto_usd, modelo) VALUES ($1, $2, $3, $4, $5, $6)',
-        [id, projeto.id, usuario.id, projeto.branch, projeto.tetoPorSalaUsd, projeto.modelo],
+        'INSERT INTO salas (id, projeto_id, usuario_id, branch, teto_usd, modelo, repositorio) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+        [id, projeto.id, usuario.id, projeto.branch, projeto.tetoPorSalaUsd, projeto.modelo, projeto.repositorio],
       );
     });
   }
@@ -686,11 +715,25 @@ export class Salas {
       `SELECT salas.id, projeto_id AS "projetoId", projetos.nome AS "projetoNome", projetos.demonstracao,
          projetos.dados_ficticios IS NOT NULL AS "comDadosFicticios", usuario_id AS "donoId", usuarios.nome AS "donoNome",
          salas.branch, salas.commit, criada_em AS "criadaEm", usada_em AS "usadaEm", encerrada_em AS "encerradaEm",
-         teto_usd AS "tetoUsd", gasto_usd AS "gastoUsd", alteracoes_guardadas AS guardou
+         teto_usd AS "tetoUsd", gasto_usd AS "gastoUsd", alteracoes_guardadas AS guardou,
+         salas.repositorio, branch_commit AS "branchCommit", branch_erro AS "branchErro"
        FROM salas JOIN projetos ON projetos.id = projeto_id JOIN usuarios ON usuarios.id = usuario_id
        WHERE ${condicaoEOrdem}`,
       parametros,
     );
+  }
+}
+
+/** Desistir não espera a VM, que pode estar presa. */
+async function ateDesistir<T>(desistir: AbortSignal, tarefa: () => Promise<T>): Promise<T> {
+  const desistencia = Promise.withResolvers<never>();
+  const aoDesistir = () => desistencia.reject(desistir.reason);
+  desistir.addEventListener('abort', aoDesistir);
+  if (desistir.aborted) aoDesistir();
+  try {
+    return await Promise.race([tarefa(), desistencia.promise]);
+  } finally {
+    desistir.removeEventListener('abort', aoDesistir);
   }
 }
 
@@ -725,6 +768,14 @@ function juntar<T extends Pick<Sala, 'id' | 'commit' | 'criadaEm' | 'temposMs'>>
     tetoUsd: Number(linha.tetoUsd),
     gastoUsd: Number(linha.gastoUsd),
     ...(demonstracao !== null && { demonstracao }),
+    ...daBranch(linha),
+  };
+}
+
+function daBranch({ id, repositorio, branchCommit, branchErro }: Linha) {
+  return {
+    ...(repositorio && branchCommit && { branchNoGithub: `${repositorio.replace(/\.git$/, '')}/tree/sala/${id}` }),
+    ...(branchErro !== null && { atrasoDaBranch: branchErro }),
   };
 }
 

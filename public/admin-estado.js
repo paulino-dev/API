@@ -28,7 +28,7 @@ const juntos = (partes) => partes.filter(Boolean).join(' · ');
 
 export function montarProjetos({ projetos }) {
   return projetos.map((projeto) => {
-    const { id, nome, repositorio, branch, modelo, tetoPorSalaUsd, ativo, chaves, gastoUsd } = projeto;
+    const { id, nome, repositorio, branch, modelo, tetoPorSalaUsd, ativo, chaves, gastoUsd, permissaoDoGithub } = projeto;
     const semImagem = ativo && projeto.imagemBase === 'ausente';
     return {
       ...ITEM, id,
@@ -40,14 +40,23 @@ export function montarProjetos({ projetos }) {
         juntos([repositorio, `branch ${branch}`, modelo, `id ${id}`]),
         [['do GitHub', chaves.github], ['da Anthropic', chaves.anthropic]]
           .flatMap(([qual, final]) => (final ? [`Chave ${qual} ${cadastrada(final).toLowerCase()}`] : [])).join(' '),
+        ENVIO_AO_GITHUB[permissaoDoGithub],
       ].filter(Boolean),
-      avisos: ativo ? [chavesQueFaltam(chaves), AVISOS_DA_IMAGEM[projeto.imagemBase]].filter(Boolean) : [],
+      avisos: ativo ? [chavesQueFaltam(chaves), AVISOS_DO_GITHUB[permissaoDoGithub], AVISOS_DA_IMAGEM[projeto.imagemBase]].filter(Boolean) : [],
       comando: semImagem ? `npm run imagem-base -- ${id}` : '',
       acoes: ['editarProjeto', ativo ? 'desativarProjeto' : 'reativarProjeto'],
     };
   });
 }
 
+const ENVIO_AO_GITHUB = {
+  grava: 'Envia as alterações para o GitHub. Se o repositório roda automações a cada branch nova, elas rodam também com o código feito nas salas.',
+  'so-le': 'A chave só lê: as alterações ficam na plataforma. Para enviá-las, dê a ela a permissão Contents: Read and write.',
+};
+const AVISOS_DO_GITHUB = {
+  recusada: 'O GitHub recusou a chave: ela venceu, foi apagada ou não alcança este repositório.',
+  desconhecida: 'Não foi possível conferir a chave do GitHub na última vez. Ela é conferida de novo ao salvar o projeto.',
+};
 const AVISOS_DA_IMAGEM = {
   ausente: 'A imagem base não está pronta, e sem ela ninguém abre sala. Se ela não estiver sendo construída agora, rode na pasta da plataforma:',
   desconhecida: 'Não foi possível conferir a imagem base agora.',
@@ -107,9 +116,9 @@ export function montarSalas(salas, agora) {
         juntos([uso && !semDono && `Último uso: ${uso}`, abertura(sala) && `aberta em ${dataEHora(criadaEm)}`]),
         versao(sala),
       ].filter(Boolean),
-      avisos: [naoGuardou && NAO_GUARDOU, !semDono && gastoUsd >= tetoUsd && NO_TETO].filter(Boolean),
+      avisos: [naoGuardou && NAO_GUARDOU, !semDono && gastoUsd >= tetoUsd && NO_TETO, atraso(sala)].filter(Boolean),
       motivo: [motivoDaFalha, naoGuardou].filter(Boolean).join('\n'),
-      acoes: semDono ? ['encerrar'] : ['entrar', 'aumentarTeto', 'conversa', 'encerrar'],
+      acoes: semDono ? ['encerrar'] : ['entrar', 'aumentarTeto', 'conversa', ...daBranch(sala), 'encerrar'],
     };
   });
 }
@@ -117,8 +126,8 @@ export function montarSalas(salas, agora) {
 export function montarEncerradas(salas) {
   return salas.map((sala) => ({
     ...ITEM, id: sala.id, estado: 'encerrada', titulo: nomeDaSala(sala), situacao: `Encerrada em ${dataEHora(sala.encerradaEm)}`,
-    linhas: [gastoETeto(sala), versao(sala)], acoes: ['conversa'],
-    avisos: sala.semCopia ? ['Não foi possível guardar uma cópia das alterações do código.'] : [],
+    linhas: [gastoETeto(sala), versao(sala)], acoes: ['conversa', ...daBranch(sala)],
+    avisos: [sala.semCopia && 'Não foi possível guardar uma cópia das alterações do código.', atraso(sala)].filter(Boolean),
   }));
 }
 
@@ -126,6 +135,9 @@ export function nomeDaSala({ projetoNome, donoNome, minha, semDono }) {
   return semDono ? `${projetoNome}, sem dono` : `${projetoNome}, de ${donoNome}${minha ? ' (você)' : ''}`;
 }
 
+const daBranch = ({ branchNoGithub }) => (branchNoGithub ? ['verBranch'] : []);
+const atraso = ({ branchNoGithub, atrasoDaBranch }) => atrasoDaBranch
+  && `${branchNoGithub ? 'A branch no GitHub está atrasada' : 'As alterações ainda não estão no GitHub'}: ${atrasoDaBranch}`;
 const gastoETeto = ({ gastoUsd, tetoUsd }) => `${emDolares(gastoUsd)} de ${emDolares(tetoUsd)}`;
 const versao = ({ id, branch, commit }) => juntos([branch && `branch ${branch}`, commit?.slice(0, 7), `sala ${id}`]);
 

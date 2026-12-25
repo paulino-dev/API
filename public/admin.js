@@ -30,6 +30,7 @@ const ACOES = {
   entrar: { rotulo: 'Entrar', endereco: ({ id }) => enderecoDaSala(id) },
   aumentarTeto: { rotulo: 'Aumentar teto', agir: abrirTeto },
   conversa: { rotulo: 'Conversa', agir: abrirConversa },
+  verBranch: { rotulo: 'Branch no GitHub', endereco: ({ branchNoGithub }) => branchNoGithub, outraAba: true },
   encerrar: { rotulo: 'Encerrar', agir: confirmarEncerramento },
 };
 const daSala = ({ id }) => `, sala ${id}`; // a mesma pessoa pode ter várias do mesmo projeto

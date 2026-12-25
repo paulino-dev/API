@@ -248,6 +248,13 @@ describe('salas', () => {
     expect(lerPublico('admin.js') + lerPublico('chat-mensagens.js')).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML/);
   });
 
+  it('a branch abre no GitHub, em outra aba', async () => {
+    const branchNoGithub = 'https://github.com/exemplo/loja/tree/sala/aaaaaaa1';
+    const { botao } = await abrir('salas', { abertas: [{ ...SALA, branchNoGithub }] });
+    expect(botao('Branch no GitHub')).toMatchObject({ nome: 'a', href: branchNoGithub, target: '_blank', rel: 'noopener' });
+    expect(botao('Entrar').target).not.toBe('_blank');
+  });
+
   it('encerrar pede confirmação, diz de quem é, e uma sala ocupada não trava as outras', async () => {
     const outra = { ...SALA, id: 'bbbbbbb2', donoNome: 'Caio', criadaEm: '2026-12-25T09:00:00Z' };
     const { elemento, botao, clicar, confirmar, mudancas, dados, documento } = await abrir('salas', { abertas: [SALA, outra] });

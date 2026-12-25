@@ -1,12 +1,12 @@
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, open, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { Executor } from '../comando.js';
 import type { Projeto } from '../projetos/projetos.js';
 import { eIdDeSala } from '../salas/configuracao-da-sala.js';
 import { ErroDeEnvio, grandeDemais, LIMITE_EM_BYTES } from './erro-de-envio.js';
 import { criarGit } from './git.js';
-import { CONFIGURACAO, conter, eDoConteudo, exigir, Quarentena } from './quarentena.js';
+import { CONFIGURACAO, conter, eDoConteudo, exigir, passouDoLimite, Quarentena } from './quarentena.js';
 import { limparCausa, recusarSegredos } from './segredos.js';
 
 export { ErroDeEnvio };
@@ -25,6 +25,7 @@ export interface Envio {
 }
 
 const PRAZO_DO_PUSH_MS = 120_000;
+const PRAZO_DA_CONSULTA_MS = 60_000;
 const INICIO_DO_BUNDLE = '# v2 git bundle\n';
 const RECEBIDA = 'refs/heads/recebida';
 
@@ -74,6 +75,27 @@ export async function enviarBranch(
       await rm(pasta, { recursive: true, force: true, maxRetries: 3 }).catch((erro) =>
         console.error('Uma pasta temporária de envio não pôde ser removida:', erro));
     }
+  }
+}
+
+/** Se a branch da sala está no GitHub. Só lança `ErroDeEnvio`. */
+export async function branchExiste(
+  executor: Executor, projeto: Projeto, salaId: string, chave: string, pastaDeDados: string,
+): Promise<boolean> {
+  const { gitNaRede, ocultarChave } = criarGit(conter(executor, PRAZO_DA_CONSULTA_MS), chave, CONFIGURACAO);
+  // De dentro do cache: em outra pasta, valeria a configuração do repositório da plataforma.
+  const cache = resolve(pastaDeDados, 'repos', `${projeto.id}.git`);
+  const { codigo, saida, erro } = await gitNaRede('-C', cache, 'ls-remote', projeto.repositorio, `refs/heads/sala/${salaId}`);
+  if (codigo === 0) return saida.trim() !== '';
+  throw traduzirRecusa(limparCausa(ocultarChave(erro.trim()), chave, []));
+}
+
+/** O que uma queda da plataforma deixou. Só na subida: nenhum envio pode estar em andamento. */
+export async function limparEnvios(pastaDeDados: string): Promise<void> {
+  const temporarios = resolve(pastaDeDados, 'tmp');
+  const nomes = existsSync(temporarios) ? await readdir(temporarios) : [];
+  for (const nome of nomes.filter((nome) => nome.startsWith(PREFIXO_DO_ENVIO))) {
+    await rm(join(temporarios, nome), { recursive: true, force: true });
   }
 }
 
@@ -141,5 +163,6 @@ const RECUSAS: [RegExp, string][] = [
 function traduzirRecusa(resposta: string): ErroDeEnvio {
   const mensagem = RECUSAS.find(([forma]) => forma.test(resposta))?.[1];
   if (mensagem) return new ErroDeEnvio(mensagem, true, resposta);
+  if (passouDoLimite(resposta.replace(/^remote: .*$/gm, ''))) return grandeDemais(resposta);
   return new ErroDeEnvio('Não foi possível enviar ao GitHub agora. A plataforma tenta de novo.', false, resposta);
 }

@@ -3,6 +3,7 @@ import type { Banco } from './banco/banco.js';
 import { comLimite } from './com-limite.js';
 import type { ConexoesDasSalas } from './portao/conexoes.js';
 import type { Portao } from './portao/portao.js';
+import type { Espelho } from './salas/espelho.js';
 import { ocultarSegredos } from './seguranca/ocultar.js';
 
 export interface OQueEncerrar {
@@ -10,8 +11,9 @@ export interface OQueEncerrar {
   servidor: Server;
   conexoes: Pick<ConexoesDasSalas, 'pararTodas'>;
   portao: Pick<Portao, 'encerrar'>;
+  espelho: Pick<Espelho, 'parar'>;
   banco: Pick<Banco, 'fechar'>;
-  prazoMs?: number; // para as contas; o banco tem o mesmo para fechar
+  prazoMs?: number; // para as contas e os envios; o banco tem o mesmo para fechar
 }
 
 const PRAZO_MS = 4000;
@@ -49,14 +51,15 @@ function naoParouComoDevia(erro: unknown): void {
   process.exitCode = 1;
 }
 
-async function encerrar({ pararPrazos, servidor, conexoes, portao, banco, prazoMs = PRAZO_MS }: OQueEncerrar): Promise<void> {
+async function encerrar({ pararPrazos, servidor, conexoes, portao, espelho, banco, prazoMs = PRAZO_MS }: OQueEncerrar): Promise<void> {
   pararPrazos();
   servidor.close();
   servidor.closeAllConnections();
   try {
     const contas = portao.encerrar(prazoMs); // antes: ele precisa saber que foi a plataforma que parou
     conexoes.pararTodas();
-    await contas;
+    // O envio que não terminar a tempo é retomado na próxima subida.
+    await Promise.all([contas, comLimite(prazoMs, () => espelho.parar(), () => {})]);
     await comLimite(prazoMs, () => banco.fechar(), () => { throw new Error('o banco não fechou a tempo'); });
   } catch (erro) {
     naoParouComoDevia(erro);

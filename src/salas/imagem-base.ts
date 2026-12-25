@@ -37,7 +37,8 @@ export const COMANDO_DE_ATUALIZACAO = [
   // Sem `-x`, para manter o que o git ignora, como `bin` e `obj`.
   '  git -C "$pasta" clean -qfd',
   'done',
-  // Até onde o "desfazer" da sala pode voltar.
+  // De onde sai a branch da sala, e até onde o "desfazer" pode voltar.
+  `git -C ${PASTA_DO_PROJETO} update-ref refs/sala/origem "$commit"`,
   `git -C ${PASTA_DO_PROJETO} update-ref refs/sala/inicio "$commit"`,
 ].join('\n');
 

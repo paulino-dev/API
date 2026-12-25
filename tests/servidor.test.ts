@@ -147,6 +147,7 @@ async function subir(
   const salas = new Salas({ banco, projetos, gerente, prazoDaConsultaMs, limites: { ativas: 3, total: 8, ...limites }, pastaDeDados: join(raiz, 'dados') });
   return escutar(criarServidor({
     salas, projetos, verificarProntidao, pastaPublica, chat: semAgente(), usuarios, sessoes, usou: () => {}, porQueNaoGuardou: () => undefined,
+    conferirPermissao: async () => undefined,
     lerDemonstracao: (caminho) => lerDemonstracao(join(raizDosProjetos, caminho)), ...outras,
   }));
 }
@@ -1603,9 +1604,10 @@ describe('cada sala com seu dono', () => {
     expect(await trocarBytes(servidor, upgrade('/ws', `Cookie: ${cookies.ana}\r\n`))).not.toContain('101');
   });
 
-  it('o cliente não recebe branch, commit, gasto, teto, dono nem o motivo técnico; o administrador, sim', async () => {
+  it('o cliente não recebe branch, nem a do GitHub, commit, gasto, teto, dono nem o motivo técnico; o administrador, sim', async () => {
     const { gerente, servidor, cookies } = await montar();
     gerente.salas = [novaSala({ id: A, estado: 'falhou', etapa: 'servicos', motivoDaFalha: 'docker: segredo técnico' }), novaSala({ id: B })];
+    await banco.consultar(`UPDATE salas SET repositorio = 'https://github.com/exemplo/loja', branch_commit = 'abc', branch_erro = 'recusou' WHERE id = $1`, [A]);
     const lerDe = async (cookie: string) => JSON.parse((await pedir(servidor, SALAS, com(cookie))).texto).salas;
     const [dela] = await lerDe(cookies.duda);
     expect(dela).toEqual({
@@ -1662,7 +1664,7 @@ describe('pausa', () => {
     const usos: string[] = [];
     const servidor = await escutar(criarServidor({
       salas, projetos, verificarProntidao: async () => 200, pastaPublica, chat, usuarios, sessoes, lerDemonstracao,
-      usou: (id) => usos.push(id), porQueNaoGuardou: () => undefined,
+      usou: (id) => usos.push(id), porQueNaoGuardou: () => undefined, conferirPermissao: async () => undefined,
     }));
     return { gerente, salas, servidor, conversa, usos };
   }

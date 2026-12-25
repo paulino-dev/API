@@ -1709,6 +1709,38 @@ describe('GerenteIncus: salas existentes', () => {
     });
   });
 
+  describe('guardar os commits', () => {
+    const destino = () => join(pasta, 'dados', 'salas', ID, 'commits.bundle');
+
+    it('como as alterações: pelo usuário da sala, com prazo, num arquivo só do dono', async () => {
+      const incus = montar();
+      incus.instalar(NOME, { ...configPronta });
+      expect(await incus.gerente.guardarCommits(ID, destino())).toBe('commits');
+      expect(statSync(destino()).mode & 0o777).toBe(0o600);
+      const [chamada] = mudancas(incus.chamadas);
+      expect(chamada!.slice(0, -1)).toEqual([
+        'exec', NOME, '--cwd', '/srv/projeto', '--env', 'HOME=/home/sala', '--', 'timeout', '--kill-after=10', '60',
+        'setpriv', '--reuid', '1500', '--regid', '1500', '--init-groups', 'bash', '-lc',
+      ]);
+      expect(chamada!.at(-1)).toContain('bundle create - HEAD ^refs/sala/origem');
+    });
+
+    it.each(['Frozen', 'Stopped'])('a VM %s é ligada só para isso e volta a como estava', async (status) => {
+      const { gerente, instalar, instancias } = montar();
+      instalar(NOME, { ...pausada }, '10.77.0.9');
+      instancias.get(NOME)!.status = status;
+      expect(await gerente.guardarCommits(ID, destino())).toBe('commits');
+      expect(instancias.get(NOME)!.status).toBe(status);
+    });
+
+    it('a que nunca ficou pronta, ou não existe, não tem commits', async () => {
+      const { gerente, instalar } = montar();
+      expect(await gerente.guardarCommits(ID, destino())).toBeUndefined();
+      instalar(NOME, { ...configPronta, 'user.api.estado': 'falhou' });
+      expect(await gerente.guardarCommits(ID, destino())).toBeUndefined();
+    });
+  });
+
   it('a sala montada antes do portão não é usada: a subida avisa, e ela aparece sem endereço e pode ser encerrada', async () => {
     const aviso = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { gerente, instalar, instancias } = montar();

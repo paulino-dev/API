@@ -289,7 +289,7 @@ describe('COMANDO_DE_ATUALIZACAO, com git de verdade', () => {
       expect(existsSync(join(copia, 'sobra.txt'))).toBe(false);
       expect(existsSync(join(copia, 'obj/compilado'))).toBe(true);
     }
-    expect(await git(projeto, 'rev-parse', 'refs/sala/inicio')).toBe(commit);
+    for (const ref of ['inicio', 'origem']) expect(await git(projeto, 'rev-parse', `refs/sala/${ref}`)).toBe(commit);
   }
 
   async function mudar(origem: string) {

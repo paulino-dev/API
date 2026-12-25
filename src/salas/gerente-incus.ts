@@ -4,7 +4,7 @@ import { conferirDadosFicticios, type Projeto } from '../projetos/projetos.js';
 import { comLimite } from '../com-limite.js';
 import { comPastaTemporaria } from '../pasta-temporaria.js';
 import type { Receita } from '../receita.js';
-import { gravarAlteracoes } from './alteracoes.js';
+import { gravarAlteracoes, gravarCommits } from './alteracoes.js';
 import {
   DEPENDENCIAS_DIFERENTES,
   ENVIOS,
@@ -232,6 +232,15 @@ export class GerenteIncus implements GerenteDeSalas {
   }
 
   guardarAlteracoes(id: string, destino: string, desistir?: AbortSignal): Promise<boolean | undefined> {
+    return this.lerDaVm(id, (nome) => gravarAlteracoes(this.incus, nome, destino), desistir);
+  }
+
+  guardarCommits(id: string, destino: string, desistir?: AbortSignal): Promise<'commits' | 'nada' | undefined> {
+    return this.lerDaVm(id, (nome) => gravarCommits(this.incus, nome, destino, desistir), desistir);
+  }
+
+  /** Liga a VM, se for preciso, e depois a deixa como estava. `undefined` se a sala nunca ficou pronta, ou acabou. */
+  private lerDaVm<T>(id: string, ler: (nome: string) => Promise<T>, desistir?: AbortSignal): Promise<T | undefined> {
     return this.usandoVm(id, async () => {
       const instancia = await this.localizar(id);
       if (!instancia?.sala || this.montagens.has(id) || !temAlteracoes(instancia.sala)) return undefined;
@@ -242,7 +251,7 @@ export class GerenteIncus implements GerenteDeSalas {
         if (status === DESLIGADA) await this.ligarSemAplicacao(instancia, desistir);
         // Ligada pelo Incus, ou por quem desistiu de guardar, ela pode ainda estar subindo.
         if (instancia.sala.estado === 'desligada') await this.incus.aguardarAgente(nome, LIMITE_DO_AGENTE_MS, desistir);
-        return await gravarAlteracoes(this.incus, nome, destino);
+        return await ler(nome);
       } finally {
         if (!desistir?.aborted) {
           if (status === CONGELADA) await this.congelarDeNovo(id, nome);

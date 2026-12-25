@@ -51,12 +51,12 @@ afterEach(async () => {
   rmSync(dados, { recursive: true, force: true });
 });
 
-function novoChat(limiteDoHistorico?: number, esperaDaReposicaoMs = 0) {
+function novoChat(limiteDoHistorico?: number, esperaDaReposicaoMs = 0, aoMudarCodigo?: (salaId: string) => void) {
   const enderecos: Endereco[] = [];
   const usos: string[] = [];
   const chat = new Chat({
     pastaDeDados: dados, contas,
-    limiteDoHistorico, esperaDaReposicaoMs, usou: (id) => usos.push(id),
+    limiteDoHistorico, esperaDaReposicaoMs, aoMudarCodigo, usou: (id) => usos.push(id),
     conectar: (_sala, endereco) => {
       enderecos.push(endereco);
       return new ClienteDoAgente(endereco, TOKEN, { esperaInicialMs: 10, esperaMaximaMs: 40 });
@@ -90,6 +90,25 @@ describe('Chat', () => {
     expect(b).toMatchObject({ eventos: a.eventos, conexoes: [false, true] });
     expect(conversa.desdes).toEqual([0]);
     expect(gravados()).toEqual([pedido(1), fim(2)]);
+  });
+
+  it('avisa que o código mudou a cada publicação e a cada "desfazer", só uma vez, e uma falha de quem é avisado não perde o evento', async () => {
+    const [publicada, desfeita] = (['publicada', 'desfeita'] as const).map((tipo, i): EventoGuardado => ({ n: i + 2, quando: 'q', tipo }));
+    const mudou = vi.fn((_id: string) => { throw new Error('quebrou'); });
+    const { chat } = novoChat(undefined, 0, mudou);
+    const tela = abrirTela(chat);
+    await vi.waitFor(() => expect(conversa.assinantes.size).toBe(1));
+    conversa.emitir(pedido(1), publicada!, desfeita!, desfeita!, fim(4));
+    await vi.waitFor(() => expect(tela.eventos).toHaveLength(4));
+    expect(mudou.mock.calls).toEqual([[sala.id], [sala.id]]);
+
+    // Outra subida da plataforma: o que já estava guardado não conta de novo.
+    chat.encerrar(sala.id);
+    const depois = vi.fn();
+    abrirTela(novoChat(undefined, 0, depois).chat);
+    await vi.waitFor(() => expect(conversa.desdes).toHaveLength(2));
+    conversa.emitir(publicada!, { n: 5, quando: 'q', tipo: 'publicada' });
+    await vi.waitFor(() => expect(depois).toHaveBeenCalledOnce());
   });
 
   it('queda do serviço: avisa as telas, retoma do último `n` e não repete', async () => {

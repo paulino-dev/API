@@ -9,6 +9,8 @@ import { executarProcesso } from './comando.js';
 import { carregarConfiguracao } from './config.js';
 import { lerDemonstracao } from './demonstracao.js';
 import { encerrarComSinal } from './encerramento.js';
+import { conferirAcesso } from './github/acesso.js';
+import { branchExiste, enviarBranch } from './github/branch-da-sala.js';
 import { ligarPortao } from './portao/ligacao.js';
 import { criarPortao } from './portao/portao.js';
 import { Projetos } from './projetos/projetos.js';
@@ -17,6 +19,7 @@ import { lerReceita } from './receita.js';
 import { empacotarAgente, montarAmbienteDoAgente } from './salas/agente.js';
 import { CicloDeVida } from './salas/ciclo-de-vida.js';
 import { obterCodigo } from './salas/codigo.js';
+import { Espelho } from './salas/espelho.js';
 import { GerenteIncus } from './salas/gerente-incus.js';
 import { ClienteIncus } from './salas/incus.js';
 import { Salas } from './salas/salas.js';
@@ -61,6 +64,7 @@ try {
     pastaDeDados,
     contas: portao,
     usou: (salaId) => ciclo.usou(salaId),
+    aoMudarCodigo: (salaId) => espelho.mudou(salaId),
     // Chamado também quando a VM muda de endereço: o portão acompanha a sala junto com a conversa.
     conectar: (sala, { host }) => {
       conexoesDoPortao.manter(sala.id, { host, porta: PORTA_DO_AGENTE });
@@ -88,7 +92,18 @@ try {
     },
     aoFicarPronta: (sala, endereco) => chat.acompanhar(sala, endereco),
   });
-  const salas = new Salas({ banco, projetos, gerente, limites: configuracao.limites, pastaDeDados });
+  const salas = new Salas({
+    banco, projetos, gerente, limites: configuracao.limites, pastaDeDados,
+    terminarEspelho: (id, prazoMs) => espelho.terminar(id, prazoMs),
+  });
+  const espelho = new Espelho({
+    banco, projetos, salas, gerente, pastaDeDados,
+    github: {
+      enviar: (envio, chave) => enviarBranch(executarProcesso, envio, chave, pastaDeDados),
+      branchExiste: (projeto, salaId, chave) => branchExiste(executarProcesso, projeto, salaId, chave, pastaDeDados),
+      conferirAcesso,
+    },
+  });
   const ciclo = new CicloDeVida({ salas, gerente, banco, prazos: configuracao.prazos, ocupada: (id) => chat.ocupada(id) });
   const conexoesDoPortao = ligarPortao({
     salas, token: (salaId) => tokenDoAgente(segredo, salaId), receber: (socket, salaId) => portao.receber(socket, salaId),
@@ -96,10 +111,11 @@ try {
   const servidor = criarServidor({
     salas, projetos, chat, usuarios, sessoes, verificarProntidao, lerDemonstracao, pastaPublica: PASTA_PUBLICA,
     usou: (salaId) => ciclo.usou(salaId), porQueNaoGuardou: (salaId) => ciclo.porQueNaoGuardou(salaId),
+    conferirPermissao: (projetoId) => espelho.conferirPermissao(projetoId),
   });
 
   let pararPrazos = () => {};
-  encerrarComSinal({ pararPrazos: () => pararPrazos(), servidor, conexoes: conexoesDoPortao, portao, banco });
+  encerrarComSinal({ pararPrazos: () => pararPrazos(), servidor, conexoes: conexoesDoPortao, portao, espelho, banco });
   await escutar(servidor, porta);
   console.log(`plataforma ouvindo na porta ${porta}`);
   if ((await projetos.listar()).length === 0) {
@@ -111,6 +127,7 @@ try {
     console.warn(`Aviso: não foi possível recuperar as salas existentes. ${mensagemDe(erro)}`);
   });
   pararPrazos = ciclo.iniciar();
+  void espelho.iniciar(); // antes das conversas, que podem trazer mudanças de quando a plataforma estava parada
   // A conversa continua na sala mesmo com a plataforma parada: busca logo o que faltou guardar.
   try {
     for (const { sala, endereco } of await salas.prontas()) chat.acompanhar(sala, endereco);
