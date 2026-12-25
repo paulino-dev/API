@@ -84,7 +84,7 @@ Numa das simulações, a VM foi desligada à força segundos depois de um commit
 
 - **Um reinício de verdade da workstation.** Foi simulado, desligando a VM à força e trocando a marca de partida. A sala avisou que não podia mais ser retomada, e a VM ligada por fora foi desligada em 41 s.
 - **A máquina muito ocupada** e mais de três salas ao mesmo tempo.
-- **O roteiro "Atualizar da fatia 2"**, do `infra/README.md`, nunca foi executado em sequência. O encerramento de uma sala antiga, com as alterações guardadas, foi provado só com um Incus simulado.
+- **O roteiro "Atualizar da fatia 2"**, do `infra/README.md`, nunca foi executado em sequência. O encerramento de uma sala antiga, com as alterações guardadas, foi provado com um Incus simulado e com uma sala atual sem dono e sem a marca do portão, não com uma da fatia 2.
 - **A sala em remoção, vista na tela da administração.** A janela é curta demais para ser vista; só os testes a cobrem.
 - **O acesso pela internet**, por ngrok, e o uso por pessoas de verdade: é o teste do dono do produto.
 

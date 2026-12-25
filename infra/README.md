@@ -134,13 +134,13 @@ As salas da fatia 2 têm a chave da Anthropic dentro delas, não têm dono e tê
    ```
 5. Suba a plataforma (`npm run iniciar`) e entre com o e-mail e a senha do `.env`.
 6. Na aba Salas da administração, encerre todas as que aparecem "sem dono". Confira a aba mesmo que o console não diga nada: ele só avisa das que estavam prontas ou pausadas, e não das que falharam ou estão desligadas.
-7. Para cada uma, confira que `dados/salas/<id>/alteracoes.patch` existe. Vazio, ninguém tinha mudado o código. Se a administração disser que não foi possível guardar uma cópia, o motivo está no console, e essas alterações se perderam com a VM.
+7. Para cada uma, confira que `dados/salas/<id>/alteracoes.patch` existe. Vazio, ninguém tinha mudado o código; a que falhou ao abrir não tem o arquivo. Se a administração disser que não foi possível guardar uma cópia, o motivo está no console, e essas alterações se perderam com a VM.
 8. Com nenhuma `sala-…` no `incus list`, refaça a imagem base, que também mudou: `npm run imagem-base -- <id>`, com o `id` do `config/projeto.json`. Levou cerca de 5 minutos nas medições. Não abra sala antes disso: ela viria da imagem antiga.
 9. Guarde a cópia da chave mestra (seção 5) e só então apague as três fontes: `config/projeto.json`, `GITHUB_TOKEN` e `ANTHROPIC_API_KEY`.
 10. Troque a chave da Anthropic: a antiga esteve dentro das salas. Crie outra no painel, cadastre-a na aba Projetos e apague a antiga.
 11. Cadastre os clientes na aba Pessoas, com os projetos de cada um.
 
-O roteiro nunca foi executado do começo ao fim. O encerramento de uma sala antiga (passos 6 e 7) foi provado com um Incus simulado.
+O roteiro nunca foi executado do começo ao fim. O encerramento de uma sala antiga (passos 6 e 7) foi provado com um Incus simulado e com uma sala atual sem dono e sem a marca do portão, não com uma da fatia 2.
 
 As conversas antigas continuam em `dados/salas/`, mas não aparecem na administração, que só lista as salas do banco.
 
