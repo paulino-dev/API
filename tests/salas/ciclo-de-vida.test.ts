@@ -108,6 +108,21 @@ describe('pausa', () => {
       expect([gerente.pausadas, await usadaEm(A)]).toEqual([[A], INICIO]);
     });
 
+  it('também espera os primeiros minutos depois de a plataforma subir', async () => {
+    const { gerente, subir } = await montar();
+    hora = INICIO + 2 * DIA;
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const { ciclo } = subir();
+    const parar = ciclo.iniciar();
+    hora += 5 * MINUTO - 1;
+    await ciclo.conferir();
+    expect(gerente.pausadas).toEqual([]);
+    hora += 1;
+    await ciclo.conferir();
+    expect(gerente.pausadas).toEqual([A]);
+    parar();
+  });
+
   it('se ele fica livre antes disso, vale o prazo de sempre', async () => {
     const { gerente, ocupadas, ciclo } = await montar();
     ocupadas.set(A, undefined);

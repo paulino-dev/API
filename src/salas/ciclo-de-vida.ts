@@ -33,7 +33,7 @@ export class CicloDeVida {
   private readonly tentarDeNovoEm = new Map<string, number>(); // as que não puderam ser encerradas
   private readonly falhas = new Map<string, string>(); // a última de cada sala, para não a registrar a cada minuto
   private readonly naoGuardadas = new Map<string, string>(); // as vencidas que não puderam ser encerradas por isso
-  private encerraDesde = -Infinity;
+  private valeDesde = -Infinity;
   private conferencia?: Promise<void>;
 
   constructor(private readonly d: DependenciasDoCiclo) {
@@ -70,7 +70,7 @@ export class CicloDeVida {
 
   /** Confere a cada minuto. Devolve como parar. */
   iniciar(): () => void {
-    this.encerraDesde = this.agora() + CARENCIA_MS;
+    this.valeDesde = this.agora() + CARENCIA_MS;
     const intervalo = setInterval(() => void this.conferir(), MINUTO_MS);
     return () => clearInterval(intervalo);
   }
@@ -97,9 +97,10 @@ export class CicloDeVida {
   }
 
   private async conferirUma(id: string, estado: EstadoDaSala, gravadoEm: number): Promise<void> {
+    if (this.agora() < this.valeDesde) return;
     const parada = () => this.agora() - Math.max(gravadoEm, this.usos.get(id) ?? 0);
     const limiteMs = this.d.prazos.encerrarAposDias * DIA_MS;
-    if (parada() >= limiteMs && this.agora() >= Math.max(this.encerraDesde, this.tentarDeNovoEm.get(id) ?? 0)) {
+    if (parada() >= limiteMs && this.agora() >= (this.tentarDeNovoEm.get(id) ?? 0)) {
       try {
         await this.d.salas.encerrarPorPrazo(id, async () => {
           const gravado = (await this.lerUsos(id)).get(id);
