@@ -125,6 +125,16 @@ describe('requisição repassada', () => {
     expect((await cabecalhosRecebidos({ 'accept-encoding': 'gzip, br' }))['accept-encoding']).toBe('identity');
   });
 
+  it('não repassa a validação do cache do navegador', async () => {
+    const recebidos: IncomingHttpHeaders[] = [];
+    const proxy = await subirProxy(await subirAplicacao((req, res) => { recebidos.push(req.headers); res.end(); }));
+    const headers = { 'if-none-match': '"antigo"', 'if-modified-since': 'Thu, 24 Dec 2026 23:06:35 GMT' };
+    for (const method of ['GET', 'HEAD', 'PUT']) await pedir(proxy, { method, headers });
+    expect(recebidos.map((h) => [h['if-none-match'], h['if-modified-since']])).toEqual([
+      [undefined, undefined], [undefined, undefined], [headers['if-none-match'], headers['if-modified-since']],
+    ]);
+  });
+
   it('não repassa cabeçalhos de conexão nem os citados em connection', async () => {
     const recebidos = await cabecalhosRecebidos({
       connection: 'keep-alive, x-so-deste-trecho', 'x-so-deste-trecho': '1', 'keep-alive': 'timeout=5',
@@ -345,6 +355,26 @@ describe('resposta repassada', () => {
         res.write(Buffer.alloc(12 * MIB, 'a'), () => res.destroy());
       });
       await expect(pedir(await subirProxy(aplicacao))).rejects.toMatchObject({ code: 'ECONNRESET' });
+    });
+  });
+
+  describe('cópia guardada pelo navegador', () => {
+    // Como a aplicação em desenvolvimento: anuncia o ETag novo, mas ainda responde 304 para o da compilação.
+    const subirComCssMudado = async () => subirProxy(await subirAplicacao((req, res) => {
+      if (req.headers['if-none-match'] === '"antigo"') return void res.writeHead(304).end();
+      res.writeHead(200, { 'Content-Type': 'text/css', ETag: '"novo"', 'Cache-Control': 'no-cache' }).end('a{}');
+    }));
+
+    it('a antiga é trocada pela nova, mesmo que a aplicação diga que nada mudou', async () => {
+      const { status, texto } = await pedir(await subirComCssMudado(), { headers: { 'if-none-match': '"antigo"' } });
+      expect([status, texto]).toEqual([200, 'a{}']);
+    });
+
+    it.each(['"novo"', 'W/"novo"', '"outro", "novo"'])('a atual (%s) recebe 304 sem corpo', async (etag) => {
+      const { status, texto, cabecalhos } = await pedir(await subirComCssMudado(), { headers: { 'if-none-match': etag } });
+      expect([status, texto]).toEqual([304, '']);
+      expect(cabecalhos).toMatchObject({ etag: '"novo"', 'cache-control': 'no-cache' });
+      expect(cabecalhos['content-length']).toBeUndefined();
     });
   });
 

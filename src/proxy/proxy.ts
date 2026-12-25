@@ -128,6 +128,12 @@ async function repassarResposta(req: IncomingMessage, res: ServerResponse, respo
     const status = resposta.statusCode!;
     const cabecalhos = semCabecalhosDeConexao(resposta);
     const injeta = aceitaInjecao(req, resposta);
+    if (!injeta && copiaAtual(req, resposta)) {
+      resposta.resume(); // o corpo não interessa, e a conexão precisa terminar
+      res.writeHead(304, sem(cabecalhos, ['content-length', 'content-encoding']));
+      res.end();
+      return;
+    }
     const lido = injeta ? await lerAteOLimite(resposta) : Buffer.alloc(0);
     if (!injeta || lido.length > LIMITE_DA_INJECAO) {
       res.writeHead(status, resposta.statusMessage, cabecalhos);
@@ -147,6 +153,18 @@ async function repassarResposta(req: IncomingMessage, res: ServerResponse, respo
     resposta.destroy();
     responderForaDoAr(req, res);
   }
+}
+
+/** A comparação que a aplicação deixou de fazer: ver `cabecalhosDoPedido`. */
+function copiaAtual(req: IncomingMessage, resposta: IncomingMessage): boolean {
+  const { etag } = resposta.headers;
+  if (!etag || resposta.statusCode !== 200 || !eLeitura(req)) return false;
+  const semFraco = (valor: string) => valor.trim().replace(/^W\//, '');
+  return (req.headers['if-none-match'] ?? '').split(',').some((guardado) => semFraco(guardado) === semFraco(etag));
+}
+
+function eLeitura({ method }: IncomingMessage): boolean {
+  return method === 'GET' || method === 'HEAD';
 }
 
 /** O corpo inteiro ou, se passar do limite, só o começo: o resto continua por ler em `resposta`. */
@@ -255,9 +273,11 @@ function aceitaHtml(req: IncomingMessage): boolean {
 
 function cabecalhosDoPedido(req: IncomingMessage): Cabecalhos {
   const { host = 'localhost', 'x-forwarded-for': origem, 'x-forwarded-proto': protocolo, 'x-forwarded-host': hostPublico } = req.headers;
-  // `expect` fica de fora porque o servidor da plataforma já respondeu o 100-continue.
+  // `expect` fica de fora porque o servidor da plataforma já respondeu o 100-continue. A validação do cache, porque
+  // o ASP.NET em desenvolvimento a compara com o arquivo da compilação: diria "não mudou" de um CSS que mudou.
   const mantidos = sem(semCabecalhosDeConexao(req), [
     'host', 'authorization', 'accept-encoding', 'expect', 'x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host',
+    ...(eLeitura(req) ? ['if-none-match', 'if-modified-since'] : []),
   ]);
   return [
     'Host', host,
