@@ -12,7 +12,7 @@ Uma plataforma em que o cliente abre uma **sala**: a aplicação dele rodando nu
 
 ## Estado
 
-O MVP serve para validar que a solução é viável e é entregue em fatias. As fatias 1 (sala sem agente) e 2 (chat e agente) estão implementadas e medidas (`docs/medicoes/`); a operação está em `infra/README.md`. O dono do produto testou e aprovou as duas: a fatia 1 em 24/12/2026 e a fatia 2 em 25/12/2026. Em 25/12/2026 ele decidiu que a solução é viável, o que libera as fatias 3 a 6. O próximo passo é a fatia 3 (plataforma).
+O MVP serve para validar que a solução é viável e é entregue em fatias. As fatias 1 (sala sem agente), 2 (chat e agente) e 3 (plataforma) estão implementadas e medidas (`docs/medicoes/`); a operação está em `infra/README.md`. O dono do produto testou e aprovou as duas primeiras: a fatia 1 em 24/12/2026 e a fatia 2 em 25/12/2026. Em 25/12/2026 ele decidiu que a solução é viável, o que libera as fatias 3 a 6. O próximo passo é o **teste do dono na fatia 3, que ainda falta** e é o critério de pronto dela (Task 9, Step 6 do plano).
 
 ## Regras deste repositório
 

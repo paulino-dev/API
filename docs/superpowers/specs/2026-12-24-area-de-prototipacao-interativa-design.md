@@ -134,11 +134,11 @@ Uma interface com cinco operações: criar, pausar, retomar, destruir e dar o en
 
 Estados da sala: `criando` → `pronta` → `pausada` → `encerrada`. Há também `falhou`, quando a criação não termina.
 
-- A sala pausa depois de 30 minutos sem uso e volta quando o cliente a reabre. **[proposta]**
-- A sala é encerrada e a VM destruída 7 dias depois do último uso. Conversa, pontos definidos e alterações ficam guardados na plataforma. **[proposta]**
+- A sala pausa depois de 30 minutos sem uso e volta quando o cliente toca em "Continuar". **[proposta]** Pausar é congelar a VM (`incus pause`), e não desligá-la: a aplicação, o banco dela e o agente continuam de onde estavam, e a volta leva cerca de um segundo, contra os 45 de uma abertura. Desligada, a VM teria de subir tudo de novo. O preço é a memória, que a sala congelada continua ocupando; por isso há também um limite para o total de salas (abaixo).
+- A sala é encerrada e a VM destruída 7 dias depois do último uso. Conversa, pontos definidos e alterações ficam guardados na plataforma. **[proposta]** Na fatia 3, as alterações são um arquivo, `alteracoes.patch`, com a diferença entre o código do início da sala e o publicado nela, tirada antes de destruir a VM, tanto pelo prazo quanto pelo botão. O motivo: os commits da sala só existem na VM, e sem isso o trabalho sumiria com ela antes de a fatia 5 criar os pontos definidos. Um patch basta para a equipe (`git apply`), e não exige dar à sala nem à plataforma permissão de gravar no repositório.
 - Cada VM começa com 4 CPUs, 8 GB de RAM e 20 GB de disco. **[proposta]** Os números devem ser revistos depois de medir uma sala real.
 - O cliente pode ter várias salas, mas só uma aberta por navegador (seção 4.4).
-- A plataforma tem um limite configurável de salas ativas ao mesmo tempo, que começa em 3. Com o limite atingido, quem pede uma sala nova recebe o aviso de que não há capacidade no momento; não há fila. **[proposta]**
+- A plataforma tem um limite configurável de salas ativas ao mesmo tempo, que começa em 3. Com o limite atingido, quem pede uma sala nova recebe o aviso de que não há capacidade no momento; não há fila. **[proposta]** Um segundo limite, de 8, vale para todas as que existem, inclusive as pausadas, que não gastam CPU mas mantêm a memória e o disco. **[proposta]**
 - O administrador também pode abrir salas. A sala pertence a quem a abriu, cliente ou administrador. **[proposta]**
 
 No MVP cada sala é montada do zero: clonar, restaurar pacotes, compilar e subir. Reaproveitar snapshots é a issue #1. O que já entra no MVP é a **imagem base da receita**: uma imagem de VM com o sistema, o SDK e o banco instalados, construída uma vez por projeto, para que a sala não instale isso a cada abertura. A partir da fatia 2, a imagem base traz também os pacotes do projeto e uma primeira compilação. **[decisão]** Ela passa a conter uma cópia do código, só na workstation, e precisa ser refeita de tempos em tempos para manter o ganho.
@@ -196,7 +196,7 @@ Além das ferramentas do SDK, o agente tem ferramentas próprias, que falam com 
 
 O modelo é `claude-opus-5-6`, configurável por projeto. **[proposta]** Esse modelo exige que a conta da chave tenha retenção de dados de 30 dias; contas com retenção zero precisam de outro modelo.
 
-A chave da Anthropic não entra na VM. O agente fala com um **portão da LLM** na plataforma, por conexões que a própria plataforma abre até a sala, porque a VM não alcança a workstation; o portão acrescenta a chave do projeto, repassa o pedido e soma o gasto da sala. **[proposta]** O Agent SDK aceita um endereço de API alternativo (`ANTHROPIC_BASE_URL`), confirmado com uma sala real em 25/12/2026. A sala é reconhecida pela conexão, aberta com o token dela, e não por um token em cada chamada. Até a fatia 2 a chave ia para a VM; o portão entrou na fatia 3, junto com o teto de gasto.
+A chave da Anthropic não entra na VM. O agente fala com um **portão da LLM** na plataforma, por conexões que a própria plataforma abre até a sala, porque a VM não alcança a workstation; o portão acrescenta a chave do projeto, repassa o pedido e soma o gasto da sala. **[proposta]** O Agent SDK aceita um endereço de API alternativo (`ANTHROPIC_BASE_URL`), confirmado com uma sala real em 25/12/2026. A ideia inicial era o agente chamar o portão pela rede; o caminho foi invertido porque abrir a workstation para as VMs, mesmo numa porta só, enfraqueceria o isolamento que a rede das salas garante (seção 6). A sala é reconhecida pela conexão, aberta com o token dela, e não por um token em cada chamada. Até a fatia 2 a chave ia para a VM; o portão entrou na fatia 3, junto com o teto de gasto.
 
 O teto de gasto é **por sala**: o projeto define um valor, e ele vale para cada sala do projeto. Quando a sala chega ao teto, para de aceitar pedidos e avisa o cliente; o administrador pode aumentar o teto daquela sala para liberá-la. **[proposta]**
 
@@ -291,7 +291,7 @@ Entidades e o essencial de cada uma; os campos finais ficam com quem constrói.
 - **Projeto**: nome, repositório, branch, chaves cifradas, receita, limites.
 - **Vínculo de cliente**: qual cliente pertence a qual projeto.
 - **Sala**: projeto, usuário que a abriu (cliente ou administrador), branch, commit, tipo de banco escolhido, estado, datas, gasto acumulado, teto de gasto.
-- **Mensagem**: sala, autor, texto, data.
+- **Mensagem**: sala, autor, texto, data. Na fatia 3 a conversa continua num arquivo por sala (`dados/salas/<id>/eventos.jsonl`), como na fatia 2, e não numa tabela. **[proposta]** Ela só é acrescentada no fim e lida por sala, o que o arquivo já faz, e ele continua sendo gravado com o banco fora do ar. A tabela entra quando alguma tela precisar cruzar ou buscar mensagens.
 - **Alteração**: sala, pedido de origem, commit local, diff, capturas.
 - **Ponto definido**: sala, alterações relacionadas (pode não haver nenhuma), se é simulação, título, descrição, frase original, estado (rascunho, enviado), número da issue.
 - **Observação**: ver a seção 5.9.
@@ -302,7 +302,7 @@ O MVP é montado como se só a equipe fosse usar, então a segurança cobre o b�
 
 - Plataforma e preview exigem login. O proxy confere a sessão antes de repassar.
 - As chaves do GitHub e da Anthropic ficam cifradas no banco da plataforma. O código é clonado pela plataforma e copiado para dentro da VM, então a chave do GitHub nunca entra nela.
-- A rede da VM alcança a internet, para baixar pacotes, e o portão da LLM. Não alcança a rede local da workstation nem as outras salas.
+- A rede da VM alcança a internet, para baixar pacotes. Não alcança a rede local da workstation, nem a própria workstation, nem as outras salas: o portão da LLM chega à sala por conexões que a plataforma abre.
 - O ngrok é um túnel de saída: nenhuma porta é aberta no roteador.
 
 Antes de clientes reais usarem, precisam ser tratados os itens do primeiro não-objetivo da seção 2.
