@@ -331,6 +331,27 @@ describe('ao conferir, sem aviso de mudança', () => {
     expect([A, B].flatMap((id) => readdirSync(dirname(arquivo(id))))).toEqual([]);
   });
 
+  it('depois de desfazer tudo, também não envia de novo, nem ao encerrar; a publicação seguinte vai', async () => {
+    const m = await emDia();
+    m.heads[A] = ORIGEM;
+    m.espelho.mudou(A);
+    await ate(() => commits(m).length === 2);
+    await quieto();
+    m.antesDeEnviar.mockClear();
+    for (const vez of [1, 2, 3]) {
+      m.espelho.conferir(A);
+      await ate(() => m.buscas.length === 2 + vez);
+      await quieto();
+    }
+    await m.espelho.terminar(A, 15_000);
+    expect([m.buscas.length, m.antesDeEnviar.mock.calls, await linha()]).toEqual([6, [], EM_DIA(ORIGEM)]);
+    m.heads[A] = DOIS;
+    m.espelho.conferir(A);
+    await ate(() => commits(m).length === 3);
+    await quieto();
+    expect([commits(m), await linha()]).toEqual([[UM, ORIGEM, DOIS], EM_DIA(DOIS)]);
+  });
+
   it('a publicação que não subiu e ficou, ou um "desfazer" pela metade, vai para a branch', async () => {
     const m = await emDia();
     for (const head of [DOIS, ORIGEM]) {
@@ -866,6 +887,51 @@ describe('ao encerrar', () => {
     expect(m.antesDeEnviar).toHaveBeenCalledTimes(tentativas);
     expect(await linha()).toEqual({ commit: null, erro: expect.stringContaining('parou de tentar'), pendente: false });
     expect(readdirSync(dirname(arquivo()))).toEqual([]);
+  });
+
+  describe('os restos de uma busca interrompida por uma queda', () => {
+    const UUID = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const RESTOS = [`commits.nova.${UUID}.tmp`, `commits.bundle.${UUID}.tmp`];
+    const DE_OUTROS = ['alteracoes.patch', `alteracoes.patch.${UUID}.tmp`, 'commits.nova.outro.tmp', 'eventos.jsonl'];
+    const naPasta = () => readdirSync(dirname(arquivo())).sort();
+    async function comRestos() {
+      await inserir();
+      mkdirSync(dirname(arquivo()), { recursive: true });
+      for (const nome of [...RESTOS, ...DE_OUTROS]) writeFileSync(join(dirname(arquivo()), nome), 'x');
+      return montar();
+    }
+
+    it('saem com o último envio, e só eles', async () => {
+      const m = await comRestos();
+      m.heads[A] = UM;
+      await terminar(m);
+      expect([commits(m), naPasta()]).toEqual([[UM], DE_OUTROS]);
+    });
+
+    it('saem também quando não há o que enviar, com a sala no ar ou desligada', async () => {
+      for (const desligada of [false, true]) {
+        await banco.consultar('TRUNCATE salas CASCADE');
+        const m = await comRestos();
+        if (desligada) m.situacao.mockResolvedValue({ pausada: false, desligada: true });
+        m.heads[A] = ORIGEM;
+        await terminar(m);
+        expect([m.envios, naPasta()], String(desligada)).toEqual([[], DE_OUTROS]);
+      }
+    });
+
+    it('saem no envio pendente de uma encerrada, e quando a plataforma desiste dela', async () => {
+      for (const ha of ['1 day', '8 days']) {
+        await banco.consultar('TRUNCATE salas CASCADE');
+        const m = await comRestos();
+        writeFileSync(arquivo(), bundle(UM));
+        await banco.consultar('UPDATE salas SET branch_pendente = true');
+        await encerrar(A, ha);
+        await m.espelho.iniciar();
+        await ate(async () => !(await linha()).pendente);
+        await quieto();
+        expect([commits(m), naPasta()], ha).toEqual([ha === '1 day' ? [UM] : [], DE_OUTROS]);
+      }
+    });
   });
 
   it('a encerrada continua sendo tentada por 7 dias; depois disso, desiste e apaga a cópia', async () => {

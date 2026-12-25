@@ -1,5 +1,5 @@
 import { existsSync, renameSync } from 'node:fs';
-import { link, open, rm, stat } from 'node:fs/promises';
+import { link, open, readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Banco } from '../banco/banco.js';
 import { comLimite } from '../com-limite.js';
@@ -67,6 +67,7 @@ interface Linha {
 const COPIA = 'commits.bundle';
 const NOVA = 'commits.nova'; // a que está chegando da VM
 const ENVIANDO = 'commits.enviando';
+const RESTO_DE_BUSCA = /^commits\.(nova|bundle)\.[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp$/; // de uma queda
 
 /**
  * Mantém a branch de cada sala igual ao que está publicado nela. Os commits são copiados da VM logo depois da mudança, e
@@ -241,7 +242,7 @@ export class Espelho {
   /** Copia de novo o que está na sala. Devolve se há o que enviar agora. */
   private async renovarCopia(id: string, a: Andamento, linha: Linha, enviar: boolean, mudou: boolean): Promise<boolean> {
     const tinha = mudou && this.temCopia(id, a);
-    const conhecido = tinha ? await this.headDaCopia(id) : linha.branchCommit ?? undefined;
+    const conhecido = tinha ? await this.headDaCopia(id) : headDaBranch(linha);
     a.conferir = false;
     let copia: 'commits' | 'nada' | undefined;
     try {
@@ -308,7 +309,10 @@ export class Espelho {
       [id, commit ?? null, !emDia()],
     );
     a.falhas = 0;
-    if (emDia()) await rm(this.arquivo(id, COPIA), { force: true });
+    if (emDia()) {
+      if (linha.encerrada || a.terminando) await this.apagarCopias(id);
+      else await rm(this.arquivo(id, COPIA), { force: true });
+    }
     if (commit && permissao !== 'grava') void this.conferirPermissao(projetoId);
   }
 
@@ -324,7 +328,7 @@ export class Espelho {
     }
     // Pode haver uma mudança de que não se soube. Ligar uma VM desligada demora: só pelo que falta copiar.
     const desligada = await this.d.salas.situacao(id).then((situacao) => situacao.desligada === true, () => false);
-    if (desligada && !linha.pendente && !conferir) return;
+    if (desligada && !linha.pendente && !conferir) return this.apagarCopias(id);
     if (!desligada || conferir || !this.temCopia(id, a)) {
       const { versao } = a;
       try {
@@ -333,8 +337,8 @@ export class Espelho {
           copia = await this.copiar(id, a, (destino) => this.d.gerente.guardarCommits(id, destino, sinal));
         } while (copia && a.copiada !== a.versao && !sinal.aborted);
         const nadaMudou = !linha.pendente && a.versao === versao;
-        if (nadaMudou && (!copia || (await this.headDaCopia(id)) === (linha.branchCommit ?? undefined))) {
-          return await rm(this.arquivo(id, COPIA), { force: true });
+        if (nadaMudou && (!copia || (await this.headDaCopia(id)) === headDaBranch(linha))) {
+          return await this.apagarCopias(id);
         }
       } catch (erro) {
         console.error('Os commits da sala %s não puderam ser copiados antes de encerrá-la: %s', id, descrever(erro));
@@ -441,7 +445,18 @@ export class Espelho {
 
   private async abandonar(id: string, motivo: string): Promise<void> {
     await this.gravar(id, motivo, false);
-    for (const nome of [COPIA, NOVA]) await rm(this.arquivo(id, nome), { force: true });
+    await this.apagarCopias(id);
+  }
+
+  /** Para a sala que não terá outra busca, que apagaria os restos das anteriores. */
+  private async apagarCopias(id: string): Promise<void> {
+    const nomes = await readdir(this.arquivo(id, '.')).catch((erro: NodeJS.ErrnoException) => {
+      if (erro.code === 'ENOENT') return [];
+      throw erro;
+    });
+    for (const nome of nomes) {
+      if ([COPIA, NOVA].includes(nome) || RESTO_DE_BUSCA.test(nome)) await rm(this.arquivo(id, nome), { force: true });
+    }
   }
 
   private async gravar(id: string, erro: string | null, pendente: boolean): Promise<void> {
@@ -474,6 +489,11 @@ export class Espelho {
       else this.vagas++;
     }
   }
+}
+
+/** Como `headDaCopia`: `undefined` se a branch não existe ou voltou ao commit em que a sala abriu. */
+function headDaBranch({ branchCommit, origem }: Linha): string | undefined {
+  return branchCommit === null || branchCommit === origem ? undefined : branchCommit;
 }
 
 /** Para o registro: a causa traz o que o git disse, já sem a chave. */
