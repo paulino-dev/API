@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { setTimeout as esperar } from 'node:timers/promises';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { executar, responde } from './aplicacao.ts';
-import { CapturaDoNavegador } from './captura.ts';
+import { CapturaDoNavegador, lerDemonstracao } from './captura.ts';
 import { lerConfiguracao } from './configuracao.ts';
 import { Conversa } from './conversa.ts';
 import { criarFerramentas } from './ferramentas.ts';
@@ -34,11 +34,13 @@ try {
     executar,
     responde: () => responde(receita.porta, receita.prontidao),
   });
-  const captura = new CapturaDoNavegador({ porta: receita.porta, demonstracao: join(pastaDeDados, 'demonstracao.json') });
+  const demonstracao = join(pastaDeDados, 'demonstracao.json');
+  const captura = new CapturaDoNavegador({ porta: receita.porta, demonstracao });
+  const perfis = () => lerDemonstracao(demonstracao)?.usuarios.map(({ perfil }) => perfil) ?? [];
   const conversa: Conversa = await Conversa.abrir({
     consultar: query,
     publicador,
-    ferramentas: criarFerramentas(publicador, captura, (aviso) => conversa.avisar(aviso)),
+    ferramentas: criarFerramentas(publicador, captura, perfis, (aviso) => conversa.avisar(aviso)),
     modelo,
     tetoUsd,
     pastaDeEstado: pastaDeDados,

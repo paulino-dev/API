@@ -82,7 +82,7 @@ export class CapturaDoNavegador implements Captura {
   }
 
   private async capturar(endereco: URL, largura: 'computador' | 'celular'): Promise<Buffer> {
-    const demonstracao = this.lerDemonstracao();
+    const demonstracao = lerDemonstracao(this.opcoes.demonstracao);
     const navegador = await (this.navegador ??= this.opcoes.abrir());
     // A própria tela de entrada só aparece para quem não entrou.
     if (!demonstracao || endereco.pathname === demonstracao.entrar.caminho) {
@@ -136,14 +136,14 @@ export class CapturaDoNavegador implements Captura {
       throw new Error('o login de demonstração não foi aceito.');
     });
   }
+}
 
-  /** Lido a cada captura: o arquivo pode chegar depois de o serviço começar. */
-  private lerDemonstracao(): Demonstracao | undefined {
-    if (!existsSync(this.opcoes.demonstracao)) return undefined;
-    try {
-      return JSON.parse(readFileSync(this.opcoes.demonstracao, 'utf8')) as Demonstracao;
-    } catch {
-      throw new Error('os dados do usuário de demonstração estão ilegíveis.');
-    }
+/** Lido a cada uso: o arquivo pode chegar depois de o serviço começar. */
+export function lerDemonstracao(caminho: string): Demonstracao | undefined {
+  if (!existsSync(caminho)) return undefined;
+  try {
+    return JSON.parse(readFileSync(caminho, 'utf8')) as Demonstracao;
+  } catch {
+    throw new Error('os dados do usuário de demonstração estão ilegíveis.');
   }
 }

@@ -13,6 +13,9 @@ export type EventoGuardado = { n: number; quando: string } & (
 );
 
 /** Só interessa a quem está olhando agora. */
-export type EventoPassageiro = { tipo: 'parcial'; texto: string } | { tipo: 'atividade'; atividade: Atividade };
+export type EventoPassageiro =
+  | { tipo: 'parcial'; texto: string }
+  | { tipo: 'atividade'; atividade: Atividade }
+  | { tipo: 'entrar'; perfil: string }; // a tela entra na aplicação com o usuário de demonstração desse perfil
 
 export type Evento = EventoGuardado | EventoPassageiro;

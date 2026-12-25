@@ -122,7 +122,8 @@ export class Conversa implements ConversaDoServico {
 
   /** Chamado pelas ferramentas. */
   avisar(aviso: Aviso): void {
-    if (aviso === 'publicada' || aviso === 'desfeita') this.guardar({ tipo: aviso });
+    if (typeof aviso === 'object') this.emitir({ tipo: 'entrar', perfil: aviso.entrar });
+    else if (aviso === 'publicada' || aviso === 'desfeita') this.guardar({ tipo: aviso });
     else this.mudarAtividade(aviso);
   }
 

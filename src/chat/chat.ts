@@ -181,7 +181,7 @@ export class Chat {
       const { evento, guardar } = conversa.fila.shift()!;
       if (evento.tipo === 'atividade') conversa.atividade = evento;
       else if (evento.tipo === 'parcial') conversa.parcial = evento;
-      else {
+      else if (evento.tipo !== 'entrar') {
         if (guardar) conversa.historico.eventos.push(evento);
         if (evento.tipo !== 'publicada' && evento.tipo !== 'desfeita') conversa.parcial = undefined;
         if (evento.tipo === 'pedido' || evento.tipo === 'fim') conversa.atividade = undefined;

@@ -4,6 +4,7 @@ import { responderJson } from '../resposta-json.js';
 import { eIdDeSala } from '../salas/configuracao-da-sala.js';
 import type { Endereco, Sala } from '../salas/gerente.js';
 import type { Chat } from './chat.js';
+import type { Demonstracao } from '../demonstracao.js';
 import { CABECALHOS_DO_SSE, transmitir } from './sse.js';
 
 const LIMITE_DO_CORPO = 64 * 1024;
@@ -22,7 +23,7 @@ export interface DependenciasDasRotas {
   salaPronta: () => Promise<SalaPronta | undefined>; // pode vir da memória
   consultarSalaPronta: () => Promise<SalaPronta | undefined>; // sempre consulta
   intervaloDoComentarioMs?: number;
-  usuarios?: { perfil: string; usuario: string; senha: string }[]; // de demonstração
+  demonstracao?: Demonstracao; // só o que a tela usa
 }
 
 export function rotasDoChat(d: DependenciasDasRotas, req: IncomingMessage, res: ServerResponse) {
@@ -49,13 +50,13 @@ export function rotasDoChat(d: DependenciasDasRotas, req: IncomingMessage, res: 
     return undefined;
   }
 
-  const { usuarios } = d;
+  const { demonstracao } = d;
   return {
     // Fica aqui pela conferência de sala, que é a mesma da conversa.
-    ...(usuarios && {
+    ...(demonstracao && {
       'api/sala/demonstracao': {
         async GET() {
-          if (await exigirSala()) responderJson(res, 200, { usuarios });
+          if (await exigirSala()) responderJson(res, 200, demonstracao);
         },
       },
     }),

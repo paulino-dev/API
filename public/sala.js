@@ -1,4 +1,5 @@
 import { criarChat } from './chat.js';
+import { entrarNaAplicacao } from './entrar.js';
 import { escrever } from './escrever.js';
 import { avisoDaConsulta, etapaAparece, nomeDaTela } from './sala-estado.js';
 import { formatarTempo, tempoDaEtapaCorrente } from './sala-tempo.js';
@@ -42,6 +43,7 @@ let consultaCorrente = 0;
 let consultaPendente = false;
 let proximaConsulta;
 let chat;
+let demonstracaoDaSala; // como entrar e com quem
 let salaDaDemonstracao; // o id da sala cujos usuários estão na tela, ou sendo buscados
 let mudou = false; // houve publicação ao vivo que o preview pode não ter
 let mudouNaCarga = false; // desde que ele começou a carregar
@@ -81,7 +83,7 @@ if (window.parent !== window) {
   window.addEventListener('blur', () => {
     if (document.activeElement?.tagName === 'IFRAME') elementos.demonstracao.open = false;
   });
-  chat = criarChat({ agora, conferirSala: acompanharVisibilidade, aoPublicar: anotarMudanca, aoTerminar: atualizarPreview });
+  chat = criarChat({ agora, conferirSala: acompanharVisibilidade, aoPublicar: anotarMudanca, aoTerminar: atualizarPreview, aoEntrar: entrarComo });
   setInterval(desenharEtapas, 1000);
   document.addEventListener('visibilitychange', acompanharVisibilidade);
   desenhar();
@@ -248,6 +250,7 @@ function desenharDemonstracao() {
   const id = sala?.estado === 'pronta' && sala.comDemonstracao ? sala.id : undefined;
   if (id === salaDaDemonstracao) return;
   salaDaDemonstracao = id;
+  demonstracaoDaSala = undefined;
   elementos.demonstracao.hidden = true;
   elementos.demonstracao.open = false;
   elementos.usuarios.replaceChildren();
@@ -260,13 +263,25 @@ async function buscarUsuarios(id) {
       cache: 'no-store', signal: AbortSignal.timeout(LIMITE_DA_CONSULTA_MS),
     });
     if (!resposta.ok) throw new Error();
-    const { usuarios } = await resposta.json();
+    const demonstracao = await resposta.json();
     if (id !== salaDaDemonstracao) return;
-    elementos.usuarios.replaceChildren(...usuarios.map(criarUsuario));
+    demonstracaoDaSala = demonstracao;
+    elementos.usuarios.replaceChildren(...demonstracao.usuarios.map(criarUsuario));
     elementos.demonstracao.hidden = false;
   } catch {
     if (id === salaDaDemonstracao) salaDaDemonstracao = undefined;
   }
+}
+
+/** A pedido do agente. Se não der certo, a lista aberta mostra como entrar à mão. */
+async function entrarComo(perfil) {
+  const quadro = elementos.preview.querySelector('iframe');
+  const credenciais = demonstracaoDaSala?.usuarios.find((usuario) => usuario.perfil === perfil);
+  if (!quadro || !credenciais) return;
+  const entrou = await entrarNaAplicacao(quadro, demonstracaoDaSala.entrar, credenciais).catch(() => false);
+  if (!quadro.isConnected) return; // a sala acabou enquanto isso
+  if (!entrou) elementos.demonstracao.open = true;
+  acenderSinal();
 }
 
 function criarUsuario({ perfil, usuario, senha }) {

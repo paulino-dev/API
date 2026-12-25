@@ -241,6 +241,8 @@ O script que o proxy injeta na aplicação fala com a plataforma por um canal pr
 - **Executar um fluxo na tela**: preencher campos, clicar e navegar na sessão do cliente, destacando cada passo. **[proposta]**
 - **Avisar e recarregar** quando a aplicação reinicia.
 
+O login foi antecipado para a fatia 2, porque o teste do dono do produto parou na tela de entrada: a pedido, o agente faz a tela da sala entrar com um usuário de demonstração, sem receber a senha. O restante do fluxo na tela continua na fatia 6.
+
 A alternativa para o fluxo na tela seria transmitir a imagem de um navegador que roda na VM. A automação seria mais robusta, mas o cliente assistiria a um vídeo em vez de ver a aplicação dele. Ficou de fora.
 
 ### 5.9 Observações do projeto (memória)

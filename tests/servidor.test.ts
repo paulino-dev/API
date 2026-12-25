@@ -996,11 +996,14 @@ describe('dados fictícios e usuários de demonstração', () => {
   const montar = async (salas: Sala[], config = comDemonstracao) =>
     subir(new GerenteFalso(salas, await subirAplicacao()), undefined, undefined, { configuracao: config });
 
-  it('devolve só perfil, usuário e senha, sem guardar em cache', async () => {
+  it('devolve como entrar e só perfil, usuário e senha, sem guardar em cache', async () => {
     const { status, cabecalhos, texto } = await pedir(await montar([novaSala()]), ROTA);
     expect(status).toBe(200);
     expect(cabecalhos['cache-control']).toBe('no-store');
-    expect(JSON.parse(texto)).toEqual({ usuarios: [{ perfil: 'Perfil', usuario: 'fulano', senha: 'senha-inventada' }] });
+    expect(JSON.parse(texto)).toEqual({
+      entrar: comDemonstracao.demonstracao!.entrar,
+      usuarios: [{ perfil: 'Perfil', usuario: 'fulano', senha: 'senha-inventada' }],
+    });
   });
 
   it('exige o login e a sala pronta que a tela informa', async () => {

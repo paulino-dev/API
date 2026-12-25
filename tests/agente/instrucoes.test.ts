@@ -3,7 +3,7 @@ import { montarInstrucoes } from '../../agente/src/instrucoes.ts';
 
 it('as instruções cobrem as regras e terminam com as específicas do projeto', () => {
   const texto = montarInstrucoes('REGRA DO PROJETO');
-  for (const trecho of ['/srv/rascunho', '/srv/projeto', 'publicar', 'capturar_tela', 'desfazer', 'ver_registro',
+  for (const trecho of ['/srv/rascunho', '/srv/projeto', 'publicar', 'capturar_tela', 'entrar_na_aplicacao', 'Entrar como', 'desfazer', 'ver_registro',
     'commit', 'testes', 'credenciais', 'simul', 'equipe', 'Leia e altere só o que está em /srv/rascunho', 'Se não der certo depois de algumas tentativas']) expect(texto).toContain(trecho);
   expect(texto.endsWith('REGRA DO PROJETO')).toBe(true);
 });

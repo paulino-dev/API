@@ -46,6 +46,7 @@ const VALIDACOES: Record<Evento['tipo'], (evento: Campos) => boolean> = {
     [e.custoUsd, e.custoDaSalaUsd, e.duracaoMs].every(Number.isFinite),
   parcial: (e) => e.n === undefined && eTexto(e.texto),
   atividade: (e) => e.n === undefined && eUmDe(ATIVIDADES, e.atividade),
+  entrar: (e) => e.n === undefined && eTexto(e.perfil),
 };
 
 /** Sai sempre igual para a mesma sala: a plataforma pode reiniciar sem guardar os tokens. */

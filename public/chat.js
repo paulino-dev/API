@@ -23,9 +23,10 @@ const AUTORES = { cliente: 'Você: ', agente: 'Agente: ', aviso: 'Aviso: ', erro
 
 /**
  * A conversa da sala. `agora` é a hora do servidor; `conferirSala` a consulta de novo, porque ela pode ter
- * mudado; `aoPublicar` avisa de cada mudança que chega ao vivo, e `aoTerminar`, do fim de cada pedido.
+ * mudado; `aoPublicar` avisa de cada mudança que chega ao vivo, `aoTerminar`, do fim de cada pedido, e `aoEntrar`, de
+ * que o agente pediu o login na aplicação com um perfil.
  */
-export function criarChat({ agora, conferirSala, aoPublicar, aoTerminar }) {
+export function criarChat({ agora, conferirSala, aoPublicar, aoTerminar, aoEntrar }) {
   const porId = (id) => document.getElementById(id);
   const rolagem = porId('rolagem');
   const mensagens = porId('mensagens');
@@ -123,7 +124,9 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminar }) {
     };
     esta.onmessage = ({ data }) => {
       ultimoSinalEm = Date.now();
-      aplicar(JSON.parse(data));
+      const evento = JSON.parse(data);
+      if (evento.tipo === 'entrar') aoEntrar(evento.perfil);
+      else aplicar(evento);
     };
     esta.addEventListener('vivo', () => (ultimoSinalEm = Date.now()));
     esta.addEventListener('conexao', ({ data }) => {

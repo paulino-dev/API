@@ -4,13 +4,13 @@ import type { Publicador } from '../../agente/src/publicacao.ts';
 
 type Conteudo = { type: string; text?: string; data?: string; mimeType?: string };
 
-function preparar({ publicador = {}, tela = async () => Buffer.from('png'), saida = 'linha' }: {
-  publicador?: Record<string, unknown>; tela?: () => Promise<Buffer>; saida?: string;
+function preparar({ publicador = {}, tela = async () => Buffer.from('png'), saida = 'linha', perfis = () => ['Diretor', 'Cliente'] }: {
+  publicador?: Record<string, unknown>; tela?: () => Promise<Buffer>; saida?: string; perfis?: () => string[];
 } = {}) {
   const avisos: Aviso[] = [];
   const captura = { tela: vi.fn(tela) };
   const executar = vi.fn(async () => ({ codigo: 0, saida }));
-  const ferramentas = definirFerramentas(publicador as unknown as Publicador, captura, (a) => avisos.push(a), executar);
+  const ferramentas = definirFerramentas(publicador as unknown as Publicador, captura, perfis, (a) => avisos.push(a), executar);
   async function usar(nome: string, entrada: object = {}) {
     const ferramenta = ferramentas.find((f) => f.name === nome)!;
     const resultado = await ferramenta.handler(entrada as never, undefined);
@@ -23,9 +23,9 @@ const devolve = (valor: unknown) => vi.fn(async () => valor);
 const lanca = (mensagem: string) => vi.fn(async () => { throw new Error(mensagem); });
 
 describe('ferramentas do agente', () => {
-  it('são quatro, num servidor chamado sala', () => {
-    expect(preparar().nomes).toEqual(['publicar', 'desfazer', 'capturar_tela', 'ver_registro']);
-    const servidor = criarFerramentas({} as Publicador, { tela: async () => Buffer.from('') }, () => {});
+  it('são cinco, num servidor chamado sala', () => {
+    expect(preparar().nomes).toEqual(['publicar', 'desfazer', 'capturar_tela', 'entrar_na_aplicacao', 'ver_registro']);
+    const servidor = criarFerramentas({} as Publicador, { tela: async () => Buffer.from('') }, () => [], () => {});
     expect(servidor).toMatchObject({ type: 'sdk', name: 'sala' });
   });
 
@@ -90,6 +90,28 @@ describe('ferramentas do agente', () => {
     expect(conteudo.every((c) => c.type === 'text')).toBe(true);
     expect(texto).toContain('navegador caiu');
   });
+
+  it.each([[{}, 'Diretor'], [{ perfil: 'cliente' }, 'Cliente']])('entrar_na_aplicacao com %j entra como %s', async (entrada, perfil) => {
+    const { usar, avisos } = preparar();
+    const { texto, erro } = await usar('entrar_na_aplicacao', entrada);
+    expect(erro).toBe(false);
+    expect(avisos).toEqual([{ entrar: perfil }]);
+    expect(texto).toMatch(/Entrar como/); // o caminho para o cliente, se não der certo
+  });
+
+  it('entrar_na_aplicacao com perfil que não existe diz quais há', async () => {
+    const { usar, avisos } = preparar();
+    const { texto, erro } = await usar('entrar_na_aplicacao', { perfil: 'Gerente' });
+    expect([erro, avisos]).toEqual([true, []]);
+    expect(texto).toMatch(/Diretor, Cliente/);
+  });
+
+  it.each([['sem usuários', () => []], ['arquivo ilegível', () => { throw new Error('ilegível'); }]])(
+    'entrar_na_aplicacao, %s: explica e não avisa a tela', async (_caso, perfis) => {
+      const { usar, avisos } = preparar({ perfis });
+      expect((await usar('entrar_na_aplicacao')).erro).toBe(true);
+      expect(avisos).toEqual([]);
+    });
 
   it('ver_registro lê as últimas 60 linhas da aplicação', async () => {
     const { usar, executar } = preparar({ saida: 'fim do registro' });

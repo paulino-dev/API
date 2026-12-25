@@ -5,8 +5,8 @@ import type { Captura } from './captura.ts';
 import type { Atividade } from './protocolo.ts';
 import type { AmbienteDaPublicacao, Publicador, ResultadoDaPublicacao, ResultadoDeDesfazer } from './publicacao.ts';
 
-/** O que a conversa precisa saber: o que está sendo feito e o que mudou de verdade para o cliente. */
-export type Aviso = Atividade | 'publicada' | 'desfeita';
+/** O que a conversa precisa saber: o que está sendo feito, o que mudou de verdade para o cliente e o que a tela dele deve fazer. */
+export type Aviso = Atividade | 'publicada' | 'desfeita' | { entrar: string };
 
 const LER_REGISTRO = 'journalctl -u api-app -n 60 --no-pager -o cat';
 const LIMITE_DO_REGISTRO_MS = 15_000;
@@ -19,19 +19,21 @@ const mensagemDe = (erro: unknown) => (erro instanceof Error ? erro.message : St
 export function criarFerramentas(
   publicador: Publicador,
   captura: Captura,
+  perfis: () => string[], // dos usuários de demonstração
   avisar: (aviso: Aviso) => void,
 ): McpSdkServerConfigWithInstance {
   return createSdkMcpServer({
     name: 'sala',
     alwaysLoad: true,
     timeout: LIMITE_DA_FERRAMENTA_MS,
-    tools: definirFerramentas(publicador, captura, avisar),
+    tools: definirFerramentas(publicador, captura, perfis, avisar),
   });
 }
 
 export function definirFerramentas(
   publicador: Publicador,
   captura: Captura,
+  perfis: () => string[], // dos usuários de demonstração
   avisar: (aviso: Aviso) => void,
   executarComando: AmbienteDaPublicacao['executar'] = executar,
 ) {
@@ -87,6 +89,29 @@ export function definirFerramentas(
           return { content: [{ type: 'image', data: imagem.toString('base64'), mimeType: 'image/png' }] };
         } catch (erro) {
           return texto(`Não foi possível capturar a tela: ${mensagemDe(erro)}`, true);
+        }
+      },
+    ),
+    tool(
+      'entrar_na_aplicacao',
+      'Faz o login na tela do cliente com um usuário de demonstração, sem que você veja a senha. ' +
+        'Se ele já estiver logado, continua com o usuário atual: para trocar, precisa sair antes.',
+      { perfil: z.string().optional().describe('Perfil do usuário; sem ele, entra com o primeiro') },
+      async ({ perfil }) => {
+        try {
+          const existentes = perfis();
+          if (existentes.length === 0) return texto('Esta sala não tem usuários de demonstração.', true);
+          const escolhido = perfil === undefined ? existentes[0]
+            : existentes.find((nome) => nome.toLowerCase() === perfil.trim().toLowerCase());
+          if (!escolhido) return texto(`Não há esse perfil. Os que existem: ${existentes.join(', ')}.`, true);
+          avisar({ entrar: escolhido });
+          return texto(
+            `A tela do cliente está entrando com o perfil ${escolhido}. Você não vê o resultado: diga que o login foi ` +
+              'iniciado e que, se a tela de entrada continuar aparecendo, "Entrar como", acima da aplicação, mostra o ' +
+              'usuário e a senha para copiar.',
+          );
+        } catch (erro) {
+          return texto(`Não foi possível entrar: ${mensagemDe(erro)}`, true);
         }
       },
     ),
