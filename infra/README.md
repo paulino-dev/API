@@ -63,7 +63,7 @@ Preencha os dois arquivos; nenhum deles é versionado. No `.env`, `GITHUB_TOKEN`
 **Banco.** É um PostgreSQL próprio da plataforma, o contêiner `api-banco`, que só escuta em `127.0.0.1:5471`. No `.env`, `API_BANCO_SENHA` é a senha com que ele é criado, e `API_BANCO` é o endereço completo, com a mesma senha. Gere uma com `openssl rand -hex 24`. Depois:
 
 ```bash
-docker compose -f infra/compose.yaml up -d
+docker compose -f infra/compose.yaml up -d --wait
 ```
 
 Ele volta sozinho quando a máquina reinicia. Os testes (`npm test`) também o usam, cada um num esquema temporário.
@@ -112,6 +112,8 @@ ngrok http --url=https://<domínio> 8480
 
 **Só uma plataforma por Incus.** Não suba uma segunda, nem para testar em outra porta: cada uma confere todas as salas do Incus, dá como falha a que a outra está criando e não sabe das retomadas dela.
 
+**Nada levanta a plataforma sozinha.** Ela para com `Ctrl+C`, com o fechamento do terminal, com um reinício da máquina ou com uma falha inesperada: nesta última, ela registra "A plataforma vai parar por uma falha inesperada", com o motivo, grava as contas, fecha o banco e sai com código 1, em no máximo 9 segundos. Enquanto ela está parada, ninguém entra, mas as salas continuam no Incus e um pedido em andamento ao agente espera por ela. Para voltar, `npm run iniciar` de novo; se a falha se repetir, guarde o que saiu no console.
+
 A plataforma sobe mesmo sem projeto cadastrado; quem não está ligado a nenhum vê "Você ainda não tem acesso a nenhum projeto. Fale com a equipe.".
 
 A plataforma fica em `https://<domínio>/_plataforma/`, que é a página de início: as salas da pessoa, com a situação de cada uma, e "Abrir sala". Cada sala tem o próprio endereço, `/_plataforma/sala.html?sala=<id>`. O resto do domínio é a aplicação da sala em que a pessoa entrou por último. Na primeira visita, o plano gratuito do ngrok mostra uma página de aviso; toque em "Visit Site".
@@ -120,21 +122,25 @@ O túnel deixa a plataforma acessível pela internet, protegida pelo login de ca
 
 ### Atualizar da fatia 2
 
-As salas da fatia 2 têm a chave da Anthropic dentro delas, não têm dono e têm um agente que não fala com esta versão: a plataforma nova não as usa, e a única coisa a fazer com elas é encerrá-las. O projeto, as chaves e o login passam do `.env` e do `config/projeto.json` para o banco.
+As salas da fatia 2 têm a chave da Anthropic dentro delas, não têm dono e têm um agente que não fala com esta versão: a plataforma nova não as usa, e a única coisa a fazer com elas é encerrá-las. **Não as encerre pela versão antiga**, que apaga a VM sem guardar nada: a nova guarda antes as alterações do código. O projeto, as chaves e o login passam do `.env` e do `config/projeto.json` para o banco.
 
-1. Com a versão antiga ainda no ar, encerre todas as salas. Depois, pare a plataforma.
+1. Pare a plataforma antiga, sem encerrar as salas.
 2. Traga o código novo e rode `npm install`.
-3. No `.env`, acrescente `API_BANCO_SENHA` e `API_BANCO` (seção 3, "Banco"). `API_USUARIO` precisa ser um e-mail, e `API_SENHA`, ter de 10 a 200 caracteres: são o primeiro administrador. As outras linhas novas do `.env.exemplo` são opcionais.
-4. Suba o banco e leve o projeto para ele:
+3. No `.env`, acrescente `API_BANCO_SENHA` e `API_BANCO` (seção 3, "Banco"). `API_USUARIO` precisa ser um e-mail, e `API_SENHA`, ter de 10 a 200 caracteres: são o primeiro administrador. As outras linhas novas do `.env.exemplo` são opcionais. Mantenha o `API_DADOS` que já usava.
+4. Suba o banco, esperando ele ficar pronto, e leve o projeto para ele:
    ```bash
-   docker compose -f infra/compose.yaml up -d
+   docker compose -f infra/compose.yaml up -d --wait
    npm run importar-projeto
    ```
-5. Refaça a imagem base, que também mudou: `npm run imagem-base -- <id>`, com o `id` do `config/projeto.json`. Levou cerca de 5 minutos na última medição.
-6. Suba a plataforma (`npm run iniciar`) e entre com o e-mail e a senha do `.env`. Se uma sala antiga ficou para trás, o console avisa ao subir: encerre-a na aba Salas da administração.
-7. Guarde a cópia da chave mestra (seção 5) e só então apague as três fontes: `config/projeto.json`, `GITHUB_TOKEN` e `ANTHROPIC_API_KEY`.
-8. Troque a chave da Anthropic: a antiga esteve dentro das salas. Crie outra no painel, cadastre-a na aba Projetos e apague a antiga.
-9. Cadastre os clientes na aba Pessoas, com os projetos de cada um.
+5. Suba a plataforma (`npm run iniciar`) e entre com o e-mail e a senha do `.env`.
+6. Na aba Salas da administração, encerre todas as que aparecem "sem dono". Confira a aba mesmo que o console não diga nada: ele só avisa das que estavam prontas ou pausadas, e não das que falharam ou estão desligadas.
+7. Para cada uma, confira que `dados/salas/<id>/alteracoes.patch` existe. Vazio, ninguém tinha mudado o código. Se a administração disser que não foi possível guardar uma cópia, o motivo está no console, e essas alterações se perderam com a VM.
+8. Com nenhuma `sala-…` no `incus list`, refaça a imagem base, que também mudou: `npm run imagem-base -- <id>`, com o `id` do `config/projeto.json`. Levou cerca de 5 minutos nas medições. Não abra sala antes disso: ela viria da imagem antiga.
+9. Guarde a cópia da chave mestra (seção 5) e só então apague as três fontes: `config/projeto.json`, `GITHUB_TOKEN` e `ANTHROPIC_API_KEY`.
+10. Troque a chave da Anthropic: a antiga esteve dentro das salas. Crie outra no painel, cadastre-a na aba Projetos e apague a antiga.
+11. Cadastre os clientes na aba Pessoas, com os projetos de cada um.
+
+O roteiro nunca foi executado do começo ao fim. O encerramento de uma sala antiga (passos 6 e 7) foi provado com um Incus simulado.
 
 As conversas antigas continuam em `dados/salas/`, mas não aparecem na administração, que só lista as salas do banco.
 
@@ -146,23 +152,23 @@ Cada pessoa abre as próprias salas, nos projetos a que está ligada; o administ
 
 - **Projetos:** cadastro, edição, gasto somado de todas as salas e "Desativar" (ninguém abre sala nova; as abertas continuam). Das chaves, a tela só mostra se estão cadastradas e os 4 últimos caracteres. Na edição, o campo vazio mantém a atual, mas mudar para outro repositório exige informar de novo a chave do GitHub, para a guardada não ir parar nele; refaça também a imagem base, que tem o código do anterior. Os arquivos da receita e dos dados fictícios continuam no disco: a tela só guarda o caminho deles. Se faltar a imagem base, a tela mostra o comando a rodar aqui.
 - **Pessoas:** cadastro de clientes e administradores, os projetos de cada cliente, "Definir nova senha" e "Desativar". Senha nova, papel novo ou desativação derruba na hora o que a pessoa tiver aberto. A senha não é mostrada depois: passe-a à pessoa. Ninguém desativa a si mesmo nem muda o próprio papel, e sempre sobra um administrador ativo. Para trocar a própria senha é preciso informar a atual.
-- **Salas:** as abertas de todos e as encerradas, com dono, situação, gasto e teto. "Entrar", "Aumentar teto", "Conversa" (só leitura, também a da encerrada) e "Encerrar". A sem dono só pode ser encerrada. "Situação desconhecida" é a sala que o Incus está removendo, ou todas elas quando ele não responde.
+- **Salas:** as abertas de todos e as encerradas, com dono, situação, gasto e teto. "Entrar", "Aumentar teto", "Conversa" (só leitura, também a da encerrada) e "Encerrar". A sem dono só pode ser encerrada: é uma da fatia 2, ou uma que continua no Incus mais de 1 minuto depois de encerrada, e que por isso ainda ocupa uma vaga (nesse caso ela aparece nas duas listas). "Situação desconhecida" é a sala que o Incus está removendo, ou todas elas quando ele não responde.
 
 **O que o cliente não vê.** O gasto, a branch, o commit e o motivo técnico de uma falha só são enviados ao administrador. O motivo de uma sala que não abriu vai também para o log da plataforma, porque "Tentar de novo" a apaga.
 
 **Limites.** No `.env`, `API_SALAS_ATIVAS` (3) é quantas salas podem estar em criação ou prontas ao mesmo tempo, e `API_SALAS_TOTAL` (8), quantas podem existir, contando as pausadas, as que falharam e as sem dono: todas ocupam a máquina. Com as vagas esgotadas, a página de início avisa e só deixa abrir outra sala quando uma ficar livre. Estes e os dois prazos abaixo valem depois de reiniciar a plataforma.
 
-**Pausa.** Depois de `API_PAUSA_APOS_MIN` minutos sem uso (30), a sala é pausada: a VM é congelada (`incus pause`), deixa de contar entre as ativas e continua ocupando memória e uma vaga no total. É uso entrar na sala, tocar, digitar ou rolar na tela dela ou dentro da aplicação, e um pedido ao agente, ao ser aceito e ao terminar; uma aba aberta e parada não é. Enquanto o agente trabalha, ou sem saber se ele trabalha (a plataforma acabou de subir, ou o agente não responde), a pausa espera, mas no máximo até 2 horas depois do último uso: o que o agente diz vem da VM, que não é confiável. Se a plataforma reiniciar no meio de um pedido, o fim dele não conta como uso. O botão "Continuar" a traz de volta em alguns segundos, se houver vaga entre as ativas. Não use `incus pause` nem `incus resume` numa sala: a plataforma não acerta o relógio dela nem sabe que ela mudou.
+**Pausa.** Depois de `API_PAUSA_APOS_MIN` minutos sem uso (30), a sala é pausada: a VM é congelada (`incus pause`), deixa de contar entre as ativas e continua ocupando memória e uma vaga no total. É uso entrar na sala, tocar, digitar ou rolar na tela dela ou dentro da aplicação, e um pedido ao agente, ao ser aceito e ao terminar; uma aba aberta e parada não é. Enquanto o agente trabalha, ou sem saber se ele trabalha (a plataforma acabou de subir, ou o agente não responde), a pausa espera, mas no máximo até 2 horas depois do último uso: o que o agente diz vem da VM, que não é confiável. Se a plataforma reiniciar no meio de um pedido, o fim dele não conta como uso. Nos 5 primeiros minutos depois de a plataforma subir, nenhuma é pausada. O botão "Continuar" a traz de volta em alguns segundos, se houver vaga entre as ativas. Não use `incus pause` nem `incus resume` numa sala: a plataforma não acerta o relógio dela nem sabe que ela mudou.
 
 **Uso que não é percebido.** Dentro da sala, o uso da aplicação é visto pela própria tela. Numa aba só com a aplicação, quem avisa é um script que a plataforma põe na página. Se a CSP da aplicação o proibir, se a página passar de 10 MB ou se não tiver `</head>` nem `</body>`, só contam os links e formulários que levam a outra página; quem ficar mais de 30 minutos na mesma pode ver a sala pausar, e volta com "Continuar". O mesmo vale, dentro da sala, para um site de outra origem ou um iframe da aplicação em que o script não rode.
 
-**Encerramento por prazo.** Depois de `API_ENCERRAR_APOS_DIAS` dias sem uso (7), a sala é encerrada, pausada ou não. O tempo com a plataforma desligada conta, mas nada é encerrado nos 5 primeiros minutos depois de ela subir. O que mudou no código desde a abertura da sala fica em `dados/salas/<id>/alteracoes.patch`, também quando ela é encerrada pelo botão. Se não for possível guardar (falha do git ou mais de 50 MB), o prazo não a encerra: o motivo vai para o log e aparece na aba Salas da administração, até alguém usar a sala ou a plataforma ser reiniciada, e a plataforma tenta de novo no dia seguinte. Pelo botão, ela é encerrada assim mesmo, e a plataforma tenta guardar por no máximo 75 segundos. O encerramento inteiro cabe em 115, porque a tela espera 120: 25 ficam reservados para remover a VM, e o que se esperar por ela (se ainda estava sendo desligada, por exemplo) sai do tempo de guardar. Se sobrarem menos de 60 segundos para guardar, ela não é encerrada, para não perder as alterações numa tentativa curta demais. Nesse caso, ou se o prazo vencer, a tela mostra o erro, a sala continua na lista, e é só encerrar de novo; o motivo vai para o log. As instâncias sem dono não têm prazo. O arquivo vem de dentro da VM, que não é confiável: leia-o antes de aplicá-lo em algum lugar.
+**Encerramento por prazo.** Depois de `API_ENCERRAR_APOS_DIAS` dias sem uso (7), a sala é encerrada, pausada ou não. O tempo com a plataforma desligada conta, mas nada é encerrado nos 5 primeiros minutos depois de ela subir. O que mudou no código desde a abertura da sala fica em `dados/salas/<id>/alteracoes.patch`, também quando ela é encerrada pelo botão. Se não for possível guardar (falha do git ou mais de 50 MB), o prazo não a encerra: o motivo vai para o log e aparece na aba Salas da administração, até alguém usar a sala ou a plataforma ser reiniciada, e a plataforma tenta de novo no dia seguinte. Pelo botão, ela é encerrada assim mesmo, e as alterações se perdem: quem encerrou lê "A sala foi encerrada, mas não foi possível guardar uma cópia das alterações.", o aviso fica na sala encerrada, na aba Salas, e o motivo vai para o log. A plataforma tenta guardar por no máximo 75 segundos. O encerramento inteiro cabe em 115, porque a tela espera 120: 25 ficam reservados para remover a VM, e o que se esperar por ela (se ainda estava sendo desligada, por exemplo) sai do tempo de guardar. Se sobrarem menos de 60 segundos para guardar, ela não é encerrada, para não perder as alterações numa tentativa curta demais. Nesse caso, ou se o prazo vencer, a tela mostra o erro, a sala continua na lista, e é só encerrar de novo; o motivo vai para o log. As instâncias sem dono não têm prazo. O arquivo vem de dentro da VM, que não é confiável: leia-o antes de aplicá-lo em algum lugar.
 
 **Depois de reiniciar a workstation.** O contêiner `api-banco` volta sozinho; a plataforma e o túnel, não. Nesta ordem:
 
 1. Se o preparo foi feito com `--liberar-firewall`, rode-o de novo com a opção: as regras de `DOCKER-USER` se perdem no reinício.
 2. `npm run iniciar`, e o túnel em outro terminal. Os logins continuam valendo.
-3. As salas que estavam prontas ou pausadas não voltam, porque a aplicação só é iniciada na abertura. Elas passam a dizer que não podem mais ser retomadas, e é preciso encerrá-las para abrir outra. As alterações do código são guardadas ao encerrar: a VM é ligada só para isso, e o encerramento leva cerca de 13 segundos, em vez de 1. Se o Incus ligar sozinho a VM de uma delas, a plataforma a desliga em cerca de um minuto.
+3. As salas que estavam prontas ou pausadas não voltam, porque a aplicação só é iniciada na abertura. Elas passam a dizer que não podem mais ser retomadas, e é preciso encerrá-las para abrir outra. Ao encerrar, a plataforma liga a VM só para guardar as alterações do código, o que leva cerca de 13 segundos, em vez de 1. Isso pode falhar: numa queda de energia, o disco da VM pode ter ficado com o repositório danificado. Nesse caso a sala é encerrada sem a cópia, e a tela e a aba Salas avisam. Já a mudança publicada nos últimos segundos antes da queda pode se perder sem aviso nenhum: o repositório volta inteiro, mas no ponto anterior. Para tentar recuperar algo à mão, faça-o antes de encerrar. Se o Incus ligar sozinho a VM de uma delas, a plataforma a desliga em cerca de um minuto.
 
 As salas abertas antes de a plataforma guardar em que partida da workstation cada uma foi ligada (a fatia 2 e o começo da 3) não têm essa marca: ligada sozinha pelo Incus, uma delas parece pronta e não responde. Encerre-a.
 
@@ -208,15 +214,27 @@ Quando a sala chega ao teto, o chat explica e recusa novos pedidos, e a aplicaç
 
 **Login.** Cada pessoa entra com o e-mail e a senha dela, e a sessão vale por 7 dias desde o último uso; reiniciar a plataforma não a derruba. Depois de 10 senhas erradas em 5 minutos, a origem fica bloqueada até as falhas saírem dessa janela, e o e-mail também, venham de onde vierem. A senha atual, pedida a quem troca a própria, conta junto. Reiniciar a plataforma libera os dois. Com o banco fora do ar, a plataforma responde que está sem acesso a ele e volta sozinha quando ele voltar.
 
-**Chave mestra.** `dados/chave-mestra` cifra as chaves do GitHub e da Anthropic cadastradas nos projetos. É criada na primeira subida, ou no `importar-projeto`. Guarde uma cópia fora desta máquina e separada da cópia do banco: quem tiver as duas lê as chaves. **Se ela for perdida, as chaves cadastradas não podem mais ser lidas**: nenhuma sala abre e os agentes param, até elas serem cadastradas de novo, na aba Projetos. Logins, salas, gastos e conversas não dependem dela.
+**Chave mestra.** `dados/chave-mestra` cifra as chaves do GitHub e da Anthropic cadastradas nos projetos. É criada na primeira subida, ou no `importar-projeto`, na pasta de `API_DADOS` (`./dados`, se você não a mudou): quem mudar essa pasta precisa levar a chave junto, senão a plataforma cria outra, que não abre as já cadastradas. Guarde uma cópia fora desta máquina e separada da cópia do banco, porque quem tiver as duas lê as chaves:
 
-**Cópia do banco.** Não é feita sozinha. Para guardar uma, que contém os e-mails, os resumos das senhas e as chaves cifradas:
+```bash
+install -m 600 dados/chave-mestra <outro destino>/chave-mestra
+```
+
+**Se ela for perdida, as chaves cadastradas não podem mais ser lidas**: nenhuma sala abre e os agentes param, até elas serem cadastradas de novo, na aba Projetos. Logins, salas, gastos e conversas não dependem dela.
+
+**Cópia do banco.** Não é feita sozinha. Ela tem os cadastros, com os resumos das senhas e as chaves cifradas, e as salas, com o dono e o gasto. **As conversas e as alterações das salas não estão nela**: ficam em arquivos, em `dados/salas`, na pasta de `API_DADOS`, e precisam de uma cópia à parte. Para guardar uma do banco:
 
 ```bash
 (umask 077; docker exec api-banco pg_dump -U plataforma plataforma > <destino>/plataforma.sql)
 ```
 
-Para voltar a ela, com a plataforma parada e o banco vazio (recém-criado, antes da primeira subida), e com a mesma `dados/chave-mestra`:
+E uma das conversas e alterações:
+
+```bash
+(umask 077; tar -czf <destino>/salas.tar.gz -C dados salas)
+```
+
+Para voltar à do banco, com a plataforma parada e o banco vazio (recém-criado, antes da primeira subida), e com a mesma `dados/chave-mestra`:
 
 ```bash
 docker exec -i api-banco psql -q -U plataforma -v ON_ERROR_STOP=1 plataforma < <destino>/plataforma.sql
