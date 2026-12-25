@@ -1,4 +1,5 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { open } from 'node:fs/promises';
 
 export interface Resultado { codigo: number; saida: string; erro: string }
 // `ambiente` é somado ao da plataforma. Segredos vão por ele: os argumentos ficam visíveis no `ps`.
@@ -52,3 +53,52 @@ export const executarProcesso: Executor = (programa, argumentos, ambiente, limit
       resolver(falhaAoExecutar(falha as Error));
     }
   });
+
+/** Como o executor, mas a saída vai para `destino`, byte a byte, até `bytes`. Se falhar, o arquivo pode ficar pela metade. */
+export type Gravador = (
+  programa: string, argumentos: string[], destino: string, limites: { bytes: number; ms: number },
+) => Promise<Resultado>;
+
+const FIM_DO_ERRO = 16 * 1024; // do que o processo escreve na saída de erro
+
+// Nunca rejeita, como `executarProcesso`.
+export const gravarSaida: Gravador = async (programa, argumentos, destino, { bytes, ms }) => {
+  try {
+    // 'wx' só cria: não escreve no que já existe, nem segue um link.
+    const arquivo = await open(destino, 'wx', 0o600);
+    try {
+      const filho = spawn(programa, argumentos, { stdio: ['ignore', 'pipe', 'pipe'], timeout: ms, killSignal: 'SIGKILL' });
+      let erro = '';
+      filho.stderr.setEncoding('utf8').on('data', (texto: string) => (erro = (erro + texto).slice(-FIM_DO_ERRO)));
+      const fim = new Promise<{ codigo: number | null }>((resolver, rejeitar) => {
+        filho.on('error', rejeitar).on('close', (codigo) => resolver({ codigo }));
+      });
+      fim.catch(() => {}); // pode falhar enquanto a saída ainda é lida
+      const inicio = performance.now();
+      let gravados = 0;
+      let passou = false;
+      try {
+        for await (const parte of filho.stdout as AsyncIterable<Buffer>) {
+          passou = gravados + parte.length > bytes;
+          if (passou) break;
+          await arquivo.writeFile(parte);
+          gravados += parte.length;
+        }
+      } finally {
+        if (passou || filho.exitCode === null) filho.stdout.destroy();
+        if (passou) filho.kill('SIGKILL');
+      }
+      const { codigo } = await fim;
+      if (passou) erro = `A saída de "${programa}" passou de ${bytes} bytes`;
+      else if (codigo === null) {
+        const noPrazo = performance.now() - inicio < ms;
+        erro += `${erro && '\n'}O processo "${programa}" ${noPrazo ? 'foi encerrado por um sinal' : `não terminou em ${ms / 1000} s e foi encerrado`}`;
+      }
+      return { codigo: passou ? 1 : codigo ?? 1, saida: '', erro };
+    } finally {
+      await arquivo.close();
+    }
+  } catch (falha) {
+    return { codigo: 1, saida: '', erro: `Não foi possível gravar a saída de "${programa}": ${(falha as Error).message}` };
+  }
+};

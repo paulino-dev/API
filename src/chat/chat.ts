@@ -9,15 +9,17 @@ export interface DependenciasDoChat {
   conectar: (sala: Sala, endereco: Endereco) => ClienteDoAgente;
   contas: Pick<Portao, 'conta' | 'fecharConta'>;
   limiteDoHistorico?: number; // por sala, em bytes
+  esperaDaReposicaoMs?: number;
 }
 
 const MENOR_SALDO_USD = 0.01; // o mesmo do agente: com menos, nenhum pedido chega ao fim
+const ESPERA_DA_REPOSICAO_MS = 5000; // ao ligar, o agente manda o que faltou, sem dizer onde termina
 const PRAZO_DA_GRAVACAO_MS = 2000; // depois dele, a entrega não espera mais o disco
 
 /** O que a tela precisa saber além dos eventos. */
 export interface AvisosDaTela {
   conexao?(agente: boolean): void; // ao assinar e a cada mudança
-  encerrar?(): void; // a sala acabou
+  encerrar?(): void; // a sala acabou ou foi pausada
 }
 
 interface Tela {
@@ -33,7 +35,7 @@ interface Entrega {
 }
 
 interface Conversa {
-  endereco: Endereco;
+  endereco?: Endereco; // falta na sala pausada
   cliente: ClienteDoAgente;
   parar(): void;
   historico: Historico;
@@ -43,6 +45,8 @@ interface Conversa {
   gastoUsd: number; // da sala, no último `fim`
   acerto?: Promise<void>; // o `fim` que espera a conta; o que chega depois é gravado depois dele
   conectado: boolean;
+  conectadoDesde: number;
+  ocupada: boolean; // chegou um `pedido` cujo `fim` ainda não chegou
   atividade?: EventoPassageiro;
   parcial?: EventoPassageiro;
 }
@@ -52,6 +56,7 @@ export class Chat {
   private readonly conversas = new Map<string, Conversa>();
   // Uma consulta iniciada antes do fim da sala não pode trazê-la de volta. Os ids não se repetem.
   private readonly encerradas = new Set<string>();
+  private readonly pausadas = new Set<string>();
 
   constructor(private readonly d: DependenciasDoChat) {}
 
@@ -96,6 +101,30 @@ export class Chat {
     return () => void conversa.telas.delete(tela);
   }
 
+  /** Se há um pedido em andamento; `undefined` sem ligação com o agente, ou recém-ligado a ele. */
+  ocupada(salaId: string): boolean | undefined {
+    const conversa = this.conversas.get(salaId);
+    const espera = this.d.esperaDaReposicaoMs ?? ESPERA_DA_REPOSICAO_MS;
+    if (!conversa?.conectado || performance.now() - conversa.conectadoDesde < espera) return undefined;
+    return conversa.ocupada;
+  }
+
+  /** Solta a VM, que vai ser congelada. Até `retomar`, nada volta a se ligar a ela. */
+  pausar(salaId: string): void {
+    this.pausadas.add(salaId);
+    const conversa = this.conversas.get(salaId);
+    if (!conversa) return;
+    conversa.parar();
+    conversa.endereco = undefined;
+    this.mudarConexao(conversa, false);
+    fecharTelas(conversa);
+  }
+
+  retomar(sala: Sala, endereco: Endereco): void {
+    this.pausadas.delete(sala.id);
+    this.acompanhar(sala, endereco);
+  }
+
   /** A conversa continua gravada. */
   encerrar(salaId: string): void {
     this.encerradas.add(salaId);
@@ -103,25 +132,25 @@ export class Chat {
     if (!conversa) return;
     this.conversas.delete(salaId);
     conversa.parar();
-    for (const tela of conversa.telas) protegido(() => tela.avisos.encerrar?.());
-    conversa.telas.clear();
+    fecharTelas(conversa);
   }
 
   private abrir(sala: Sala, endereco: Endereco): Conversa | undefined {
-    if (this.encerradas.has(sala.id)) return undefined;
+    if (this.encerradas.has(sala.id) || this.pausadas.has(sala.id)) return undefined;
     let conversa = this.conversas.get(sala.id);
-    if (conversa?.endereco.host === endereco.host && conversa.endereco.porta === endereco.porta) return conversa;
+    if (conversa?.endereco?.host === endereco.host && conversa.endereco.porta === endereco.porta) return conversa;
 
     const cliente = this.d.conectar(sala, endereco);
     if (conversa) {
-      // A VM mudou de endereço: troca a conexão e mantém as telas.
+      // A VM mudou de endereço, ou voltou da pausa: troca a conexão e mantém as telas.
       conversa.parar();
       this.mudarConexao(conversa, false);
       Object.assign(conversa, { cliente, endereco });
     } else {
       const historico = new Historico(this.d.pastaDeDados, sala.id, this.d.limiteDoHistorico);
       conversa = {
-        endereco, cliente, parar: () => {}, fila: [], historico, telas: new Set(), conectado: false,
+        endereco, cliente, parar: () => {}, fila: [], historico, telas: new Set(), conectado: false, conectadoDesde: 0,
+        ocupada: historico.eventos.findLast(({ tipo }) => tipo === 'pedido' || tipo === 'fim')?.tipo === 'pedido',
         recebido: historico.ultimo,
         gastoUsd: historico.eventos.findLast((evento) => evento.tipo === 'fim')?.custoDaSalaUsd ?? 0,
       };
@@ -145,6 +174,7 @@ export class Chat {
         if (!('n' in evento)) return this.enfileirar(conversa, evento);
         if (evento.n > conversa.recebido) {
           conversa.recebido = evento.n;
+          if (evento.tipo === 'pedido' || evento.tipo === 'fim') conversa.ocupada = evento.tipo === 'pedido';
           return this.guardar(salaId, conversa, evento);
         }
         // O serviço só manda o que vem depois do último: ele perdeu os dados e recomeçou a contagem.
@@ -225,8 +255,14 @@ export class Chat {
   private mudarConexao(conversa: Conversa, conectado: boolean): void {
     if (conversa.conectado === conectado) return;
     conversa.conectado = conectado;
+    conversa.conectadoDesde = performance.now();
     for (const tela of conversa.telas) avisarDaConexao(tela, conectado);
   }
+}
+
+function fecharTelas({ telas }: Conversa): void {
+  for (const tela of telas) protegido(() => tela.avisos.encerrar?.());
+  telas.clear();
 }
 
 function entregar(tela: Tela, evento: Evento): void {

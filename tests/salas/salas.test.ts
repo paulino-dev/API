@@ -6,8 +6,10 @@ import { abrirBanco, type Banco } from '../../src/banco/banco.js';
 import { Projetos } from '../../src/projetos/projetos.js';
 import { lerReceita } from '../../src/receita.js';
 import { GerenteIncus } from '../../src/salas/gerente-incus.js';
-import type { GerenteDeSalas, Panorama } from '../../src/salas/gerente.js';
-import { ErroDeAcesso, ErroDeCapacidade, ErroDeConsulta, ErroDeImagemBase, Salas, type Limites } from '../../src/salas/salas.js';
+import type { GerenteDeSalas, Panorama, Sala } from '../../src/salas/gerente.js';
+import {
+  ErroDeAcesso, ErroDeCapacidade, ErroDeConsulta, ErroDeEstado, ErroDeImagemBase, ErroDeRetomada, Salas, type Limites,
+} from '../../src/salas/salas.js';
 import { criarCifra } from '../../src/seguranca/cifra.js';
 import { Sessoes } from '../../src/usuarios/sessoes.js';
 import type { Usuario } from '../../src/usuarios/usuarios.js';
@@ -57,10 +59,13 @@ async function criarUsuario(nome: string, papel: Usuario['papel']): Promise<Usua
 }
 
 function montar(gerente: GerenteDeSalas = new GerenteFalso(), limites: Partial<Limites> = {}, prazoDaConsultaMs?: number) {
-  const salas = new Salas({ banco, projetos, gerente, limites: { ativas: 3, total: 8, ...limites }, prazoDaConsultaMs });
+  const salas = new Salas({ banco, projetos, gerente, limites: { ativas: 3, total: 8, ...limites }, prazoDaConsultaMs, pastaDeDados: '/dados' });
   const encerradas: string[] = [];
+  const avisos: string[] = [];
   salas.aoEncerrar((id) => encerradas.push(id));
-  return { salas, encerradas };
+  salas.aoPausar((id) => avisos.push(`pausou ${id}`));
+  salas.aoRetomar(({ sala: { id, estado }, endereco }) => avisos.push(`retomou ${id} ${estado} ${endereco.host}`));
+  return { salas, encerradas, avisos };
 }
 
 const linhas = () => banco.consultar<{ id: string; aberta: boolean; commit: string }>(
@@ -477,5 +482,215 @@ describe('com o gerente de verdade, num Incus falso', () => {
     expect(await salas.destino(antiga)).toBeUndefined();
     vi.mocked(gerente.consultar).mockRestore();
     expect((await salas.destino(nova))?.endereco.host).toBe('10.77.0.23');
+  });
+});
+
+describe('pausa e retomada', () => {
+  const [A, B, C] = ['0000000a', '0000000b', '0000000c'];
+  const DESTINO = { host: '10.77.0.9', porta: 80 };
+  async function comSalas(estados: Record<string, Sala['estado']>, limites?: Partial<Limites>) {
+    const gerente = new GerenteFalso(Object.entries(estados).map(([id, estado]) => novaSala({ id, estado })), DESTINO);
+    for (const id of Object.keys(estados)) await inserirSala(id, ana);
+    return { gerente, ...montar(gerente, limites) };
+  }
+  const estadoDe = (gerente: GerenteFalso, id: string) => gerente.salas.find((sala) => sala.id === id)?.estado;
+
+  it('pausar tira a sala do ar antes de congelá-la, e retomar a devolve só no fim', async () => {
+    const { gerente, salas, avisos } = await comSalas({ [A]: 'pronta' });
+    expect(await salas.situacao(A)).toMatchObject({ pronta: { endereco: DESTINO }, pausada: false });
+    const pausar = gerente.pausar.bind(gerente);
+    gerente.pausar = async (id) => {
+      expect(avisos).toEqual([`pausou ${A}`]);
+      expect(await salas.situacao(A)).toEqual({ pronta: undefined, pausada: true });
+      return pausar(id);
+    };
+    await salas.pausar(A);
+    expect(estadoDe(gerente, A)).toBe('pausada');
+    const retomar = gerente.retomar.bind(gerente);
+    gerente.retomar = async (...argumentos) => {
+      const pronta = await retomar(...argumentos);
+      expect(await salas.destino(A)).toBeUndefined();
+      return pronta;
+    };
+    await salas.retomar(ana, A);
+    expect(avisos).toEqual([`pausou ${A}`, `retomou ${A} pronta ${DESTINO.host}`]);
+    expect((await salas.destino(A))?.endereco).toEqual(DESTINO);
+  });
+
+  it('sabe da pausada também depois de um reinício', async () => {
+    const { salas } = await comSalas({ [A]: 'pausada' });
+    expect(await salas.situacao(A)).toEqual({ pronta: undefined, pausada: true });
+    await salas.retomar(ana, A);
+    expect(await salas.situacao(A)).toMatchObject({ pronta: { sala: { id: A } }, pausada: false });
+  });
+
+  it('a pausa que falha devolve a sala ao ar', async () => {
+    const { gerente, salas, avisos } = await comSalas({ [A]: 'pronta' });
+    gerente.pausar = async () => { throw new Error('incus ocupado'); };
+    await expect(salas.pausar(A)).rejects.toThrow('incus ocupado');
+    expect(avisos).toEqual([`pausou ${A}`, `retomou ${A} pronta ${DESTINO.host}`]);
+    expect(await salas.destino(A)).toBeDefined();
+  });
+
+  it('só pausa a que está pronta', async () => {
+    const { gerente, salas, avisos } = await comSalas({ [A]: 'criando', [B]: 'falhou', [C]: 'pausada' });
+    for (const id of [A, B, C]) await salas.pausar(id);
+    expect([gerente.pausadas, avisos]).toEqual([[], []]);
+  });
+
+  it('o uso que chega durante a pausa prevalece: a sala volta sozinha, sem perder a vaga', async () => {
+    const { gerente, salas, avisos } = await comSalas({ [A]: 'pronta' }, { ativas: 1 });
+    let usada = false;
+    const pausar = gerente.pausar.bind(gerente);
+    let abertura: Promise<unknown> | undefined;
+    gerente.pausar = async (id) => {
+      await pausar(id);
+      usada = true;
+      abertura = salas.abrir(ana, 'demo').catch((erro: unknown) => erro);
+      expect(await abertura).toBeInstanceOf(ErroDeCapacidade);
+    };
+    await salas.pausar(A, () => usada);
+    expect(estadoDe(gerente, A)).toBe('pronta');
+    expect(avisos.at(-1)).toBe(`retomou ${A} pronta ${DESTINO.host}`);
+    expect(abertura).toBeDefined();
+  });
+
+  it('o uso que chega logo antes nem deixa a pausa começar', async () => {
+    const { gerente, salas, avisos } = await comSalas({ [A]: 'pronta' });
+    await salas.pausar(A, () => true);
+    expect([gerente.pausadas, avisos]).toEqual([[], []]);
+  });
+
+  it('sem vaga, retomar recusa com a mensagem de capacidade, e a sala continua pausada', async () => {
+    const { gerente, salas, avisos } = await comSalas({ [A]: 'pausada', [B]: 'pronta' }, { ativas: 1 });
+    const erro = await salas.retomar(ana, A).then(() => expect.unreachable(), (e: unknown) => e);
+    expect(erro).toBeInstanceOf(ErroDeCapacidade);
+    expect((erro as Error).message).toBe(CHEIA);
+    expect([estadoDe(gerente, A), avisos]).toEqual(['pausada', []]);
+    await salas.pausar(B);
+    await salas.retomar(ana, A);
+    expect(estadoDe(gerente, A)).toBe('pronta');
+  });
+
+  it('uma abertura e uma retomada na última vaga: só uma passa, e a que está sendo retomada conta', async () => {
+    for (let i = 0; i < 5; i++) {
+      await banco.consultar('TRUNCATE sessoes, salas');
+      const { salas } = await comSalas({ [A]: 'pausada' }, { ativas: 1 });
+      const fins = await Promise.allSettled([salas.abrir(ana, 'demo'), salas.retomar(ana, A)]);
+      expect(fins.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+    }
+    await banco.consultar('TRUNCATE sessoes, salas');
+    const { gerente, salas } = await comSalas({ [A]: 'pausada', [B]: 'pausada' }, { ativas: 1 });
+    const demora = Promise.withResolvers<void>();
+    const retomar = gerente.retomar.bind(gerente);
+    const chamada = vi.spyOn(gerente, 'retomar').mockImplementation(async (...argumentos) => {
+      await demora.promise;
+      return retomar(...argumentos);
+    });
+    const primeira = salas.retomar(ana, A);
+    await vi.waitFor(() => expect(chamada).toHaveBeenCalled());
+    await expect(salas.abrir(ana, 'demo')).rejects.toBeInstanceOf(ErroDeCapacidade);
+    await expect(salas.retomar(ana, B)).rejects.toBeInstanceOf(ErroDeCapacidade);
+    demora.resolve();
+    await primeira;
+  });
+
+  it('a abertura que consultou antes de a retomada começar e terminar não toma a vaga dela', async () => {
+    const { gerente, salas } = await comSalas({ [A]: 'pausada' }, { ativas: 1 });
+    const consultar = gerente.consultar.bind(gerente);
+    const solta = Promise.withResolvers<void>();
+    vi.spyOn(gerente, 'consultar').mockImplementationOnce(async () => {
+      const velho = await consultar();
+      await solta.promise;
+      return velho;
+    });
+    const abertura = salas.abrir(ana, 'demo');
+    await vi.waitFor(() => expect(gerente.consultar).toHaveBeenCalledOnce());
+    await salas.retomar(ana, A);
+    solta.resolve();
+    await expect(abertura).rejects.toBeInstanceOf(ErroDeCapacidade);
+  });
+
+  it('o dono e o administrador juntos: uma retomada só, e os dois são atendidos', async () => {
+    const { gerente, salas } = await comSalas({ [A]: 'pausada' });
+    await Promise.all([salas.retomar(ana, A), salas.retomar(dono, A), salas.retomar(ana, A)]);
+    expect(gerente.retomadas).toEqual([A]);
+    await salas.retomar(dono, A); // já estava pronta
+    expect(gerente.retomadas).toEqual([A]);
+  });
+
+  it('retomar é do dono e do administrador; a de outro é como a que não existe', async () => {
+    const { gerente, salas } = await comSalas({ [A]: 'pausada', [B]: 'criando' });
+    for (const id of [A, 'ffffffff', '../x']) {
+      await expect(salas.retomar(bia, id)).rejects.toEqual(new ErroDeAcesso('Sala não encontrada.'));
+    }
+    expect(gerente.retomadas).toEqual([]);
+    await expect(salas.retomar(ana, B)).rejects.toBeInstanceOf(ErroDeEstado);
+  });
+
+  it('a retomada que falha não mostra o detalhe, e solta a vaga', async () => {
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { gerente, salas } = await comSalas({ [A]: 'pausada' }, { ativas: 1 });
+    vi.spyOn(gerente, 'retomar').mockRejectedValueOnce(new Error('detalhe do incus'));
+    const erro = await salas.retomar(ana, A).then(() => expect.unreachable(), (e: unknown) => e);
+    expect(erro).toBeInstanceOf(ErroDeRetomada);
+    expect((erro as Error).message).not.toContain('detalhe');
+    expect(registro.mock.calls.flat().join(' ')).toContain('detalhe do incus');
+    expect(await salas.situacao(A)).toMatchObject({ pausada: true });
+    await salas.abrir(ana, 'demo');
+  });
+
+  it('encerrar durante a retomada ou a pausa termina com a sala destruída', async () => {
+    const { gerente, salas, encerradas } = await comSalas({ [A]: 'pausada', [B]: 'pronta' });
+    const retomar = vi.spyOn(gerente, 'retomar').mockImplementation((_id, desistir) => new Promise((_, recusar) => {
+      desistir!.addEventListener('abort', () => recusar(new Error('desistiu')));
+    }));
+    const retomada = salas.retomar(ana, A).catch((erro: unknown) => erro);
+    await vi.waitFor(() => expect(retomar).toHaveBeenCalled());
+    await salas.encerrar(ana, A);
+    expect(await retomada).toEqual(new ErroDeAcesso('Sala não encontrada.'));
+
+    const pausar = gerente.pausar.bind(gerente);
+    const demora = Promise.withResolvers<void>();
+    gerente.pausar = async (id) => { await demora.promise; return pausar(id); };
+    const pausa = salas.pausar(B);
+    const fim = salas.encerrar(ana, B);
+    demora.resolve();
+    await Promise.all([pausa, fim]);
+    expect(gerente.destruidas).toEqual([A, B]);
+    expect(encerradas).toEqual([A, B]);
+    await expect(salas.retomar(ana, A)).rejects.toBeInstanceOf(ErroDeAcesso);
+  });
+
+  it('encerrar logo depois de pedir a retomada também', async () => {
+    const { gerente, salas } = await comSalas({ [A]: 'pausada' });
+    const [retomada] = await Promise.allSettled([salas.retomar(ana, A), salas.encerrar(ana, A)]);
+    expect(retomada.status === 'fulfilled' || retomada.reason instanceof ErroDeAcesso).toBe(true);
+    expect([gerente.destruidas, gerente.salas]).toEqual([[A], []]);
+  });
+
+  it('encerrar guarda antes as alterações, e pelo botão a falha não impede', async () => {
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { gerente, salas } = await comSalas({ [A]: 'pausada', [B]: 'pronta', [C]: 'falhou' });
+    const destruir = gerente.destruir.bind(gerente);
+    gerente.destruir = async (id) => { expect(gerente.guardadas.map((g) => g.id)).toContain(A); return destruir(id); };
+    await salas.encerrar(ana, A);
+    expect(gerente.guardadas).toEqual([{ id: A, destino: `/dados/salas/${A}/alteracoes.patch` }]);
+    gerente.guardarAlteracoes = async () => { throw new Error('passou do limite'); };
+    await salas.encerrar(ana, B);
+    expect(registro.mock.calls.flat().join(' ')).toContain('passou do limite');
+    await salas.encerrar(dono, C);
+    expect(gerente.destruidas).toEqual([A, B, C]);
+  });
+
+  it('por prazo: guarda e destrói; sem conseguir guardar, ou se alguém usou a sala enquanto isso, não', async () => {
+    const { gerente, salas, encerradas } = await comSalas({ [A]: 'pausada', [B]: 'pronta' });
+    await salas.encerrarPorPrazo(A, async () => false);
+    vi.spyOn(gerente, 'guardarAlteracoes').mockRejectedValueOnce(new Error('git quebrou'));
+    await expect(salas.encerrarPorPrazo(A, async () => true)).rejects.toThrow('git quebrou');
+    expect([gerente.destruidas, encerradas]).toEqual([[], []]);
+    await salas.encerrarPorPrazo(A, async () => true);
+    expect([gerente.destruidas, encerradas]).toEqual([[A], [A]]);
+    expect(await linhas()).toMatchObject([{ aberta: false }, { aberta: true }]);
   });
 });

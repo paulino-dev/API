@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { conferirDadosFicticios, type Projeto } from '../projetos/projetos.js';
 import { comPastaTemporaria } from '../pasta-temporaria.js';
 import type { Receita } from '../receita.js';
+import { gravarAlteracoes } from './alteracoes.js';
 import {
   DEPENDENCIAS_DIFERENTES,
   ENVIOS,
@@ -29,6 +30,7 @@ import type {
   Panorama,
   Sala,
   SalaComEndereco,
+  SalaPronta,
 } from './gerente.js';
 import {
   COMANDO_DE_ATUALIZACAO,
@@ -49,8 +51,19 @@ const LINHAS_DO_REGISTRO = 40;
 const PRAZO_DO_AGENTE_MS = 20_000;
 const INTERVALO_DO_AGENTE_MS = 500;
 
+const PRAZO_DA_RETOMADA_MS = 60_000; // depois de descongelada, até a aplicação responder
+const INTERVALO_DA_RETOMADA_MS = 500;
+const PRAZO_DO_RELOGIO_MS = 15_000;
+
 const ROTEIRO_NA_VM = '/srv/iniciar-aplicacao.sh';
 const UNIDADE_DA_APLICACAO = 'api-app';
+
+// O `status` do Incus.
+const LIGADA = 'Running';
+const CONGELADA = 'Frozen';
+const DESLIGADA = 'Stopped';
+
+const RENOVAR_ENDERECO = 'for placa in /sys/class/net/en*; do networkctl renew "${placa##*/}"; done';
 
 const SCRIPT_NA_VM = '/srv/dados-ficticios.sql';
 // Só o root entra: o arquivo chega com outro dono, e passa a `sala` já com o modo certo.
@@ -94,6 +107,7 @@ export class GerenteIncus implements GerenteDeSalas {
   // Por id. Enquanto existir, vale mais que a configuração da instância.
   private readonly montagens = new Map<string, Montagem>();
   private faltaRecuperar = false; // o Incus não respondeu na subida
+  private readonly emUso = new Set<string>(); // as pausadas que estão descongeladas de propósito
   private readonly filasDoCodigo = new Map<string, Promise<unknown>>(); // por projeto
 
   constructor(private readonly d: DependenciasDoGerente) {
@@ -173,19 +187,58 @@ export class GerenteIncus implements GerenteDeSalas {
   async pausar(id: string): Promise<void> {
     const nome = await this.exigirEstado(id, 'pronta');
     // O estado muda antes, para ninguém mais ser levado a uma VM congelada.
-    await this.gravarNaInstancia(nome, { estado: 'pausada' });
     try {
+      await this.gravarNaInstancia(nome, { estado: 'pausada' });
       await this.incus.pausar(nome);
     } catch (erro) {
+      // O comando que passa do prazo pode ter congelado a VM: dada como pronta, ela ficaria presa assim.
+      if ((await this.lerStatus(nome).catch(() => undefined)) === CONGELADA) return;
       await this.gravarNaInstancia(nome, { estado: 'pronta' }).catch(() => {});
       throw erro;
     }
   }
 
-  async retomar(id: string): Promise<void> {
+  async retomar(id: string, desistir?: AbortSignal): Promise<SalaPronta> {
     const nome = await this.exigirEstado(id, 'pausada');
-    await this.incus.retomar(nome);
-    await this.gravarNaInstancia(nome, { estado: 'pronta' });
+    if (!(await this.localizar(id))?.comPortao) throw new Error('A sala é de uma versão anterior da plataforma, e não é mais usada.');
+    this.emUso.add(id);
+    try {
+      if ((await this.lerStatus(nome)) === CONGELADA) await this.incus.retomar(nome);
+      desistir?.throwIfAborted();
+      await this.acertarRelogio(nome);
+      const pronta = await this.aguardarRetomada(id, desistir);
+      await this.gravarNaInstancia(nome, { estado: 'pronta' });
+      return { ...pronta, sala: { ...pronta.sala, estado: 'pronta' } };
+    } catch (erro) {
+      await this.congelarDeNovo(id, nome);
+      throw erro;
+    } finally {
+      this.emUso.delete(id);
+    }
+  }
+
+  async guardarAlteracoes(id: string, destino: string): Promise<boolean> {
+    const { nome, sala } = (await this.localizar(id)) ?? {};
+    if (!nome || this.montagens.has(id) || (sala?.estado !== 'pronta' && sala?.estado !== 'pausada')) return false;
+    this.emUso.add(id);
+    try {
+      const status = await this.lerStatus(nome);
+      try {
+        if (status === CONGELADA) await this.incus.retomar(nome);
+        // Desligada, por exemplo depois de um reinício da workstation. O disco dela continua inteiro.
+        if (status === DESLIGADA) {
+          await this.incus.iniciar(nome);
+          await this.incus.aguardarAgente(nome, LIMITE_DO_AGENTE_MS);
+        }
+        await gravarAlteracoes(this.incus, nome, destino);
+      } finally {
+        if (status === CONGELADA) await this.congelarDeNovo(id, nome);
+        if (status === DESLIGADA) await this.incus.parar(nome).catch((erro: unknown) => avisarQueNaoVoltou(id, erro));
+      }
+      return true;
+    } finally {
+      this.emUso.delete(id);
+    }
   }
 
   async destruir(id: string): Promise<void> {
@@ -212,16 +265,21 @@ export class GerenteIncus implements GerenteDeSalas {
   async recuperar(): Promise<void> {
     const antes = [...this.montagens.keys()];
     this.faltaRecuperar = true;
-    const instancias = await this.lerInstancias();
+    const instancias = (await this.incus.listar()).flatMap((item) => {
+      const instancia = lerInstancia(item);
+      return instancia ? [{ ...instancia, status: item.status }] : [];
+    });
     this.faltaRecuperar = false;
     const emMontagem = new Set([...antes, ...this.montagens.keys()]); // também a que começou durante a listagem
-    for (const { id, nome, sala, comPortao } of instancias) {
+    for (const { id, nome, sala, comPortao, status } of instancias) {
       if (!comPortao && (sala?.estado === 'pronta' || sala?.estado === 'pausada')) {
         console.warn(
           'Aviso: a sala %s foi aberta por uma versão anterior da plataforma, com a chave da Anthropic dentro dela, e não ' +
             'será usada. Encerre-a como administrador ou com: incus delete %s --force', id, nome,
         );
       }
+      // Descongelada por uma plataforma que parou antes de congelá-la de novo.
+      if (sala?.estado === 'pausada' && !this.emUso.has(id) && status === LIGADA) await this.congelarDeNovo(id, nome);
       if (sala?.estado !== 'criando' || emMontagem.has(id)) continue;
       try {
         await this.gravarNaInstancia(nome, { estado: 'falhou', motivoDaFalha: 'A plataforma reiniciou durante a criação.' });
@@ -229,6 +287,45 @@ export class GerenteIncus implements GerenteDeSalas {
         console.error('A sala %s ficou em criação, e não foi possível marcá-la como falha: %s', id, resumirFalha(erro));
       }
     }
+  }
+
+  /** A VM congelada volta com a hora em que parou, e pode ter perdido o endereço, que é dela por prazo. */
+  private async acertarRelogio(nome: string): Promise<void> {
+    const segundos = (this.agora() / 1000).toFixed(3);
+    await this.incus.executarComSucesso(nome, `date -u -s @${segundos} >/dev/null && { ${RENOVAR_ENDERECO}; true; }`, {
+      limiteMs: PRAZO_DO_RELOGIO_MS,
+    });
+  }
+
+  private async aguardarRetomada(id: string, desistir?: AbortSignal): Promise<SalaPronta> {
+    const prazo = this.agora() + PRAZO_DA_RETOMADA_MS;
+    for (;;) {
+      desistir?.throwIfAborted();
+      const { ipv4, aplicacao, sala } = (await this.localizar(id)) ?? {};
+      if (sala && ipv4 && aplicacao) {
+        const { porta, prontidao } = aplicacao;
+        const endereco = { host: ipv4, porta };
+        this.d.aoConhecerEndereco(id, endereco);
+        const status = await this.d.verificarProntidao(endereco, prontidao.caminho).catch(() => undefined);
+        if (status === prontidao.status) return { sala, endereco, prontidao };
+      }
+      if (this.agora() >= prazo) throw new Error(`A aplicação não voltou a responder em ${PRAZO_DA_RETOMADA_MS / 1000} s.`);
+      await new Promise((resolver) => setTimeout(resolver, INTERVALO_DA_RETOMADA_MS));
+    }
+  }
+
+  private async congelarDeNovo(id: string, nome: string): Promise<void> {
+    try {
+      // O estado também: quando `recuperar` chega aqui, alguém pode já ter retomado a sala.
+      if ((await this.lerStatus(nome)) !== LIGADA || (await this.localizar(id))?.sala?.estado !== 'pausada') return;
+      await this.incus.pausar(nome);
+    } catch (erro) {
+      avisarQueNaoVoltou(id, erro);
+    }
+  }
+
+  private async lerStatus(nome: string): Promise<string | undefined> {
+    return (await this.incus.listar()).find((instancia) => instancia.nome === nome)?.status;
   }
 
   // Nunca rejeita: toda falha termina em 'falhou', e a montagem cancelada só para.
@@ -580,6 +677,10 @@ export class GerenteIncus implements GerenteDeSalas {
 function comEndereco({ ipv4, aplicacao, comPortao }: InstanciaDeSala, sala: Sala): SalaComEndereco {
   if (sala.estado !== 'pronta' || !comPortao || !ipv4 || !aplicacao) return { sala };
   return { sala, endereco: { host: ipv4, porta: aplicacao.porta }, prontidao: aplicacao.prontidao };
+}
+
+function avisarQueNaoVoltou(id: string, erro: unknown): void {
+  console.error('A sala %s está pausada, mas a VM dela não pôde ser parada de novo: %s', id, resumirFalha(erro));
 }
 
 function escaparParaShell(texto: string): string {

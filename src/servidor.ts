@@ -27,6 +27,7 @@ export interface DependenciasDoServidor {
   sessoes: Sessoes;
   verificarProntidao: (endereco: Endereco, caminho: string) => Promise<number | undefined>; // status HTTP
   lerDemonstracao: (caminho: string) => Demonstracao;
+  usou: (salaId: string) => void; // alguém, e não uma consulta automática
   pastaPublica: string;
   intervaloDoComentarioMs?: number; // no SSE do chat
   limite?: LimiteDeTentativas; // de login
@@ -75,15 +76,22 @@ export function criarServidor(d: DependenciasDoServidor): Server {
     d.chat.encerrar(id);
     conexoes.encerrou(id);
   });
+  salas.aoPausar((id) => {
+    d.chat.pausar(id);
+    conexoes.pausou(id);
+  });
+  salas.aoRetomar(({ sala, endereco }) => d.chat.retomar(sala, endereco));
 
-  async function aplicacaoPronta(salaId: string): Promise<boolean> {
-    const pronta = await comLimite(LIMITE_DA_SAUDE_MS, () => salas.destino(salaId), () => undefined);
-    if (!pronta) return false;
+  async function aplicacaoPronta(salaId: string): Promise<{ pronta: boolean; pausada?: true }> {
+    const situacao = await comLimite(LIMITE_DA_SAUDE_MS, () => salas.situacao(salaId), () => undefined);
+    if (situacao?.pausada) return { pronta: false, pausada: true };
+    if (!situacao?.pronta) return { pronta: false };
+    const { pronta } = situacao;
     const { endereco, prontidao } = pronta;
     const status = await comLimite(
       LIMITE_DA_SAUDE_MS, () => d.verificarProntidao(endereco, prontidao.caminho).catch(() => undefined), () => undefined,
     );
-    return status === prontidao.status;
+    return { pronta: status === prontidao.status };
   }
 
   /** Lido a cada pedido: trocar o arquivo não exige reiniciar a plataforma. */
@@ -111,7 +119,11 @@ export function criarServidor(d: DependenciasDoServidor): Server {
     const caiu = AbortSignal.any([queda, conexao.queda]);
     caiu.addEventListener('abort', () => socket.destroy());
     if (caiu.aborted) return void socket.destroy();
-    return criarProxy(async () => (id === undefined ? undefined : (await salas.destino(id))?.endereco));
+    return criarProxy(async () => {
+      if (id === undefined) return undefined;
+      const { pronta, pausada } = await salas.situacao(id);
+      return pausada ? 'pausada' : pronta?.endereco;
+    }, id);
   }
 
   /**
@@ -157,10 +169,10 @@ export function criarServidor(d: DependenciasDoServidor): Server {
   }
 
   function rotasDaApi(recurso: string, req: IncomingMessage, res: ServerResponse, acesso: Acesso): Record<string, Metodos> {
-    const { chat, projetos, sessoes, intervaloDoComentarioMs } = d;
+    const { chat, projetos, sessoes, usou, intervaloDoComentarioMs } = d;
     return {
-      ...rotasDoChat({ chat, salas, acesso, intervaloDoComentarioMs, lerDemonstracao }, req, res),
-      ...rotasDasSalas({ salas, projetos, sessoes, conexoes, acesso, aplicacaoPronta }, recurso, req, res),
+      ...rotasDoChat({ chat, salas, acesso, usou, intervaloDoComentarioMs, lerDemonstracao }, req, res),
+      ...rotasDasSalas({ salas, projetos, sessoes, conexoes, acesso, aplicacaoPronta, usou }, recurso, req, res),
     };
   }
 

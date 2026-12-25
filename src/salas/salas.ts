@@ -1,11 +1,12 @@
 import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
 import type { Banco } from '../banco/banco.js';
 import { comLimite } from '../com-limite.js';
 import type { Projeto, Projetos } from '../projetos/projetos.js';
 import type { Usuario } from '../usuarios/usuarios.js';
-import { eIdDeSala } from './configuracao-da-sala.js';
-import { Destinos, type SalaPronta } from './destinos.js';
-import type { Endereco, GerenteDeSalas, Panorama, Sala } from './gerente.js';
+import { eIdDeSala, resumirFalha } from './configuracao-da-sala.js';
+import { Destinos } from './destinos.js';
+import type { Endereco, GerenteDeSalas, Panorama, Sala, SalaPronta } from './gerente.js';
 
 /** Uso interno: o que cada papel pode ver é a rota que escolhe. */
 export interface SalaDoUsuario extends Sala {
@@ -20,7 +21,7 @@ export interface SalaDoUsuario extends Sala {
 }
 
 export interface Limites {
-  ativas: number;                     // em criação ou prontas
+  ativas: number;                     // em criação, prontas ou sendo retomadas
   total: number;                      // tudo o que ocupa a máquina: a pausada mantém a memória
 }
 
@@ -40,6 +41,16 @@ export class ErroDeImagemBase extends Error {
     super('Este projeto ainda não está pronto para abrir salas. Fale com a equipe.');
   }
 }
+export class ErroDeEstado extends Error {
+  constructor() {
+    super('Esta sala não está pausada.');
+  }
+}
+export class ErroDeRetomada extends Error {
+  constructor() {
+    super('Não foi possível retomar a sala agora. Tente de novo em instantes.');
+  }
+}
 export class ErroDeConsulta extends Error {
   constructor(causa: unknown) {
     super('Não foi possível consultar as salas agora. Tente de novo em instantes.', { cause: causa });
@@ -51,6 +62,7 @@ export interface DependenciasDasSalas {
   projetos: Pick<Projetos, 'doUsuario'>;
   gerente: GerenteDeSalas;
   limites: Limites;
+  pastaDeDados: string;
   prazoDaConsultaMs?: number;         // ao Incus
 }
 
@@ -70,6 +82,8 @@ interface Linha {
   gastoUsd: string;
 }
 
+interface Operacao { fim: Promise<void>; desistir(): void }
+
 const PRAZO_DA_CONSULTA_MS = 10_000;
 const SEM_DONO = 'sem dono';
 
@@ -77,9 +91,19 @@ const SEM_DONO = 'sem dono';
 export class Salas {
   private readonly destinos = new Destinos((id) => this.consultarDestino(id));
   private readonly avisos: ((salaId: string) => void)[] = [];
+  private readonly avisosDaPausa: ((salaId: string) => void)[] = [];
+  private readonly avisosDaRetomada: ((pronta: SalaPronta) => void)[] = [];
   private readonly avisadas = new Set<string>(); // os ids não se repetem
   // Com a linha gravada, ou sendo gravada, e ainda desconhecidas do gerente: não ter instância não quer dizer que acabaram.
   private readonly reservando = new Set<string>();
+
+  private readonly operacoes = new Map<string, Operacao>(); // a última de cada sala, entre pausar, retomar e encerrar
+  private readonly retomadas = new Map<string, Promise<void>>(); // as em andamento
+  private readonly pausadas = new Set<string>(); // segundo a última consulta de cada uma
+  // As que estão mudando entre pausada e pronta ocupam uma vaga, qualquer que seja o estado que uma consulta tenha visto.
+  // O valor é quando a mudança terminou, em `relogio`, que conta também o começo das consultas.
+  private readonly mudancas = new Map<string, number | undefined>();
+  private relogio = 0;
 
   constructor(private readonly d: DependenciasDasSalas) {}
 
@@ -90,10 +114,11 @@ export class Salas {
     this.reservando.add(id);
     let sala: Sala;
     try {
+      const inicio = ++this.relogio;
       const panorama = await this.consultar();
       if (!panorama.imagens.includes(projetoId)) throw new ErroDeImagemBase();
       // Antes da instância: se a plataforma cair entre as duas, sobra uma linha a encerrar, e não uma VM sem dono.
-      await this.reservar(id, projeto, usuario, panorama);
+      await this.reservar(id, projeto, usuario, panorama, inicio);
       try {
         sala = await this.d.gerente.criar(projeto, id);
       } catch (erro) {
@@ -131,9 +156,62 @@ export class Salas {
 
   async encerrar(usuario: Usuario, id: string): Promise<void> {
     if (!(await this.podeAcessar(usuario, id)) && !(await this.obter(usuario, id))) throw new ErroDeAcesso(SALA_NAO_ENCONTRADA);
-    await this.d.gerente.destruir(id);
-    await this.fechar([id]);
-    this.avisar(id); // a sem dono não tem linha que se feche
+    this.operacoes.get(id)?.desistir();
+    await this.naVezDa(id, async () => {
+      try {
+        await this.guardarAlteracoes(id);
+      } catch (erro) {
+        console.error('As alterações da sala %s não puderam ser guardadas antes de encerrá-la: %s', id, resumirFalha(erro));
+      }
+      await this.destruir(id);
+    });
+  }
+
+  /** Lança, sem destruir, se não conseguir guardar as alterações. `aindaVencida` é conferido depois de guardá-las. */
+  async encerrarPorPrazo(id: string, aindaVencida: () => Promise<boolean>): Promise<void> {
+    if (this.operacoes.has(id)) return; // fica para a próxima conferência
+    await this.naVezDa(id, async () => {
+      await this.guardarAlteracoes(id);
+      if (await aindaVencida()) await this.destruir(id);
+    });
+  }
+
+  /**
+   * Congela a sala pronta. As ligações com a VM são fechadas antes. Se `usadaNoMeio` disser que alguém a usou enquanto
+   * isso, ela volta na mesma hora.
+   */
+  async pausar(id: string, usadaNoMeio: () => boolean = () => false): Promise<void> {
+    if (this.operacoes.has(id)) return; // fica para a próxima conferência
+    await this.naVezDa(id, async (desistir) => {
+      this.mudancas.set(id, undefined);
+      try {
+        const antes = await this.consultarDestino(id);
+        if (!antes || usadaNoMeio()) return;
+        this.destinos.suspender(id);
+        for (const avisar of this.avisosDaPausa) protegido(id, () => avisar(id));
+        try {
+          await this.d.gerente.pausar(id);
+        } catch (erro) {
+          this.reativar(antes);
+          throw erro;
+        }
+        if (!usadaNoMeio() || desistir.aborted) return;
+        this.reativar(await this.d.gerente.retomar(id, desistir));
+      } finally {
+        this.mudancas.set(id, ++this.relogio);
+      }
+    });
+  }
+
+  /** Termina com a aplicação respondendo. Os pedidos simultâneos esperam a mesma retomada; a que já está pronta, nada. */
+  async retomar(usuario: Usuario, id: string): Promise<void> {
+    if (!(await this.podeAcessar(usuario, id))) throw new ErroDeAcesso(SALA_NAO_ENCONTRADA);
+    let retomada = this.retomadas.get(id);
+    if (!retomada) {
+      retomada = this.naVezDa(id, (desistir) => this.fazerRetomada(id, desistir)).finally(() => this.retomadas.delete(id));
+      this.retomadas.set(id, retomada);
+    }
+    await retomada;
   }
 
   /** Só no banco, para ser conferido a cada pedido: é do dono, mesmo desvinculado do projeto, e do administrador. */
@@ -151,7 +229,13 @@ export class Salas {
     return this.destinos.obter(id);
   }
 
-  /** O mesmo, sempre com uma consulta nova. */
+  /** O destino e, sem ele, se é por a sala estar pausada. Não confere o acesso. */
+  async situacao(id: string): Promise<{ pronta?: SalaPronta; pausada: boolean }> {
+    const pronta = await this.destinos.obter(id);
+    return { pronta, pausada: !pronta && (this.destinos.suspensa(id) || this.pausadas.has(id)) };
+  }
+
+  /** O mesmo que `destino`, sempre com uma consulta nova. */
   renovarDestino(id: string): Promise<SalaPronta | undefined> {
     return this.destinos.renovar(id);
   }
@@ -192,6 +276,78 @@ export class Salas {
     this.avisos.push(avisar);
   }
 
+  /** Avisa antes de a VM ser congelada, para que ninguém fique ligado a ela. */
+  aoPausar(avisar: (salaId: string) => void): void {
+    this.avisosDaPausa.push(avisar);
+  }
+
+  aoRetomar(avisar: (pronta: SalaPronta) => void): void {
+    this.avisosDaRetomada.push(avisar);
+  }
+
+  private async fazerRetomada(id: string, desistir: AbortSignal): Promise<void> {
+    const inicio = ++this.relogio;
+    const panorama = await this.consultar();
+    const estado = panorama.salas.find(({ sala }) => sala.id === id)?.sala.estado;
+    if (estado === undefined || desistir.aborted) throw new ErroDeAcesso(SALA_NAO_ENCONTRADA); // encerrada enquanto isso
+    if (estado === 'pronta') return;
+    if (estado !== 'pausada') throw new ErroDeEstado();
+    try {
+      await this.comTrava(async (banco) => {
+        await this.exigirVaga(banco, panorama, inicio, id);
+        this.mudancas.set(id, undefined);
+      });
+      desistir.throwIfAborted();
+      this.reativar(await this.d.gerente.retomar(id, desistir));
+    } catch (erro) {
+      if (erro instanceof ErroDeCapacidade) throw erro;
+      if (desistir.aborted) throw new ErroDeAcesso(SALA_NAO_ENCONTRADA);
+      console.error('A sala %s não pôde ser retomada: %s', id, resumirFalha(erro));
+      throw new ErroDeRetomada();
+    } finally {
+      if (this.mudancas.has(id)) this.mudancas.set(id, ++this.relogio);
+    }
+  }
+
+  private reativar(pronta: SalaPronta): void {
+    this.pausadas.delete(pronta.sala.id);
+    this.destinos.reativar(pronta);
+    for (const avisar of this.avisosDaRetomada) protegido(pronta.sala.id, () => avisar(pronta));
+  }
+
+  private guardarAlteracoes(id: string): Promise<boolean> {
+    return this.d.gerente.guardarAlteracoes(id, join(this.d.pastaDeDados, 'salas', id, 'alteracoes.patch'));
+  }
+
+  private async destruir(id: string): Promise<void> {
+    await this.d.gerente.destruir(id);
+    await this.fechar([id]);
+    this.avisar(id); // a sem dono não tem linha que se feche
+  }
+
+  /** Pausar, retomar e encerrar a mesma sala não se cruzam. Desistir vale também para as que ainda esperam a vez. */
+  private async naVezDa<T>(id: string, acao: (desistir: AbortSignal) => Promise<T>): Promise<T> {
+    const anterior = this.operacoes.get(id);
+    const desistencia = new AbortController();
+    const vez = (async () => {
+      await anterior?.fim;
+      return acao(desistencia.signal);
+    })();
+    const operacao: Operacao = {
+      fim: vez.then(() => {}, () => {}),
+      desistir: () => {
+        desistencia.abort();
+        anterior?.desistir();
+      },
+    };
+    this.operacoes.set(id, operacao);
+    try {
+      return await vez;
+    } finally {
+      if (this.operacoes.get(id) === operacao) this.operacoes.delete(id);
+    }
+  }
+
   /** Toda consulta que dá certo encerra as linhas cuja instância não existe mais. */
   private async consultar(): Promise<Panorama> {
     const antes = await this.lerIdsAbertos(this.d.banco);
@@ -216,26 +372,40 @@ export class Salas {
 
   private async consultarDestino(id: string): Promise<SalaPronta | undefined> {
     const { sala, endereco, prontidao } = (await this.consultar()).salas.find((item) => item.sala.id === id) ?? {};
+    if (sala?.estado === 'pausada') this.pausadas.add(id);
+    else this.pausadas.delete(id);
     return sala && endereco && prontidao && { sala, endereco, prontidao };
   }
 
-  /** A trava faz os pedidos simultâneos contarem um de cada vez, já com a reserva do anterior. */
-  private async reservar(id: string, projeto: Projeto, usuario: Usuario, panorama: Panorama): Promise<void> {
-    const { ativas, total } = this.d.limites;
-    const comEstado = new Map(panorama.salas.map(({ sala }) => [sala.id, sala.estado]));
-    const existentes = idsDe(panorama);
-    await this.d.banco.transacao(async (banco) => {
-      await banco.consultar('LOCK TABLE salas IN SHARE ROW EXCLUSIVE MODE');
-      const reservadas = (await this.lerIdsAbertos(banco)).filter((aberta) => !existentes.has(aberta));
-      const ocupam = [...panorama.ocupantes, ...reservadas];
-      // Sem estado: reservada, ou sendo criada ou removida no Incus.
-      const emUso = ocupam.filter((ocupa) => ['criando', 'pronta', undefined].includes(comEstado.get(ocupa)));
-      if (emUso.length >= ativas || ocupam.length >= total) throw new ErroDeCapacidade();
+  private async reservar(id: string, projeto: Projeto, usuario: Usuario, panorama: Panorama, inicio: number): Promise<void> {
+    await this.comTrava(async (banco) => {
+      await this.exigirVaga(banco, panorama, inicio);
       await banco.consultar(
         'INSERT INTO salas (id, projeto_id, usuario_id, branch, teto_usd, modelo) VALUES ($1, $2, $3, $4, $5, $6)',
         [id, projeto.id, usuario.id, projeto.branch, projeto.tetoPorSalaUsd, projeto.modelo],
       );
     });
+  }
+
+  /** A trava faz as aberturas e as retomadas simultâneas contarem uma de cada vez, já com a vaga da anterior. */
+  private comTrava(acao: (banco: Banco) => Promise<void>): Promise<void> {
+    return this.d.banco.transacao(async (banco) => {
+      await banco.consultar('LOCK TABLE salas IN SHARE ROW EXCLUSIVE MODE');
+      await acao(banco);
+    });
+  }
+
+  /** `inicio`: antes de consultar o panorama. `retomada`: a sala que quer a vaga, e que já conta no total. */
+  private async exigirVaga(banco: Banco, panorama: Panorama, inicio: number, retomada?: string): Promise<void> {
+    const { ativas, total } = this.d.limites;
+    const comEstado = new Map(panorama.salas.map(({ sala }) => [sala.id, sala.estado]));
+    const existentes = idsDe(panorama);
+    const reservadas = (await this.lerIdsAbertos(banco)).filter((aberta) => !existentes.has(aberta));
+    const ocupam = [...panorama.ocupantes, ...reservadas];
+    const mudou = (id: string) => this.mudancas.has(id) && (this.mudancas.get(id) ?? Infinity) > inicio;
+    // Sem estado: reservada, ou sendo criada ou removida no Incus.
+    const emUso = ocupam.filter((id) => id !== retomada && (['criando', 'pronta', undefined].includes(comEstado.get(id)) || mudou(id)));
+    if (emUso.length >= ativas || (retomada === undefined && ocupam.length >= total)) throw new ErroDeCapacidade();
   }
 
   private async fechar(ids: string[]): Promise<void> {
@@ -249,13 +419,9 @@ export class Salas {
     if (this.avisadas.has(id)) return;
     this.avisadas.add(id);
     this.destinos.esquecer(id);
-    for (const avisar of this.avisos) {
-      try {
-        avisar(id);
-      } catch (erro) {
-        console.error('Falha ao avisar do fim da sala %s:', id, erro); // os outros ainda precisam saber
-      }
-    }
+    this.pausadas.delete(id);
+    this.mudancas.delete(id);
+    for (const avisar of this.avisos) protegido(id, () => avisar(id));
   }
 
   private async lerIdsAbertos(banco: Banco): Promise<string[]> {
@@ -271,6 +437,15 @@ export class Salas {
        WHERE encerrada_em IS NULL AND ${condicao} ORDER BY usada_em DESC, salas.id`,
       parametros,
     );
+  }
+}
+
+/** Um aviso que falha não impede os outros. */
+function protegido(id: string, avisar: () => void): void {
+  try {
+    avisar();
+  } catch (erro) {
+    console.error('Falha ao avisar da mudança da sala %s:', id, erro);
   }
 }
 

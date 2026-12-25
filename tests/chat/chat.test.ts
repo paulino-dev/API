@@ -51,11 +51,11 @@ afterEach(async () => {
   rmSync(dados, { recursive: true, force: true });
 });
 
-function novoChat(limiteDoHistorico?: number) {
+function novoChat(limiteDoHistorico?: number, esperaDaReposicaoMs = 0) {
   const enderecos: Endereco[] = [];
   const chat = new Chat({
     pastaDeDados: dados, contas,
-    limiteDoHistorico,
+    limiteDoHistorico, esperaDaReposicaoMs,
     conectar: (_sala, endereco) => {
       enderecos.push(endereco);
       return new ClienteDoAgente(endereco, TOKEN, { esperaInicialMs: 10, esperaMaximaMs: 40 });
@@ -286,6 +286,74 @@ describe('Chat', () => {
     expect(abrirTela(chat).encerrar).toHaveBeenCalledOnce();
     expect(await chat.pedir(sala, servico.endereco, 'x')).toBe('indisponivel');
     expect(conversa.desdes).toEqual([0]);
+  });
+
+  describe('pausa', () => {
+    it('fecha as telas e a assinatura, não atende ninguém enquanto dura, e continua de onde parou', async () => {
+      const { chat, enderecos } = novoChat();
+      const tela = abrirTela(chat);
+      conversa.emitir(pedido(1), fim(2));
+      await vi.waitFor(() => expect(tela.eventos).toHaveLength(2));
+      chat.pausar(sala.id);
+      expect(tela.encerrar).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(conversa.assinantes.size).toBe(0));
+      chat.acompanhar(sala, servico.endereco);
+      const recusada = abrirTela(chat);
+      expect(recusada.encerrar).toHaveBeenCalledOnce();
+      expect(await chat.pedir(sala, servico.endereco, 'oi')).toBe('indisponivel');
+      expect([enderecos.length, conversa.pedidos.length]).toEqual([1, 0]);
+
+      chat.retomar(sala, servico.endereco); // o mesmo endereço
+      await vi.waitFor(() => expect(conversa.desdes).toEqual([0, 2]));
+      const nova = abrirTela(chat);
+      conversa.emitir(pedido(3));
+      await vi.waitFor(() => expect(nova.eventos.map((e) => 'n' in e && e.n)).toEqual([1, 2, 3]));
+      expect(await chat.pedir(sala, servico.endereco, 'oi')).toBe('aceito');
+    });
+
+    it('vale também para a sala que ainda não tinha conversa, e a encerrada não volta por ela', () => {
+      const { chat, enderecos } = novoChat();
+      chat.pausar(sala.id);
+      chat.acompanhar(sala, servico.endereco);
+      expect(enderecos).toEqual([]);
+      chat.encerrar(sala.id);
+      chat.retomar(sala, servico.endereco);
+      expect(enderecos).toEqual([]);
+    });
+  });
+
+  describe('ocupada', () => {
+    it('é o que há entre o pedido e o fim; sem ligação com o agente, não se sabe', async () => {
+      const { chat } = novoChat();
+      expect(chat.ocupada(sala.id)).toBeUndefined();
+      chat.acompanhar(sala, servico.endereco);
+      expect(chat.ocupada(sala.id)).toBeUndefined();
+      await vi.waitFor(() => expect(chat.ocupada(sala.id)).toBe(false));
+      conversa.emitir(pedido(1));
+      await vi.waitFor(() => expect(chat.ocupada(sala.id)).toBe(true));
+      contas.fechando = new Promise(() => {}); // uma chamada abandonada ainda sendo contada não é um pedido
+      conversa.emitir(fim(2));
+      await vi.waitFor(() => expect(chat.ocupada(sala.id)).toBe(false));
+      await servico.parar();
+      await vi.waitFor(() => expect(chat.ocupada(sala.id)).toBeUndefined());
+    });
+
+    it('depois de um reinício, sabe do pedido que já estava guardado', async () => {
+      const antes = novoChat().chat;
+      antes.acompanhar(sala, servico.endereco);
+      conversa.emitir(pedido(1));
+      await vi.waitFor(() => expect(gravados()).toHaveLength(1));
+      const { chat } = novoChat();
+      chat.acompanhar(sala, servico.endereco);
+      await vi.waitFor(() => expect(chat.ocupada(sala.id)).toBe(true));
+    });
+
+    it('recém-ligada, espera o que o agente tem a repor antes de dizer', async () => {
+      const { chat } = novoChat(undefined, 60_000);
+      const tela = abrirTela(chat);
+      await vi.waitFor(() => expect(tela.conexoes).toEqual([false, true]));
+      expect(chat.ocupada(sala.id)).toBeUndefined();
+    });
   });
 
   it('grava antes de entregar, na ordem, sem buraco nem repetição para a tela que entra no meio', async () => {

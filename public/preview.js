@@ -1,6 +1,7 @@
 // Roda dentro das páginas da aplicação da sala: é um módulo, para não criar variáveis globais, e o
 // aviso fica num Shadow DOM, para nem o CSS da aplicação o alterar nem o dele alterar a aplicação.
 import { avaliarConsulta, proximoPasso } from './preview-estado.js';
+import { acompanharUso } from './uso.js';
 
 const INTERVALO_MS = 2000;
 const LIMITE_DA_CONSULTA_MS = 5000;
@@ -34,6 +35,10 @@ let consultando = false;
 let bloqueada = false;
 let proximaConsulta;
 let aviso;
+
+// Em todas as páginas, até nos iframes da aplicação: o toque neles não chega à página que os contém.
+const salaDaPagina = new URL(import.meta.url).searchParams.get('sala') ?? undefined;
+acompanharUso(window, () => (bloqueada ? undefined : salaDaPagina));
 
 if (paginaDeEspera || ePaginaPrincipal()) {
   document.addEventListener('securitypolicyviolation', desistirSeBloqueada);
@@ -73,6 +78,12 @@ function sairDaSala() {
   location.reload();
 }
 
+/** Numa aba própria, a plataforma põe no lugar a página com o botão de continuar. Dentro da sala, a tela dela já o mostra. */
+function aoPausar() {
+  esconderAviso();
+  if (window.parent === window) location.reload();
+}
+
 function agendar() {
   proximaConsulta = setTimeout(acompanhar, INTERVALO_MS);
 }
@@ -83,9 +94,14 @@ async function acompanhar() {
   if (document.hidden || consultando || bloqueada) return;
   consultando = true;
   const anterior = saude;
-  saude = avaliarConsulta(anterior, await consultarSaude());
+  const { pronta, pausada } = await consultarSaude();
   consultando = false;
   if (bloqueada) return;
+  if (pausada) {
+    aoPausar();
+    return agendar();
+  }
+  saude = avaliarConsulta(anterior, pronta);
   const passo = proximoPasso(anterior.pronta, saude.pronta);
   if (passo === 'mostrar') mostrarAviso();
   if (passo === 'recarregar') {
@@ -100,9 +116,9 @@ async function consultarSaude() {
     const resposta = await fetch(SAUDE, { cache: 'no-store', signal: AbortSignal.timeout(LIMITE_DA_CONSULTA_MS) });
     if (resposta.status === 401) desistirSemSessao();
     if (resposta.status === 404) sairDaSala();
-    return resposta.ok && (await resposta.json()).pronta === true;
+    return resposta.ok ? await resposta.json() : { pronta: false };
   } catch {
-    return false;
+    return { pronta: false };
   }
 }
 

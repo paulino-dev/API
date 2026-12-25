@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { injetarScript, TAG_DO_PREVIEW } from '../../src/proxy/injecao.js';
+import { injetarScript, TAG_DO_PREVIEW, tagDoPreview } from '../../src/proxy/injecao.js';
 
 describe('injetarScript', () => {
   it('insere a tag antes de </head>', () => {
@@ -29,4 +29,11 @@ describe('injetarScript', () => {
     const uma = injetarScript('<head></head>');
     expect(injetarScript(uma)).toBe(uma);
   });
+});
+
+it('a tag diz de que sala é a página, e a que já a tem não ganha outra', () => {
+  const pagina = injetarScript('<head></head>', '0a1b2c3d');
+  expect(pagina).toBe('<head><script type="module" src="/_plataforma/preview.js?sala=0a1b2c3d"></script></head>');
+  expect(injetarScript(pagina, '0a1b2c3d')).toBe(pagina);
+  expect(tagDoPreview()).toBe(TAG_DO_PREVIEW);
 });

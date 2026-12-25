@@ -4,9 +4,9 @@ import { lerCorpo } from '../corpo-do-pedido.js';
 import { eObjeto } from '../json.js';
 import { responderJson } from '../resposta-json.js';
 import type { Acesso } from '../rotas/sessao.js';
+import { PAUSADA } from '../salas/conexoes.js';
 import { eIdDeSala } from '../salas/configuracao-da-sala.js';
-import type { SalaPronta } from '../salas/destinos.js';
-import type { Sala } from '../salas/gerente.js';
+import type { Sala, SalaPronta } from '../salas/gerente.js';
 import { SALA_NAO_ENCONTRADA, type Salas } from '../salas/salas.js';
 import type { Chat } from './chat.js';
 import { CABECALHOS_DO_SSE, transmitir } from './sse.js';
@@ -14,7 +14,8 @@ import { CABECALHOS_DO_SSE, transmitir } from './sse.js';
 const LIMITE_DO_TEXTO = 8000; // o mesmo do serviço do agente
 
 export const SEM_SESSAO = 'Entre na plataforma para continuar.';
-const OUTRA_SALA = 'Você abriu outra sala neste navegador.';
+export const OUTRA_SALA = 'Você abriu outra sala neste navegador.';
+const SALA_PAUSADA = 'A sala está pausada. Toque em "Continuar" e mande de novo.';
 const RECUSAS = {
   ocupado: [409, 'O agente ainda está trabalhando no pedido anterior.'],
   teto: [402, 'O limite de uso desta sala foi atingido.'],
@@ -25,6 +26,7 @@ export interface DependenciasDasRotas {
   chat: Chat;
   salas: Salas;
   acesso: Acesso;
+  usou: (salaId: string) => void;
   intervaloDoComentarioMs?: number;
   /** Do projeto da sala: só o que a tela usa, ou `undefined` se ele não tiver. */
   lerDemonstracao: (sala: Sala) => Promise<unknown>;
@@ -37,22 +39,27 @@ export function rotasDoChat(d: DependenciasDasRotas, req: IncomingMessage, res: 
   /**
    * A tela diz de que sala é: os números dos eventos recomeçam em cada uma. Se ela não for a ativa da sessão, ou não
    * estiver pronta, responde e devolve `undefined`. A de outra pessoa responde como a que não existe.
+   * `emUso`: quem pede é a pessoa, e não a tela sozinha.
    */
-  async function exigirSala(): Promise<SalaPronta | undefined> {
+  async function exigirSala(emUso = false): Promise<SalaPronta | undefined> {
     const id = lerConsulta(req).get('sala') ?? '';
     if (!eIdDeSala(id)) return void recusar(400, 'Informe a sala em `sala`.');
     if (!(await d.salas.podeAcessar(usuario, id))) return void recusar(404, SALA_NAO_ENCONTRADA);
     if (salaAtiva !== id) return void recusar(409, OUTRA_SALA);
     conexao.usar(id);
+    if (emUso) d.usou(id); // já aqui: uma pausa que esteja começando volta atrás
     // A memória pode ser de antes de a sala ficar pronta, e o navegador não tenta de novo depois de um 409.
     const pronta = (await d.salas.destino(id)) ?? (await d.salas.renovarDestino(id));
     // Durante a espera, a sessão pode ter caído ou trocado de sala: quem a perdeu não é mais atendido.
     if (queda.aborted) return void recusar(401, SEM_SESSAO);
     if (conexao.queda.aborted) {
+      if (conexao.queda.reason === PAUSADA) return void recusar(409, SALA_PAUSADA);
       const existe = await d.salas.podeAcessar(usuario, id); // também cai quando a sala é encerrada
       return void (existe ? recusar(409, OUTRA_SALA) : recusar(404, SALA_NAO_ENCONTRADA));
     }
-    return pronta ?? void recusar(409, 'Não há sala pronta para conversar.');
+    if (pronta) return pronta;
+    const { pausada } = await d.salas.situacao(id);
+    recusar(409, pausada ? SALA_PAUSADA : 'Não há sala pronta para conversar.');
   }
 
   return {
@@ -72,7 +79,7 @@ export function rotasDoChat(d: DependenciasDasRotas, req: IncomingMessage, res: 
         if (corpo === undefined) return recusar(413, 'O pedido é grande demais.');
         const texto = lerTexto(corpo);
         if (texto === undefined) return recusar(400, 'Escreva um pedido de 1 a 8.000 caracteres.');
-        const pronta = await exigirSala();
+        const pronta = await exigirSala(true);
         if (!pronta) return;
         const resposta = await d.chat.pedir(pronta.sala, pronta.endereco, texto);
         if (resposta !== 'aceito') {
@@ -84,7 +91,7 @@ export function rotasDoChat(d: DependenciasDasRotas, req: IncomingMessage, res: 
     },
     'api/sala/chat/interromper': {
       async POST() {
-        const pronta = await exigirSala();
+        const pronta = await exigirSala(true);
         if (!pronta) return;
         try {
           await d.chat.interromper(pronta.sala, pronta.endereco);
@@ -121,7 +128,7 @@ function semGasto(evento: Evento): Evento {
   return resto as Evento;
 }
 
-function lerConsulta(req: IncomingMessage): URLSearchParams {
+export function lerConsulta(req: IncomingMessage): URLSearchParams {
   return new URLSearchParams(req.url!.split('?').slice(1).join('?'));
 }
 

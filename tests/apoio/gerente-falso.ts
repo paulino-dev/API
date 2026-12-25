@@ -1,5 +1,5 @@
 import type { Projeto } from '../../src/projetos/projetos.js';
-import type { Endereco, GerenteDeSalas, Panorama, Prontidao, Sala } from '../../src/salas/gerente.js';
+import type { Endereco, EstadoDaSala, GerenteDeSalas, Panorama, Prontidao, Sala, SalaPronta } from '../../src/salas/gerente.js';
 
 export const PRONTIDAO: Prontidao = { caminho: '/conta/entrar', status: 200 };
 
@@ -15,6 +15,9 @@ export class GerenteFalso implements GerenteDeSalas {
   consultas = 0;
   criadas: { id: string; projetoId: string }[] = [];
   destruidas: string[] = [];
+  pausadas: string[] = [];
+  retomadas: string[] = [];
+  guardadas: { id: string; destino: string }[] = [];
   ocupantesSemSala: string[] = [];
   imagens = ['demo'];
   destinos: Record<string, Endereco> = {};
@@ -28,8 +31,30 @@ export class GerenteFalso implements GerenteDeSalas {
   }
   async obter(id: string) { return this.salas.find((sala) => sala.id === id); }
   async listar() { return this.salas; }
-  async pausar() {}
-  async retomar() {}
+  async pausar(id: string) {
+    this.exigir(id, 'pronta');
+    this.mudar(id, 'pausada');
+    this.pausadas.push(id);
+  }
+  async retomar(id: string, _desistir?: AbortSignal): Promise<SalaPronta> {
+    this.exigir(id, 'pausada');
+    this.mudar(id, 'pronta');
+    this.retomadas.push(id);
+    const { sala, endereco, prontidao } = this.panorama(this.salas).salas.find((item) => item.sala.id === id)!;
+    return { sala, endereco: endereco!, prontidao: prontidao! };
+  }
+  async guardarAlteracoes(id: string, destino: string) {
+    if (!['pronta', 'pausada'].includes(this.salas.find((sala) => sala.id === id)?.estado ?? '')) return false;
+    this.guardadas.push({ id, destino });
+    return true;
+  }
+  mudar(id: string, estado: EstadoDaSala) {
+    this.salas = this.salas.map((sala) => (sala.id === id ? { ...sala, estado } : sala));
+  }
+  private exigir(id: string, estado: EstadoDaSala) {
+    const atual = this.salas.find((sala) => sala.id === id)?.estado;
+    if (atual !== estado) throw new Error(`A sala ${id} está ${atual ?? 'encerrada'}, e não ${estado}.`);
+  }
   async destruir(id: string) {
     this.destruidas.push(id);
     this.salas = this.salas.filter((sala) => sala.id !== id);

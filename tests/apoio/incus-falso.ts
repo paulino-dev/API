@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
-import type { Executor, Resultado } from '../../src/comando.js';
+import { readFileSync, writeFileSync } from 'node:fs';
+import type { Executor, Gravador, Resultado } from '../../src/comando.js';
 import { ClienteIncus } from '../../src/salas/incus.js';
 import { sucesso } from './executor-falso.js';
 
@@ -16,14 +16,14 @@ export function incusFalso(interceptar: (argumentos: string[]) => Resposta | Pro
   function aplicar(argumentos: string[]): Resultado {
     const [operacao, alvo = '', destino = ''] = argumentos;
     const inexistente: Resultado = { codigo: 1, saida: '', erro: 'Error: Instance not found' };
-    if (operacao === 'list') {
-      const lista = [...instancias].map(([name, { status, config, ipv4 }]) => ({
-        name,
-        status,
-        config,
-        state: { network: { enp5s0: { addresses: ipv4 ? [{ family: 'inet', address: ipv4 }] : [] } } },
-      }));
-      return { codigo: 0, saida: JSON.stringify(lista), erro: '' };
+    if (operacao === 'query') {
+      const [, nome] = /^\/1\.0\/instances\/(.+)\/state$/.exec(alvo) ?? [];
+      if (!nome) return { ...sucesso, saida: JSON.stringify([...instancias].map(([name, { status, config }]) => ({ name, status, config }))) };
+      const { status, ipv4 } = instancias.get(nome) ?? {};
+      if (!status) return inexistente;
+      // Só a VM no ar diz o endereço dela.
+      const network = status === 'Running' ? { enp5s0: { addresses: ipv4 ? [{ family: 'inet', address: ipv4 }] : [] } } : null;
+      return { ...sucesso, saida: JSON.stringify({ network }) };
     }
     if (operacao === 'copy') {
       instancias.set(destino, { status: 'Stopped', config: {}, ipv4: '10.77.0.23' });
@@ -43,6 +43,11 @@ export function incusFalso(interceptar: (argumentos: string[]) => Resposta | Pro
       const [chave = '', ...valor] = argumentos[3]!.split('=');
       (instancia.config ??= {})[chave] = valor.join('=');
     }
+    if (operacao === 'pause' && instancia.status !== 'Running') return { codigo: 1, saida: '', erro: 'Error: The instance is not running' };
+    if (operacao === 'resume' && instancia.status !== 'Frozen') return { codigo: 1, saida: '', erro: 'Error: The instance is not frozen' };
+    if (operacao === 'exec' && instancia.status !== 'Running') return { codigo: 1, saida: '', erro: "Error: VM agent isn't currently running" };
+    const novoStatus = ({ pause: 'Frozen', resume: 'Running', start: 'Running', stop: 'Stopped' } as Record<string, string>)[operacao!];
+    if (novoStatus) instancia.status = novoStatus;
     if (operacao === 'delete') instancias.delete(nome);
     return sucesso;
   }
@@ -51,5 +56,13 @@ export function incusFalso(interceptar: (argumentos: string[]) => Resposta | Pro
     chamadas.push(argumentos);
     return (await interceptar(argumentos)) ?? aplicar(argumentos);
   };
-  return { cliente: new ClienteIncus(executor), instancias, chamadas, enviados };
+  /** O que o comando escreveria vai para o arquivo: `patch`. */
+  const gravador: Gravador = async (_programa, argumentos, destino) => {
+    chamadas.push(argumentos);
+    const resultado = (await interceptar(argumentos)) ?? aplicar(argumentos);
+    writeFileSync(destino, resultado.codigo === 0 ? falso.patch : 'pela metade', { flag: 'wx', mode: 0o600 });
+    return resultado;
+  };
+  const falso = { cliente: new ClienteIncus(executor, gravador), instancias, chamadas, enviados, patch: 'diff --git a/x b/x\n' };
+  return falso;
 }

@@ -43,3 +43,12 @@ it('a fechada não é guardada, e a que abre depois da troca não é afetada por
   expect(caidas(conexao, abrir(conexoes, 't1', A))).toEqual([false, false]);
   expect(conexoes.quantas).toBe(1);
 });
+
+it('pausar derruba as da sala, dizendo por quê, e as que se abrem depois valem', () => {
+  const conexoes = new Conexoes();
+  const abertas = [abrir(conexoes, 't1', A), abrir(conexoes, 't2', A), abrir(conexoes, 't1', B), abrir(conexoes, 't1')];
+  conexoes.pausou(A);
+  expect(caidas(...abertas)).toEqual([true, true, false, false]);
+  expect(abertas[0]!.queda.reason).toBe('pausada');
+  expect(caidas(abrir(conexoes, 't1', A))).toEqual([false]);
+});

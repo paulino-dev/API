@@ -118,7 +118,13 @@ O túnel deixa a plataforma acessível pela internet, protegida pelo login de ca
 
 Cada pessoa abre as próprias salas, nos projetos a que está ligada; o administrador abre em qualquer projeto e pode entrar em todas. O navegador fica em uma sala por vez: entrar em outra, numa segunda aba, troca a da primeira, que avisa e oferece voltar.
 
-**Limites.** No `.env`, `API_SALAS_ATIVAS` (3) é quantas salas podem estar em criação ou prontas ao mesmo tempo, e `API_SALAS_TOTAL` (8), quantas podem existir, contando as pausadas, as que falharam e as sem dono: todas ocupam a máquina. Valem depois de reiniciar a plataforma.
+**Limites.** No `.env`, `API_SALAS_ATIVAS` (3) é quantas salas podem estar em criação ou prontas ao mesmo tempo, e `API_SALAS_TOTAL` (8), quantas podem existir, contando as pausadas, as que falharam e as sem dono: todas ocupam a máquina. Estes e os dois prazos abaixo valem depois de reiniciar a plataforma.
+
+**Pausa.** Depois de `API_PAUSA_APOS_MIN` minutos sem uso (30), a sala é pausada: a VM é congelada (`incus pause`), deixa de contar entre as ativas e continua ocupando memória e uma vaga no total. É uso entrar na sala, tocar, digitar ou rolar na tela dela ou dentro da aplicação, e um pedido ao agente, do envio ao fim; uma aba aberta e parada não é. Sem saber se o agente está trabalhando (a plataforma acabou de subir, ou o agente não responde), ela não pausa, e tenta no minuto seguinte. O botão "Continuar" a traz de volta em alguns segundos, se houver vaga entre as ativas. Não use `incus pause` nem `incus resume` numa sala: a plataforma não acerta o relógio dela nem sabe que ela mudou.
+
+**Encerramento por prazo.** Depois de `API_ENCERRAR_APOS_DIAS` dias sem uso (7), a sala é encerrada, pausada ou não. O tempo com a plataforma desligada conta, mas nada é encerrado nos 5 primeiros minutos depois de ela subir. O que mudou no código desde a abertura da sala fica em `dados/salas/<id>/alteracoes.patch`, também quando ela é encerrada pelo botão. Se não for possível guardar (falha do git ou mais de 50 MB), o prazo não a encerra: o motivo vai para o log, e a plataforma tenta de novo no dia seguinte. Pelo botão, ela é encerrada assim mesmo. As instâncias sem dono não têm prazo. O arquivo vem de dentro da VM, que não é confiável: leia-o antes de aplicá-lo em algum lugar.
+
+**Depois de reiniciar a workstation.** A sala que estava pausada fica com a VM desligada, e "Continuar" não a traz de volta. A que estava pronta também não volta a servir a aplicação, que só é iniciada na abertura da sala. Encerre-as e abra outras: as alterações são guardadas ao encerrar.
 
 **Sala apagada por fora.** Com `incus delete`, ela sai da plataforma na próxima consulta ao Incus que der certo. Com o Incus fora do ar, nenhuma sala é dada como encerrada.
 

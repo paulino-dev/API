@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
-import { Destinos, type SalaPronta } from '../../src/salas/destinos.js';
+import { Destinos } from '../../src/salas/destinos.js';
+import type { SalaPronta } from '../../src/salas/gerente.js';
 import { novaSala, PRONTIDAO } from '../apoio/gerente-falso.js';
 
 const pronta = (id: string, host: string): SalaPronta => ({ sala: novaSala({ id }), endereco: { host, porta: 80 }, prontidao: PRONTIDAO });
@@ -53,4 +54,19 @@ it('a sala encerrada não volta, nem por uma consulta que já tinha saído', asy
   pendente.resolve(pronta(A, '10.77.0.1'));
   expect(await Promise.all([antiga, renovada, destinos.obter(A), destinos.renovar(A)])).toEqual(Array(4).fill(undefined));
   expect(consultar).toHaveBeenCalledTimes(2);
+});
+
+it('a sala suspensa não é servida, nem por uma consulta que já tinha saído, até ser reativada', async () => {
+  const pendente = Promise.withResolvers<SalaPronta>();
+  const consultar = vi.fn((): Promise<SalaPronta | undefined> => pendente.promise);
+  const destinos = new Destinos(consultar);
+  const antiga = destinos.obter(A);
+  destinos.suspender(A);
+  pendente.resolve(pronta(A, '10.77.0.1'));
+  expect(await Promise.all([antiga, destinos.obter(A), destinos.renovar(A)])).toEqual([undefined, undefined, undefined]);
+  expect([destinos.suspensa(A), destinos.suspensa(B)]).toEqual([true, false]);
+  destinos.reativar(pronta(A, '10.77.0.2'));
+  expect((await destinos.obter(A))?.endereco.host).toBe('10.77.0.2');
+  expect(consultar).toHaveBeenCalledOnce();
+  expect(destinos.suspensa(A)).toBe(false);
 });

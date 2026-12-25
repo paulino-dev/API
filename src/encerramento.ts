@@ -5,6 +5,7 @@ import type { ConexoesDasSalas } from './portao/conexoes.js';
 import type { Portao } from './portao/portao.js';
 
 export interface OQueEncerrar {
+  pararPrazos: () => void;
   servidor: Server;
   conexoes: Pick<ConexoesDasSalas, 'pararTodas'>;
   portao: Pick<Portao, 'encerrar'>;
@@ -26,7 +27,8 @@ export function encerrarComSinal(d: OQueEncerrar): void {
   }
 }
 
-async function encerrar({ servidor, conexoes, portao, banco, prazoMs = PRAZO_MS }: OQueEncerrar): Promise<void> {
+async function encerrar({ pararPrazos, servidor, conexoes, portao, banco, prazoMs = PRAZO_MS }: OQueEncerrar): Promise<void> {
+  pararPrazos();
   servidor.close();
   servidor.closeAllConnections();
   try {

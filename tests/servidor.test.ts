@@ -143,9 +143,9 @@ async function subir(
   await banco.consultar('UPDATE salas SET encerrada_em = now()'); // as dos outros testes
   await registrar(gerente.salas);
   await banco.consultar('UPDATE sessoes SET sala_ativa = $2 WHERE usuario_id = $1', [ana.id, gerente.salas[0]?.id ?? null]);
-  const salas = new Salas({ banco, projetos, gerente, prazoDaConsultaMs, limites: { ativas: 3, total: 8, ...limites } });
+  const salas = new Salas({ banco, projetos, gerente, prazoDaConsultaMs, limites: { ativas: 3, total: 8, ...limites }, pastaDeDados: join(raiz, 'dados') });
   return escutar(criarServidor({
-    salas, projetos, verificarProntidao, pastaPublica, chat: semAgente(), usuarios, sessoes,
+    salas, projetos, verificarProntidao, pastaPublica, chat: semAgente(), usuarios, sessoes, usou: () => {},
     lerDemonstracao: (caminho) => lerDemonstracao(join(raizDosProjetos, caminho)), ...outras,
   }));
 }
@@ -469,7 +469,7 @@ describe('banco fora do ar', () => {
     return {
       dependencias: {
         sessoes: dele, usuarios: new Usuarios(instavel, dele), projetos: deles,
-        salas: new Salas({ banco: instavel, projetos: deles, gerente, limites: { ativas: 3, total: 8 } }),
+        salas: new Salas({ banco: instavel, projetos: deles, gerente, limites: { ativas: 3, total: 8 }, pastaDeDados: join(raiz, 'dados') }),
       },
       derrubar() { noAr = false; for (const socket of abertos) socket.destroy(); },
       voltar() { noAr = true; },
@@ -658,15 +658,18 @@ describe('API da sala', () => {
     const publico = { host: 'salas.ngrok.app', 'x-forwarded-host': 'salas.ngrok.app', 'x-forwarded-proto': 'https' };
 
     async function alterar(cabecalhos: http.OutgoingHttpHeaders) {
-      const gerente = new GerenteFalso([novaSala()]);
-      const servidor = await subir(gerente);
+      const gerente = new GerenteFalso([novaSala({ estado: 'pausada' })], { host: '10.77.0.5', porta: 5133 });
+      let usos = 0;
+      const servidor = await subir(gerente, undefined, undefined, { usou: () => usos++ });
       const headers = { cookie: COOKIE, ...cabecalhos };
       const respostas = [
         await abrirSala(servidor, 'demo', headers),
         await pedir(servidor, `${DA_SALA}/entrar`, { method: 'POST', headers }),
+        await pedir(servidor, `${DA_SALA}/retomar`, { method: 'POST', headers }),
+        await pedir(servidor, `${API}/uso?sala=${novaSala().id}`, { method: 'POST', headers }),
         await pedir(servidor, DA_SALA, { method: 'DELETE', headers }),
       ];
-      return { respostas, chamadas: gerente.criadas.length + gerente.destruidas.length };
+      return { respostas, chamadas: gerente.criadas.length + gerente.destruidas.length + gerente.retomadas.length, usos };
     }
 
     it.each<http.OutgoingHttpHeaders>([
@@ -677,12 +680,12 @@ describe('API da sala', () => {
       { host: 'localhost:8080', origin: 'http://localhost:3000' },
       { origin: 'null' },
     ])('%j: 403, sem chamar o gerente', async (cabecalhos) => {
-      const { respostas, chamadas } = await alterar(cabecalhos);
+      const { respostas, chamadas, usos } = await alterar(cabecalhos);
       for (const { status, texto } of respostas) {
         expect(status).toBe(403);
         expect(JSON.parse(texto)).toEqual({ erro: expect.any(String) });
       }
-      expect(chamadas).toBe(0);
+      expect([chamadas, usos]).toEqual([0, 0]);
     });
 
     it.each<http.OutgoingHttpHeaders>([
@@ -692,9 +695,10 @@ describe('API da sala', () => {
       { ...publico, host: 'localhost:8080', origin: 'https://salas.ngrok.app' },
       { host: 'localhost:8080', origin: 'http://localhost:8080' },
     ])('%j: permitido', async (cabecalhos) => {
-      const { respostas, chamadas } = await alterar(cabecalhos);
-      expect(respostas.map(({ status }) => status)).toEqual([202, 204, 204]);
-      expect(chamadas).toBe(2);
+      const { respostas, chamadas, usos } = await alterar(cabecalhos);
+      expect(respostas.map(({ status }) => status)).toEqual([202, 204, 204, 204, 204]);
+      expect(chamadas).toBe(3);
+      expect(usos).toBeGreaterThan(0);
     });
 
     it('a consulta continua permitida', async () => {
@@ -828,7 +832,7 @@ describe('destino memorizado', () => {
     expect(gerente.consultas).toBe(1);
     await new Promise((resolver) => setTimeout(resolver, 1050));
     await pedir(servidor, '/c.js');
-    expect(gerente.consultas).toBe(2);
+    await vi.waitFor(() => expect(gerente.consultas).toBe(2)); // em segundo plano: a resposta sai antes
   });
 
   it('é descartado ao encerrar', async () => {
@@ -916,7 +920,7 @@ describe('destino memorizado', () => {
 
     it.each([
       ['não existe mais', [], 404],
-      ['não está pronta', [novaSala({ estado: 'pausada' })], 200],
+      ['não está pronta', [novaSala({ estado: 'falhou' })], 200],
     ])('revalidação que conclui que a sala %s descarta o endereço', async (_caso, salas, saude) => {
       const { gerente, servidor } = await subirConhecendo();
       gerente.salas = salas;
@@ -1430,6 +1434,8 @@ describe('cada sala com seu dono', () => {
 
   const ROTAS = [
     ['POST', (id: string) => `${SALAS}/${id}/entrar`, ''],
+    ['POST', (id: string) => `${SALAS}/${id}/retomar`, ''],
+    ['POST', (id: string) => `${API}/uso?sala=${id}`, ''],
     ['GET', (id: string) => `${API}/demonstracao?sala=${id}`, ''],
     ['GET', (id: string) => `${API}/chat/eventos?sala=${id}`, ''],
     ['POST', (id: string) => `${API}/chat?sala=${id}`, '{"texto":"oi"}'],
@@ -1564,5 +1570,113 @@ describe('cada sala com seu dono', () => {
     const gil = await novoCliente('gil', '');
     const servidor = await subir();
     expect(JSON.parse((await pedir(servidor, SALAS, com(await novoCookie(gil.id, '')))).texto)).toEqual({ salas: [], projetos: [] });
+  });
+});
+
+describe('pausa', () => {
+  const ID = novaSala().id;
+  const RETOMAR = `${DA_SALA}/retomar`;
+  const USO = `${API}/uso?sala=${ID}`;
+  const postar = (servidor: Endereco, caminho: string, corpo = '') => pedir(servidor, caminho, { method: 'POST' }, corpo);
+
+  async function montar({ estado = 'pronta', limites }: { estado?: Sala['estado']; limites?: Partial<Limites> } = {}) {
+    const gerente = new GerenteFalso([novaSala({ estado })], await subirAplicacaoAberta());
+    await banco.consultar('UPDATE salas SET encerrada_em = now()');
+    await registrar(gerente.salas);
+    await banco.consultar('UPDATE sessoes SET sala_ativa = $2 WHERE usuario_id = $1', [ana.id, ID]);
+    const conversa = new ConversaFalsa();
+    const servico = await subirServico(conversa);
+    const chat = new Chat({
+      pastaDeDados: mkdtempSync(join(raiz, 'dados-')), contas: new ContasFalsas(),
+      conectar: () => new ClienteDoAgente(servico.endereco, TOKEN, { esperaInicialMs: 10, esperaMaximaMs: 40 }),
+    });
+    encerramentos.push(() => {
+      chat.encerrar(ID);
+      void servico.parar().catch(() => {});
+    });
+    const salas = new Salas({ banco, projetos, gerente, limites: { ativas: 3, total: 8, ...limites }, pastaDeDados: raiz });
+    const usos: string[] = [];
+    const servidor = await escutar(criarServidor({
+      salas, projetos, verificarProntidao: async () => 200, pastaPublica, chat, usuarios, sessoes, lerDemonstracao,
+      usou: (id) => usos.push(id),
+    }));
+    return { gerente, salas, servidor, conversa, usos };
+  }
+
+  it('fecha o WebSocket, a resposta sem fim e a conversa; e tudo volta com a retomada', async () => {
+    const { salas, servidor, conversa, gerente } = await montar();
+    const abertas = await abrirConexoes(servidor, COOKIE);
+    const eventos = pedir(servidor, `${API}/chat/eventos?sala=${ID}`);
+    await vi.waitFor(() => expect(conversa.assinantes.size).toBe(1));
+    await salas.pausar(ID);
+    await Promise.all([abertas.fechadas, eventos]);
+    await vi.waitFor(() => expect(conversa.assinantes.size).toBe(0));
+
+    expect((await postar(servidor, RETOMAR)).status).toBe(204);
+    expect(gerente.retomadas).toEqual([ID]);
+    await (await abrirConexoes(servidor, COOKIE)).conferirAberta();
+    await vi.waitFor(() => expect(conversa.assinantes.size).toBe(1)); // sem esperar por nenhuma tela
+  });
+
+  it('pausada, a aplicação dá lugar à página com o botão, e o resto recebe 503', async () => {
+    const { salas, servidor } = await montar();
+    await salas.pausar(ID);
+    const { status, texto, cabecalhos } = await pedir(servidor, '/clientes', { headers: { cookie: COOKIE, ...pagina } });
+    expect(status).toBe(503);
+    expect(cabecalhos).toMatchObject({ 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    expect(texto).toContain('Sala pausada por falta de uso.');
+    expect(texto).toMatch(/<button[^>]*>Continuar<\/button>/);
+    expect(texto).toContain(`data-sala="${ID}"`);
+    expect(texto).toContain('<script type="module" src="/_plataforma/pausada.js"></script>');
+    expect(await pedir(servidor, '/x.js')).toMatchObject({ status: 503, texto: '' });
+    expect(await trocarBytes(servidor, upgrade('/ws', `Cookie: ${COOKIE}\r\n`))).toMatch(/^HTTP\/1\.1 503 /);
+    expect(JSON.parse((await pedir(servidor, SAUDE)).texto)).toEqual({ pronta: false, pausada: true });
+    expect(JSON.parse((await pedir(servidor, API)).texto)).toMatchObject({ estado: 'pausada' });
+    const { status: recusa, texto: motivo } = await postar(servidor, `${API}/chat?sala=${ID}`, '{"texto":"oi"}');
+    expect([recusa, motivo]).toEqual([409, expect.stringContaining('pausada')]);
+  });
+
+  it('a página da aplicação diz ao preview de que sala ela é', async () => {
+    const aplicacao = await subirAplicacao((_req, res) => res.setHeader('content-type', 'text/html').end('<head></head>'));
+    const servidor = await subir(new GerenteFalso([novaSala()], aplicacao));
+    expect((await pedir(servidor, '/')).texto).toContain(`/_plataforma/preview.js?sala=${ID}"`);
+  });
+
+  it('sem vaga, 409 com a mensagem de capacidade; a que não volta, 503; a que não está pausada, 409', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { gerente, servidor } = await montar({ estado: 'pausada', limites: { ativas: 1 } });
+    gerente.salas = [...gerente.salas, novaSala({ id: 'cccccccc' })];
+    const semVaga = await postar(servidor, RETOMAR);
+    expect([semVaga.status, JSON.parse(semVaga.texto)]).toEqual([
+      409, { erro: 'Não há capacidade para outra sala agora. Tente de novo mais tarde.' },
+    ]);
+    gerente.salas = gerente.salas.slice(0, 1);
+    vi.spyOn(gerente, 'retomar').mockRejectedValueOnce(new Error('detalhe'));
+    const falhou = await postar(servidor, RETOMAR);
+    expect([falhou.status, falhou.texto.includes('detalhe')]).toEqual([503, false]);
+    gerente.mudar(ID, 'falhou');
+    expect((await postar(servidor, RETOMAR)).status).toBe(409);
+  });
+
+  it('conta como uso entrar, retomar, pedir ao agente e o aviso da tela; consultar e carregar a aplicação, não', async () => {
+    const { servidor, usos } = await montar();
+    for (const caminho of [API, SAUDE, SALAS, `${API}/demonstracao?sala=${ID}`]) await pedir(servidor, caminho);
+    await pedir(servidor, `${API}/chat/eventos?sala=${ID}`, { method: 'HEAD' });
+    await (await abrirConexoes(servidor, COOKIE)).conferirAberta();
+    expect(usos).toEqual([]);
+    for (const [caminho, corpo] of [[`${DA_SALA}/entrar`], [RETOMAR], [`${API}/chat?sala=${ID}`, '{"texto":"oi"}'], [USO]] as const) {
+      await postar(servidor, caminho, corpo);
+      expect(usos.splice(0), caminho).toEqual([ID]);
+    }
+  });
+
+  it('o aviso de uso vale só para a sala ativa da sessão', async () => {
+    const { servidor, usos } = await montar();
+    await registrar([novaSala({ id: 'bbbbbbb2' })]);
+    expect((await postar(servidor, `${API}/uso?sala=bbbbbbb2`)).status).toBe(409);
+    for (const sala of ['', '?sala=', '?sala=../x']) expect((await postar(servidor, `${API}/uso${sala}`)).status).toBe(400);
+    expect((await postar(servidor, `${API}/uso?sala=ffffffff`)).status).toBe(404);
+    expect(usos).toEqual([]);
+    expect((await postar(servidor, USO)).status).toBe(204);
   });
 });

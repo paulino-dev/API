@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { executarProcesso } from '../src/comando.js';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import { executarProcesso, gravarSaida } from '../src/comando.js';
 
 const node = (codigo: string, ...argumentos: string[]) =>
   executarProcesso(process.execPath, ['-e', codigo, ...argumentos]);
@@ -66,5 +69,56 @@ describe('executarProcesso', () => {
     const resultado = await node('process.stdout.write("a".repeat(4 * 1024 * 1024))');
     expect(resultado.codigo).toBe(0);
     expect(resultado.saida).toHaveLength(4 * 1024 * 1024);
+  });
+});
+
+describe('gravarSaida', () => {
+  const pasta = mkdtempSync(join(tmpdir(), 'api-comando-'));
+  afterAll(() => rmSync(pasta, { recursive: true, force: true }));
+  let quantos = 0;
+  const novo = () => join(pasta, `saida-${++quantos}`);
+  const gravar = (codigo: string, destino: string, { bytes = 1000, ms = 10_000 } = {}) =>
+    gravarSaida(process.execPath, ['-e', codigo], destino, { bytes, ms });
+
+  it('grava os bytes como vieram, num arquivo só do dono', async () => {
+    const destino = novo();
+    expect(await gravar('process.stdout.write(Buffer.from([0xe7, 0, 0xff, 10])); process.stderr.write("aviso")', destino))
+      .toEqual({ codigo: 0, saida: '', erro: 'aviso' });
+    expect([...readFileSync(destino)]).toEqual([0xe7, 0, 0xff, 10]);
+    expect(statSync(destino).mode & 0o777).toBe(0o600);
+  });
+
+  it('para no limite de tamanho, mesmo que o processo não pare nunca de escrever', async () => {
+    const destino = novo();
+    const { codigo, erro } = await gravar('const p = Buffer.alloc(65536); const f = () => process.stdout.write(p, f); f()', destino);
+    expect(codigo).not.toBe(0);
+    expect(erro).toContain('passou de 1000 bytes');
+    expect(statSync(destino).size).toBeLessThanOrEqual(1000);
+    expect((await gravar('process.stdout.write("x".repeat(1000))', novo())).codigo).toBe(0);
+  });
+
+  it('para no prazo', async () => {
+    const { codigo, erro } = await gravar('process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)', novo(), { ms: 500 });
+    expect(codigo).not.toBe(0);
+    expect(erro).toContain('não terminou em 0.5 s');
+  });
+
+  it('devolve a falha do processo, com o fim da saída de erro, e a de não existir', async () => {
+    expect(await gravar('process.stderr.write("x".repeat(1e6) + "quebrou"); process.exitCode = 3', novo()))
+      .toMatchObject({ codigo: 3, erro: expect.stringMatching(/^x{1,20000}quebrou$/) });
+    expect(await gravarSaida('programa-que-nao-existe-api', [], novo(), { bytes: 1, ms: 1000 }))
+      .toMatchObject({ codigo: 1, erro: expect.stringContaining('ENOENT') });
+  });
+
+  it('não escreve num arquivo que já existe, nem por um link', async () => {
+    const [alvo, link] = [novo(), novo()];
+    writeFileSync(alvo, 'antes');
+    symlinkSync(alvo, link);
+    symlinkSync(join(pasta, 'inexistente'), join(pasta, 'solto'));
+    for (const destino of [alvo, link, join(pasta, 'solto')]) {
+      expect(await gravar('process.stdout.write("depois")', destino)).toMatchObject({ codigo: 1, erro: expect.stringContaining('EEXIST') });
+    }
+    expect(readFileSync(alvo, 'utf8')).toBe('antes');
+    expect(existsSync(join(pasta, 'inexistente'))).toBe(false);
   });
 });

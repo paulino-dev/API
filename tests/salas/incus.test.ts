@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Executor, Resultado } from '../../src/comando.js';
 import { executarProcesso } from '../../src/comando.js';
 import { ClienteIncus, ErroDoIncus } from '../../src/salas/incus.js';
-import { executorFalso, listagem, sucesso } from '../apoio/executor-falso.js';
+import { CONSULTA, executorFalso, listagem, sucesso } from '../apoio/executor-falso.js';
 
 const falha: Resultado = { codigo: 1, saida: '', erro: 'Error: Instance not found' };
 
@@ -144,7 +144,7 @@ describe('ClienteIncus', () => {
       .rejects.toThrow('Falha no comando "echo ruim >&2; exit 124" na VM n: ruim');
   });
 
-  it.each([...operacoes, ['listar', (c: ClienteIncus) => c.listar(), ['list']] as const])(
+  it.each([...operacoes, ['listar', (c: ClienteIncus) => c.listar(), CONSULTA] as const])(
     '%s lança ErroDoIncus com a saída de erro quando o código não é 0',
     async (_nome, operar, argumentos) => {
       const { cliente } = executorFalso(falha);
@@ -159,7 +159,7 @@ describe('ClienteIncus', () => {
     },
   );
 
-  it('listar lê o JSON de `incus list --format json`', async () => {
+  it('listar lê o JSON da consulta de todas as instâncias', async () => {
     const { cliente, chamadas } = executorFalso(
       listagem([
         { name: 'sala-x-1', status: 'Running', config: { 'user.api.estado': 'pronta' }, state: null },
@@ -170,7 +170,26 @@ describe('ClienteIncus', () => {
       { nome: 'sala-x-1', status: 'Running', config: { 'user.api.estado': 'pronta' } },
       { nome: 'api-base-x', status: 'Stopped', config: {} },
     ]);
-    expect(chamadas[0]?.argumentos).toEqual(['list', '--format', 'json']);
+    expect(chamadas[0]?.argumentos).toEqual(CONSULTA);
+  });
+
+  // Com `incus list`, cada VM congelada atrasa a listagem em mais de 4 s: o Incus espera o agente dela responder.
+  it('só pede o estado das que estão ligadas; a removida no meio fica sem endereço, e outra falha é da listagem', async () => {
+    const rede = { network: { enp5s0: interfaceDeRede('10.77.0.23') } };
+    const { cliente, estados } = executorFalso(listagem([
+      { name: 'a', status: 'Running', config: {}, state: rede }, { name: 'b', status: 'Frozen', config: {}, state: rede },
+      { name: 'c', status: 'Stopped', config: {}, state: rede },
+    ]));
+    expect((await cliente.listar()).map(({ nome, ipv4 }) => [nome, ipv4])).toEqual([['a', '10.77.0.23'], ['b', undefined], ['c', undefined]]);
+    expect(estados).toEqual(['a']);
+
+    let doEstado = falha;
+    const outro = new ClienteIncus(async (_programa, argumentos) => (
+      argumentos[1]!.endsWith('/state') ? doEstado : listagem([{ name: 'a', status: 'Running', config: {} }])
+    ));
+    await expect(outro.listar()).resolves.toEqual([{ nome: 'a', status: 'Running', config: {} }]);
+    doEstado = { ...falha, erro: 'Error: disco ocupado' };
+    await expect(outro.listar()).rejects.toThrow('disco ocupado');
   });
 
   it('listagens simultâneas usam um processo só; a seguinte, outro', async () => {
@@ -193,27 +212,28 @@ describe('ClienteIncus', () => {
     const antiga = Promise.withResolvers<Resultado>();
     let listagens = 0;
     const executor: Executor = async (_programa, [operacao]) => {
-      if (operacao !== 'list') return sucesso;
+      if (operacao !== 'query') return sucesso;
       return ++listagens === 1 ? antiga.promise : listagem([]);
     };
     const cliente = new ClienteIncus(executor);
     const anterior = cliente.listar();
     await cliente.remover('n');
     await expect(cliente.listar()).resolves.toEqual([]);
-    antiga.resolve(listagem([{ name: 'n', status: 'Running', config: {}, state: null }]));
+    antiga.resolve(listagem([{ name: 'n', status: 'Stopped', config: {}, state: null }]));
     await expect(anterior).resolves.toHaveLength(1);
     await cliente.listar();
     expect(listagens).toBe(3);
   });
 
-  it('só as leituras têm limite de tempo', async () => {
+  it('das mudanças, só congelar e descongelar têm limite de tempo: são rápidas, e uma presa seguraria os prazos', async () => {
     const leitura = executorFalso(listagem([]));
     await leitura.cliente.listar();
     expect(leitura.limites).toEqual([60_000]);
     const mudancas = executorFalso();
     for (const [, operar] of operacoes) await operar(mudancas.cliente);
     await mudancas.cliente.executar('n', 'true');
-    expect(new Set(mudancas.limites)).toEqual(new Set([undefined]));
+    const comLimite = mudancas.chamadas.flatMap(({ argumentos: [operacao] }, i) => (mudancas.limites[i] === undefined ? [] : [operacao]));
+    expect(comLimite).toEqual(['pause', 'resume']);
   });
 
   it('listar traz o endereço da rede das salas', async () => {
@@ -229,6 +249,7 @@ describe('ClienteIncus', () => {
         { name: 'n-outra', state: { network: { enp5s0: interfaceDeRede('10.77.0.99') } } },
         {
           name: 'n',
+          status: 'Running',
           state: {
             network: {
               lo: interfaceDeRede('127.0.0.1', 'local'),

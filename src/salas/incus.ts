@@ -1,4 +1,4 @@
-import type { Executor, Resultado } from '../comando.js';
+import { gravarSaida, type Executor, type Gravador, type Resultado } from '../comando.js';
 
 export const USUARIO_DA_SALA = { nome: 'sala', uid: 1500 } as const;
 export const REDE_DAS_SALAS = { nome: 'apibr0', prefixo: '10.77.0.' } as const;
@@ -8,6 +8,7 @@ const INTERVALO_DO_AGENTE_MS = 1000;
 const LINHAS_DA_SAIDA_NO_ERRO = 20;
 // Folgado, porque com o disco saturado uma listagem normal já passou de 10 s.
 const LIMITE_DA_LEITURA_MS = 60_000;
+const LIMITE_DA_PAUSA_MS = 60_000; // congelar e descongelar levam menos de um segundo
 
 // Depois do limite de um comando: o que ele tem para terminar sozinho antes do SIGKILL e, por
 // fim, o que se espera do `incus exec` antes de encerrá-lo também.
@@ -35,20 +36,20 @@ export class ErroDoIncus extends Error {
   }
 }
 
-// Só os campos usados de `incus list --format json`.
+// Só os campos usados do que o `incus query` devolve.
 interface InstanciaDaCli {
   name: string;
   status: string;
   config: Record<string, string> | null;
-  state: {
-    network: Record<string, { addresses: { family: string; address: string }[] }> | null;
-  } | null;
 }
+type EstadoDaCli = {
+  network: Record<string, { addresses: { family: string; address: string }[] }> | null;
+} | null;
 
 export class ClienteIncus {
   private listagem: Promise<InstanciaIncus[]> | undefined;
 
-  constructor(private readonly executor: Executor) {}
+  constructor(private readonly executor: Executor, private readonly gravador: Gravador = gravarSaida) {}
 
   async lancarVm(imagem: string, nome: string): Promise<void> {
     await this.exigir(['launch', imagem, nome, '--vm', '--profile', PERFIL_DA_SALA]);
@@ -71,11 +72,11 @@ export class ClienteIncus {
   }
 
   async pausar(nome: string): Promise<void> {
-    await this.exigir(['pause', nome]);
+    await this.exigir(['pause', nome], LIMITE_DA_PAUSA_MS);
   }
 
   async retomar(nome: string): Promise<void> {
-    await this.exigir(['resume', nome]);
+    await this.exigir(['resume', nome], LIMITE_DA_PAUSA_MS);
   }
 
   async remover(nome: string): Promise<void> {
@@ -114,25 +115,18 @@ export class ClienteIncus {
   }
 
   executar(nome: string, comando: string, opcoes: OpcoesDeExecucao = {}): Promise<Resultado> {
-    const argumentos = ['exec', nome];
-    const ambiente: [string, string][] = [];
-    const comandoNaVm = ['bash', '-lc', comando];
-    if (opcoes.comoSala) {
-      const uid = String(USUARIO_DA_SALA.uid);
-      // O `--user` do `incus exec` não carrega os grupos suplementares (como o `docker`); o `setpriv` carrega.
-      comandoNaVm.unshift('setpriv', '--reuid', uid, '--regid', uid, '--init-groups');
-      // O `incus exec` não define o HOME do usuário escolhido.
-      ambiente.push(['HOME', `/home/${USUARIO_DA_SALA.nome}`]);
-    }
-    // Encerrar só o `incus exec` deixaria o comando rodando na VM; o `timeout` alcança também os filhos dele.
-    if (opcoes.limiteMs !== undefined) {
-      comandoNaVm.unshift('timeout', `--kill-after=${TOLERANCIA_NA_VM_S}`, String(opcoes.limiteMs / 1000));
-    }
-    if (opcoes.pasta) argumentos.push('--cwd', opcoes.pasta);
-    ambiente.push(...Object.entries(opcoes.ambiente ?? {}));
-    for (const [variavel, valor] of ambiente) argumentos.push('--env', `${variavel}=${valor}`);
-    const limiteLocalMs = opcoes.limiteMs && opcoes.limiteMs + TOLERANCIA_DO_EXEC_MS;
-    return this.incus([...argumentos, '--', ...comandoNaVm], limiteLocalMs);
+    return this.incus(argumentosDoExec(nome, comando, opcoes), limiteLocal(opcoes.limiteMs));
+  }
+
+  /** Grava em `destino`, que não pode existir, os bytes que o comando escrever. Lança se ele falhar ou passar do limite. */
+  async gravarSaida(
+    nome: string, comando: string, destino: string, limiteEmBytes: number, opcoes: OpcoesDeExecucao & { limiteMs: number },
+  ): Promise<void> {
+    const limites = { bytes: limiteEmBytes, ms: limiteLocal(opcoes.limiteMs)! };
+    const resultado = await this.gravador('incus', argumentosDoExec(nome, comando, opcoes), destino, limites);
+    if (resultado.codigo === 0) return;
+    const detalhe = resultado.erro.trim() || `código ${resultado.codigo}`;
+    throw new ErroDoIncus(`Falha no comando "${comando}" na VM ${nome}: ${detalhe}`, resultado);
   }
 
   // Como `executar`, mas lança quando o comando termina com código diferente de 0. Devolve a saída padrão.
@@ -163,11 +157,27 @@ export class ClienteIncus {
   }
 
   private async consultarInstancias(): Promise<InstanciaIncus[]> {
-    const argumentos = ['list', '--format', 'json'];
+    // Sem o estado: `incus list` o traz de todas, e espera mais de 4 s pelo agente de cada VM congelada.
+    const instancias = await this.consultar<InstanciaDaCli[]>('/1.0/instances?recursion=1');
+    return Promise.all(instancias.map(async ({ name, status, config }) => ({
+      nome: name, status, config, ipv4: status === 'Running' ? await this.consultarIpv4(name) : undefined,
+    })));
+  }
+
+  private async consultarIpv4(nome: string): Promise<string | undefined> {
+    try {
+      return lerIpv4(await this.consultar<EstadoDaCli>(`/1.0/instances/${nome}/state`));
+    } catch (erro) {
+      if (/not found/i.test((erro as Error).message)) return undefined; // removida depois da primeira consulta
+      throw erro;
+    }
+  }
+
+  private async consultar<T>(caminho: string): Promise<T> {
+    const argumentos = ['query', caminho];
     const resultado = await this.incus(argumentos, LIMITE_DA_LEITURA_MS);
     if (resultado.codigo !== 0) throw this.falha('Falha no Incus', argumentos, resultado);
-    const instancias = JSON.parse(resultado.saida) as InstanciaDaCli[];
-    return instancias.map(({ name, status, config, state }) => ({ nome: name, status, config, ipv4: lerIpv4(state) }));
+    return JSON.parse(resultado.saida) as T;
   }
 
   private incus(argumentos: string[], limiteMs?: number): Promise<Resultado> {
@@ -175,8 +185,8 @@ export class ClienteIncus {
   }
 
   // Para o que muda o Incus.
-  private async exigir(argumentos: string[]): Promise<void> {
-    const resultado = await this.incus(argumentos);
+  private async exigir(argumentos: string[], limiteMs?: number): Promise<void> {
+    const resultado = await this.incus(argumentos, limiteMs);
     // Uma listagem iniciada antes da mudança pode não trazê-la; quem listar agora precisa de outra.
     this.listagem = undefined;
     if (resultado.codigo !== 0) throw this.falha('Falha no Incus', argumentos, resultado);
@@ -188,9 +198,34 @@ export class ClienteIncus {
   }
 }
 
-function lerIpv4(estado: InstanciaDaCli['state']): string | undefined {
+function lerIpv4(estado: EstadoDaCli): string | undefined {
   // A VM também tem loopback e as redes do Docker de dentro dela.
   return Object.values(estado?.network ?? {})
     .flatMap((rede) => rede.addresses)
     .find((e) => e.family === 'inet' && e.address.startsWith(REDE_DAS_SALAS.prefixo))?.address;
+}
+
+function argumentosDoExec(nome: string, comando: string, opcoes: OpcoesDeExecucao): string[] {
+  const argumentos = ['exec', nome];
+  const ambiente: [string, string][] = [];
+  const comandoNaVm = ['bash', '-lc', comando];
+  if (opcoes.comoSala) {
+    const uid = String(USUARIO_DA_SALA.uid);
+    // O `--user` do `incus exec` não carrega os grupos suplementares (como o `docker`); o `setpriv` carrega.
+    comandoNaVm.unshift('setpriv', '--reuid', uid, '--regid', uid, '--init-groups');
+    // O `incus exec` não define o HOME do usuário escolhido.
+    ambiente.push(['HOME', `/home/${USUARIO_DA_SALA.nome}`]);
+  }
+  // Encerrar só o `incus exec` deixaria o comando rodando na VM; o `timeout` alcança também os filhos dele.
+  if (opcoes.limiteMs !== undefined) {
+    comandoNaVm.unshift('timeout', `--kill-after=${TOLERANCIA_NA_VM_S}`, String(opcoes.limiteMs / 1000));
+  }
+  if (opcoes.pasta) argumentos.push('--cwd', opcoes.pasta);
+  ambiente.push(...Object.entries(opcoes.ambiente ?? {}));
+  for (const [variavel, valor] of ambiente) argumentos.push('--env', `${variavel}=${valor}`);
+  return [...argumentos, '--', ...comandoNaVm];
+}
+
+function limiteLocal(limiteMs: number | undefined): number | undefined {
+  return limiteMs && limiteMs + TOLERANCIA_DO_EXEC_MS;
 }

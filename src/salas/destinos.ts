@@ -1,6 +1,4 @@
-import type { Endereco, Prontidao, Sala } from './gerente.js';
-
-export interface SalaPronta { sala: Sala; endereco: Endereco; prontidao: Prontidao }
+import type { Endereco, SalaPronta } from './gerente.js';
 
 type Consultar = (salaId: string) => Promise<SalaPronta | undefined>;
 interface Registro { pronta?: SalaPronta; consulta?: Promise<SalaPronta | undefined>; venceEm: number }
@@ -16,11 +14,12 @@ export class Destinos {
   private readonly registros = new Map<string, Registro>();
   private readonly ocupados = new Map<string, string>(); // host → a sala cuja VM o recebeu por último
   private readonly encerradas = new Set<string>(); // os ids não se repetem
+  private readonly suspensas = new Set<string>();
 
   constructor(private readonly consultar: Consultar, private readonly validadeMs = VALIDADE_MS) {}
 
   async obter(salaId: string): Promise<SalaPronta | undefined> {
-    if (this.encerradas.has(salaId)) return undefined;
+    if (this.fora(salaId)) return undefined;
     const registro = this.registros.get(salaId) ?? { venceEm: 0 };
     this.registros.set(salaId, registro);
     if (!registro.consulta && performance.now() >= registro.venceEm) {
@@ -32,7 +31,7 @@ export class Destinos {
 
   /** Consulta de novo. Enquanto isso, e se a consulta falhar, o que já se sabia continua valendo. */
   async renovar(salaId: string): Promise<SalaPronta | undefined> {
-    if (this.encerradas.has(salaId)) return undefined;
+    if (this.fora(salaId)) return undefined;
     const registro: Registro = { pronta: this.registros.get(salaId)?.pronta, venceEm: 0 };
     this.registros.set(salaId, registro);
     registro.consulta = this.atualizar(salaId, registro);
@@ -44,16 +43,36 @@ export class Destinos {
     this.ocupados.set(host, salaId);
   }
 
+  /** A sala vai ser pausada: até ser reativada, ninguém é levado a ela, nem por uma consulta de antes. */
+  suspender(salaId: string): void {
+    this.suspensas.add(salaId);
+    this.registros.delete(salaId);
+  }
+
+  reativar(pronta: SalaPronta): void {
+    this.suspensas.delete(pronta.sala.id);
+    this.registros.set(pronta.sala.id, { pronta, venceEm: performance.now() + this.validadeMs });
+  }
+
+  suspensa(salaId: string): boolean {
+    return this.suspensas.has(salaId);
+  }
+
   /** A sala acabou. */
   esquecer(salaId: string): void {
     this.encerradas.add(salaId);
+    this.suspensas.delete(salaId);
     this.registros.delete(salaId);
     for (const [host, id] of this.ocupados) if (id === salaId) this.ocupados.delete(host);
   }
 
+  private fora(salaId: string): boolean {
+    return this.encerradas.has(salaId) || this.suspensas.has(salaId);
+  }
+
   /** Conferido na hora de entregar: durante a consulta, a sala pode ter acabado, ou o endereço, mudado de dono. */
   private seForDela(salaId: string, pronta: SalaPronta | undefined): SalaPronta | undefined {
-    if (!pronta || this.encerradas.has(salaId)) return undefined;
+    if (!pronta || this.fora(salaId)) return undefined;
     return (this.ocupados.get(pronta.endereco.host) ?? salaId) === salaId ? pronta : undefined;
   }
 

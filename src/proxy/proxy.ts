@@ -35,21 +35,46 @@ ${TAG_DO_PREVIEW}
 </html>
 `;
 
+/** Toma o lugar da aplicação. O id entra no HTML: só pode ser o de uma sala que existe. */
+const paginaDaPausada = (salaId: string) => `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Sala pausada</title>
+<style>
+body { margin: 0; padding: 1.5rem; min-height: 100vh; box-sizing: border-box; display: grid; place-content: center; justify-items: center; gap: 1rem; font: 1.125rem/1.5 system-ui, sans-serif; text-align: center; }
+p { margin: 0; }
+button { min-height: 44px; padding: 0.5rem 1.5rem; font: inherit; font-weight: 600; color: #fff; background: #1f3a5f; border: 1px solid #7b8594; border-radius: 8px; cursor: pointer; }
+button:disabled { opacity: 0.6; cursor: default; }
+</style>
+</head>
+<body data-sala="${salaId}">
+<p id="estado" role="status">Sala pausada por falta de uso.</p>
+<button type="button" id="continuar">Continuar</button>
+<p id="erro" role="alert"></p>
+<script type="module" src="/_plataforma/pausada.js"></script>
+</body>
+</html>
+`;
+
 /**
- * Repassa requisições e WebSockets à aplicação da sala. `resolverDestino` devolve `undefined` quando
- * não há sala ativa; se rejeitar, o cliente é atendido como se a aplicação estivesse fora do ar.
+ * Repassa requisições e WebSockets à aplicação da sala `salaId`. `resolverDestino` devolve `undefined` quando não há
+ * sala ativa, e 'pausada' quando ela está; se rejeitar, o cliente é atendido como se a aplicação estivesse fora do ar.
  */
 export function criarProxy(
-  resolverDestino: (req: IncomingMessage) => Promise<Endereco | undefined>,
+  resolverDestino: (req: IncomingMessage) => Promise<Endereco | 'pausada' | undefined>, salaId?: string,
 ): Proxy {
   return {
     async tratarRequisicao(req, res) {
       try {
         const destino = await resolverDestino(req);
         if (!destino) return responderSemSala(req, res);
+        if (destino === 'pausada') return responderPausada(req, res, salaId!);
         const conexao = await conectar(destino);
         if (res.destroyed) conexao.destroy();
-        else repassarRequisicao(req, res, conexao);
+        else repassarRequisicao(req, res, conexao, salaId);
       } catch {
         responderForaDoAr(req, res);
       }
@@ -60,6 +85,7 @@ export function criarProxy(
       try {
         const destino = await resolverDestino(req);
         if (!destino) return recusarUpgrade(socket, '404 Not Found');
+        if (destino === 'pausada') return recusarUpgrade(socket, '503 Service Unavailable');
         const conexao = await conectar(destino);
         if (socket.destroyed) conexao.destroy();
         else repassarUpgrade(req, socket, cabeca, conexao);
@@ -99,13 +125,13 @@ function pedirAplicacao(req: IncomingMessage, headers: Cabecalhos, conexao: Sock
   }
 }
 
-function repassarRequisicao(req: IncomingMessage, res: ServerResponse, conexao: Socket): void {
+function repassarRequisicao(req: IncomingMessage, res: ServerResponse, conexao: Socket, salaId?: string): void {
   const pedido = pedirAplicacao(req, [...cabecalhosDoPedido(req), ...tamanhoDoCorpo(req)], conexao);
   let respondeu = false;
   pedido.on('error', ignorar);
   pedido.on('response', (resposta) => {
     respondeu = true;
-    void repassarResposta(req, res, resposta);
+    void repassarResposta(req, res, resposta, salaId);
   });
   pedido.on('close', () => {
     if (!respondeu) responderForaDoAr(req, res);
@@ -124,7 +150,9 @@ function repassarRequisicao(req: IncomingMessage, res: ServerResponse, conexao: 
  * Nunca rejeita. O código da sala não é confiável, e o cliente HTTP do Node aceita respostas que
  * `writeHead` recusa: a que não puder ser repassada conta como aplicação fora do ar.
  */
-async function repassarResposta(req: IncomingMessage, res: ServerResponse, resposta: IncomingMessage): Promise<void> {
+async function repassarResposta(
+  req: IncomingMessage, res: ServerResponse, resposta: IncomingMessage, salaId?: string,
+): Promise<void> {
   try {
     const status = resposta.statusCode!;
     const cabecalhos = cabecalhosDaResposta(resposta);
@@ -145,7 +173,7 @@ async function repassarResposta(req: IncomingMessage, res: ServerResponse, respo
     }
     // latin1 leva cada byte a um caractere e de volta, qualquer que seja o charset da página.
     const original = lido.toString('latin1');
-    const corpo = Buffer.from(injetarScript(original), 'latin1');
+    const corpo = Buffer.from(injetarScript(original, salaId), 'latin1');
     // Os validadores são do corpo sem a tag: com eles, o navegador poderia receber 304 para outro conteúdo.
     const mantidos = sem(cabecalhos, ['content-length', 'etag', 'last-modified']);
     res.writeHead(status, resposta.statusMessage, [...mantidos, 'Content-Length', String(corpo.length)]);
@@ -249,17 +277,27 @@ function responderForaDoAr(req: IncomingMessage, res: ServerResponse): void {
   if (res.headersSent) {
     res.destroy();
   } else if (aceitaHtml(req)) {
-    // O motivo vai explícito: um `writeHead` recusado antes deixa o texto inválido em `res`.
-    res.writeHead(503, 'Service Unavailable', {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Content-Length': Buffer.byteLength(PAGINA_DE_ESPERA),
-      'Cache-Control': 'no-store',
-    });
-    res.end(PAGINA_DE_ESPERA);
+    responderPagina(res, PAGINA_DE_ESPERA);
   } else {
     res.writeHead(502, 'Bad Gateway', { 'Content-Length': 0 });
     res.end();
   }
+}
+
+function responderPausada(req: IncomingMessage, res: ServerResponse, salaId: string): void {
+  if (res.destroyed) return;
+  if (aceitaHtml(req)) responderPagina(res, paginaDaPausada(salaId));
+  else res.writeHead(503, { 'Content-Length': 0 }).end();
+}
+
+function responderPagina(res: ServerResponse, pagina: string): void {
+  // O motivo vai explícito: um `writeHead` recusado antes deixa o texto inválido em `res`.
+  res.writeHead(503, 'Service Unavailable', {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': Buffer.byteLength(pagina),
+    'Cache-Control': 'no-store',
+  });
+  res.end(pagina);
 }
 
 function responderSemSala(req: IncomingMessage, res: ServerResponse): void {

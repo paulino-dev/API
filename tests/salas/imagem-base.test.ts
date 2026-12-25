@@ -12,7 +12,7 @@ import {
   SNAPSHOT_PRONTO,
 } from '../../src/salas/imagem-base.js';
 import { ErroDoIncus } from '../../src/salas/incus.js';
-import { executorFalso, listagem, sucesso } from '../apoio/executor-falso.js';
+import { CONSULTA, executorFalso, listagem, sucesso } from '../apoio/executor-falso.js';
 
 const receita: Receita = {
   imagemBase: 'images:ubuntu/24.04',
@@ -64,7 +64,7 @@ beforeEach(() => {
 afterEach(() => rmSync(pasta, { recursive: true, force: true }));
 
 const sequencia = () => [
-  ['list', '--format', 'json'],
+  CONSULTA,
   ...ATE_O_AGENTE,
   comoRoot('useradd -m -u 1500 -s /bin/bash sala'),
   comoRoot('apt-get update'),

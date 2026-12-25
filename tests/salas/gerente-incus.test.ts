@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { format } from 'node:util';
@@ -12,6 +14,7 @@ import { INSTALACAO_DO_AGENTE, montarAmbienteDoAgente } from '../../src/salas/ag
 import type { Endereco, Sala } from '../../src/salas/gerente.js';
 import { GerenteIncus } from '../../src/salas/gerente-incus.js';
 import { COMANDO_DE_ATUALIZACAO } from '../../src/salas/imagem-base.js';
+import { CONSULTA } from '../apoio/executor-falso.js';
 import { incusFalso } from '../apoio/incus-falso.js';
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -207,7 +210,7 @@ describe('GerenteIncus: criar', () => {
     expect(sala.etapa).toBeUndefined();
 
     const nome = `sala-x-${id}`;
-    const montagem = chamadas.filter(([operacao]) => operacao !== 'list' && operacao !== 'config');
+    const montagem = chamadas.filter(([operacao]) => operacao !== 'query' && operacao !== 'config');
     const roteiro = enviados[1]!.origem;
     expect(montagem).toEqual([
       ['copy', 'api-base-x/pronta', nome],
@@ -466,7 +469,7 @@ describe('GerenteIncus: dados fictícios', () => {
     expect(sala).toMatchObject({ estado: 'pronta', temposMs: { dados: 800 } });
 
     const nome = `sala-x-${id}`;
-    const montagem = chamadas.filter(([o]) => o !== 'list' && o !== 'config');
+    const montagem = chamadas.filter(([o]) => o !== 'query' && o !== 'config');
     const inicio = montagem.findIndex((c) => c.at(-1) === SUBIR) + 1;
     expect(montagem.slice(inicio, inicio + 6)).toEqual([
       comoRoot(nome, PREPARAR),
@@ -804,7 +807,7 @@ describe('GerenteIncus: várias salas', () => {
       .mockImplementation(() => { throw new Error('A receita sumiu.'); });
     await criar(ID);
     expect(await terminar(ID)).toMatchObject({ estado: 'falhou', etapa: 'vm', motivoDaFalha: 'A receita sumiu.' });
-    expect(chamadas.filter(([operacao]) => operacao !== 'list')).toEqual([]);
+    expect(chamadas.filter(([operacao]) => operacao !== 'query')).toEqual([]);
   });
 });
 
@@ -821,7 +824,7 @@ describe('GerenteIncus: consultar', () => {
     expect(salas.map(({ sala }) => sala.id)).toEqual(['00000001']);
     expect(ocupantes).toEqual(['00000001', '00000002']);
     expect(imagens).toEqual(['x']);
-    expect(chamadas).toEqual([['list', '--format', 'json']]);
+    expect(chamadas.filter(([, alvo]) => !alvo!.endsWith('/state'))).toEqual([CONSULTA]);
   });
 
   /** Uma listagem que já saiu do Incus, com o que havia então, e só chega quando `abrir` é chamada. */
@@ -832,7 +835,7 @@ describe('GerenteIncus: consultar', () => {
     const montado = montar({
       ...opcoes,
       interceptar: async (a) => {
-        if (a[0] === 'list' && atrasar) {
+        if (a[0] === 'query' && atrasar) {
           atrasar = false;
           const saida = JSON.stringify([...montado.instancias].map(([name, { status, config }]) => ({ name, status, config, state: null })));
           atrasada = true;
@@ -1079,7 +1082,7 @@ describe('GerenteIncus: salas existentes', () => {
     }
     expect(await gerente.listar()).toEqual([]);
     await gerente.recuperar();
-    expect(chamadas.filter(([operacao]) => operacao !== 'list')).toEqual([]);
+    expect(chamadas.filter(([operacao]) => operacao !== 'query')).toEqual([]);
     instalar(`sala-x-y-${ID}`, { ...configPronta, 'user.api.projeto': 'x-y' });
     expect(await gerente.listar()).toMatchObject([{ id: ID, projetoId: 'x-y' }]);
     const { id } = await criar();
@@ -1130,34 +1133,115 @@ describe('GerenteIncus: salas existentes', () => {
       ['00000001', undefined, undefined],
       [ID, { host: '10.77.0.9', porta: 5133 }, { caminho: '/entrar', status: 200 }],
     ]);
-    expect(chamadas).toEqual([['list', '--format', 'json']]);
+    expect(chamadas.filter(([, alvo]) => !alvo!.endsWith('/state'))).toEqual([CONSULTA]);
   });
 
-  it('pausar grava pausada e chama pausar; retomar grava pronta e chama retomar', async () => {
-    const { gerente, instalar, chamadas } = montar();
+  const pausada = { ...configPronta, 'user.api.estado': 'pausada' };
+  const mudancas = (chamadas: string[][]) => chamadas.filter(([operacao]) => operacao !== 'query');
+  const acertoDoRelogio = (chamadas: string[][]) => chamadas.map((argumentos) => argumentos.at(-1)!).filter((c) => c.includes('date'));
+
+  it('pausar grava pausada antes de congelar a VM', async () => {
+    const { gerente, instalar, chamadas, instancias } = montar();
     instalar(NOME, { ...configPronta });
     await gerente.pausar(ID);
     expect((await gerente.obter(ID))?.estado).toBe('pausada');
-    await gerente.retomar(ID);
-    expect((await gerente.obter(ID))?.estado).toBe('pronta');
-    expect(chamadas.filter(([operacao]) => operacao !== 'list')).toEqual([
-      ['config', 'set', NOME, 'user.api.estado=pausada'],
-      ['pause', NOME],
-      ['resume', NOME],
-      ['config', 'set', NOME, 'user.api.estado=pronta'],
-    ]);
+    expect(instancias.get(NOME)?.status).toBe('Frozen');
+    expect(mudancas(chamadas)).toEqual([['config', 'set', NOME, 'user.api.estado=pausada'], ['pause', NOME]]);
   });
 
-  it('pausar ou retomar que falha no Incus mantém o estado anterior', async () => {
-    const { gerente, instalar } = montar({
-      interceptar: ([operacao]) => (operacao === 'pause' || operacao === 'resume' ? falha('ocupada') : undefined),
+  it('retomar descongela, acerta o relógio pelo da workstation e só volta a pronta quando a aplicação responde', async () => {
+    const respostas = [undefined, 503, 200];
+    const estados: unknown[] = [];
+    const enderecos: unknown[] = [];
+    const { gerente, instalar, chamadas, instancias } = montar({
+      agora: () => 1_766_650_000_250, // parado: a resposta certa vem antes do prazo
+      aoConhecerEndereco: (...argumentos) => enderecos.push(argumentos),
+      verificarProntidao: async (endereco, caminho) => {
+        expect([endereco, caminho]).toEqual([{ host: '10.77.0.9', porta: 5133 }, '/entrar']);
+        estados.push(instancias.get(NOME)?.config?.['user.api.estado']);
+        return respostas.shift();
+      },
+    });
+    instalar(NOME, { ...pausada }, '10.77.0.9');
+    instancias.get(NOME)!.status = 'Frozen';
+    const retomada = gerente.retomar(ID);
+    let pronta: unknown;
+    void retomada.then((resultado) => (pronta = resultado));
+    await ate(() => pronta);
+    expect(pronta).toMatchObject({
+      sala: { id: ID, estado: 'pronta' }, endereco: { host: '10.77.0.9', porta: 5133 }, prontidao: { caminho: '/entrar', status: 200 },
+    });
+    expect(estados).toEqual(['pausada', 'pausada', 'pausada']);
+    expect(enderecos[0]).toEqual([ID, { host: '10.77.0.9', porta: 5133 }]);
+    expect((await gerente.obter(ID))?.estado).toBe('pronta');
+    const [descongelar, ...outras] = mudancas(chamadas);
+    expect(descongelar).toEqual(['resume', NOME]);
+    expect(acertoDoRelogio(outras)).toEqual([expect.stringContaining('date -u -s @1766650000.250')]);
+    expect(outras.at(-1)).toEqual(['config', 'set', NOME, 'user.api.estado=pronta']);
+  });
+
+  it('pausar que falha no Incus volta a pronta; se a VM congelou assim mesmo, vale a pausa', async () => {
+    let congelou = false;
+    const { gerente, instalar, instancias } = montar({
+      interceptar: ([operacao]) => {
+        if (operacao !== 'pause') return undefined;
+        if (congelou) instancias.get(NOME)!.status = 'Frozen';
+        return falha('sem resposta');
+      },
     });
     instalar(NOME, { ...configPronta });
-    await expect(gerente.pausar(ID)).rejects.toThrow('ocupada');
+    await expect(gerente.pausar(ID)).rejects.toThrow('sem resposta');
     expect((await gerente.obter(ID))?.estado).toBe('pronta');
-    instalar(NOME, { ...configPronta, 'user.api.estado': 'pausada' });
-    await expect(gerente.retomar(ID)).rejects.toThrow('ocupada');
+    // O Incus pode dar erro depois de gravar: foi o que fez com a VM congelada por fora.
+    const { gerente: outro, instalar: por, instancias: delas } = montar({
+      interceptar: (a) => {
+        if (!a.at(-1)!.endsWith('=pausada')) return undefined;
+        delas.get(NOME)!.config!['user.api.estado'] = 'pausada';
+        return falha('sem agente');
+      },
+    });
+    por(NOME, { ...configPronta });
+    await expect(outro.pausar(ID)).rejects.toThrow('sem agente');
+    expect((await outro.obter(ID))?.estado).toBe('pronta');
+    congelou = true;
+    await gerente.pausar(ID);
     expect((await gerente.obter(ID))?.estado).toBe('pausada');
+  });
+
+  it.each<[string, Opcoes]>([
+    ['não descongela', { interceptar: ([operacao]) => (operacao === 'resume' ? falha('ocupada') : undefined) }],
+    ['não acerta o relógio', { interceptar: (a) => (a.at(-1)!.includes('date') ? falha('ocupada') : undefined) }],
+    ['não tem a aplicação de volta no prazo', { verificarProntidao: async () => 500 }],
+  ])('a retomada que %s deixa a sala pausada e congelada', async (_caso, opcoes) => {
+    const { gerente, instalar, instancias } = montar(opcoes);
+    instalar(NOME, { ...pausada }, '10.77.0.9');
+    instancias.get(NOME)!.status = 'Frozen';
+    let falhou: unknown;
+    void gerente.retomar(ID).catch((erro: unknown) => (falhou = erro));
+    await ate(() => falhou);
+    expect(String(falhou)).toMatch(/ocupada|não voltou a responder/);
+    expect(instancias.get(NOME)).toMatchObject({ status: 'Frozen', config: { 'user.api.estado': 'pausada' } });
+  });
+
+  it('a retomada desiste quando a sala vai ser encerrada', async () => {
+    const { gerente, instalar, instancias } = montar({ verificarProntidao: async () => undefined });
+    instalar(NOME, { ...pausada }, '10.77.0.9');
+    instancias.get(NOME)!.status = 'Frozen';
+    const desistencia = new AbortController();
+    let falhou: unknown;
+    void gerente.retomar(ID, desistencia.signal).catch((erro: unknown) => (falhou = erro));
+    await ate(() => instancias.get(NOME)?.status === 'Running');
+    const antes = Date.now();
+    desistencia.abort();
+    await ate(() => falhou);
+    expect(Date.now() - antes).toBeLessThan(5000);
+    expect(instancias.get(NOME)).toMatchObject({ config: { 'user.api.estado': 'pausada' } });
+  });
+
+  it('a que ficou descongelada, com a plataforma parada no meio, também é retomada', async () => {
+    const { gerente, instalar } = montar();
+    instalar(NOME, { ...pausada }, '10.77.0.9');
+    expect(await gerente.retomar(ID)).toMatchObject({ sala: { estado: 'pronta' } });
   });
 
   it('só pausa sala pronta e só retoma sala pausada', async () => {
@@ -1167,6 +1251,72 @@ describe('GerenteIncus: salas existentes', () => {
     await expect(gerente.retomar(ID)).rejects.toThrow('pronta');
     instalar(NOME, { ...configPronta, 'user.api.estado': 'falhou' });
     await expect(gerente.pausar(ID)).rejects.toThrow('falhou');
+  });
+
+  it('recuperar congela de novo a sala pausada que a plataforma tinha descongelado', async () => {
+    const { gerente, instalar, instancias } = montar();
+    instalar(NOME, { ...pausada });
+    instalar('sala-x-00000002', { ...configPronta });
+    await gerente.recuperar();
+    expect(instancias.get(NOME)?.status).toBe('Frozen');
+    expect(instancias.get('sala-x-00000002')?.status).toBe('Running');
+  });
+
+  describe('guardar as alterações', () => {
+    const destino = () => join(pasta, 'dados', 'salas', ID, 'alteracoes.patch');
+    const DIFF = 'git diff --binary --no-ext-diff --no-textconv --no-color refs/sala/inicio HEAD';
+
+    it('grava o diff da sala pronta, pedido pelo usuário da sala e com prazo, num arquivo só do dono', async () => {
+      const { gerente, instalar, chamadas } = montar();
+      instalar(NOME, { ...configPronta });
+      expect(await gerente.guardarAlteracoes(ID, destino())).toBe(true);
+      expect(readFileSync(destino(), 'utf8')).toBe('diff --git a/x b/x\n');
+      expect(statSync(destino()).mode & 0o777).toBe(0o600);
+      expect(statSync(dirname(destino())).mode & 0o777).toBe(0o700);
+      expect(mudancas(chamadas)).toEqual([[
+        'exec', NOME, '--cwd', '/srv/projeto', '--env', 'HOME=/home/sala', '--', 'timeout', '--kill-after=10', '60',
+        'setpriv', '--reuid', '1500', '--regid', '1500', '--init-groups', 'bash', '-lc', DIFF,
+      ]]);
+    });
+
+    it.each(['Frozen', 'Stopped'])('a VM %s é ligada só para isso e volta a como estava, dê certo ou não', async (status) => {
+      let falhar = false;
+      const { gerente, instalar, instancias } = montar({ interceptar: (a) => (falhar && a.at(-1) === DIFF ? falha('git quebrou') : undefined) });
+      instalar(NOME, { ...pausada }, '10.77.0.9');
+      instancias.get(NOME)!.status = status;
+      expect(await gerente.guardarAlteracoes(ID, destino())).toBe(true);
+      expect(instancias.get(NOME)).toMatchObject({ status, config: { 'user.api.estado': 'pausada' } });
+      falhar = true;
+      await expect(gerente.guardarAlteracoes(ID, destino())).rejects.toThrow('git quebrou');
+      expect(instancias.get(NOME)).toMatchObject({ status, config: { 'user.api.estado': 'pausada' } });
+      // O que já estava guardado continua, e nada fica pela metade.
+      expect(readFileSync(destino(), 'utf8')).toBe('diff --git a/x b/x\n');
+      expect(readdirSync(dirname(destino()))).toEqual(['alteracoes.patch']);
+    });
+
+    it('não segue um link que esteja no lugar do arquivo, nem no do temporário', async () => {
+      const { gerente, instalar } = montar();
+      instalar(NOME, { ...configPronta });
+      const alheio = join(pasta, 'alheio');
+      writeFileSync(alheio, 'intacto');
+      mkdirSync(dirname(destino()), { recursive: true });
+      for (const nome of [destino(), `${destino()}.tmp`]) symlinkSync(alheio, nome);
+      await gerente.guardarAlteracoes(ID, destino());
+      expect(readFileSync(alheio, 'utf8')).toBe('intacto');
+      expect(lstatSync(destino()).isFile()).toBe(true);
+      expect(readdirSync(dirname(destino()))).toEqual(['alteracoes.patch']);
+    });
+
+    it('a que nunca ficou pronta, ou não existe, não tem o que guardar', async () => {
+      const { gerente, instalar, chamadas } = montar();
+      expect(await gerente.guardarAlteracoes(ID, destino())).toBe(false);
+      for (const estado of ['criando', 'falhou']) {
+        instalar(NOME, { ...configPronta, 'user.api.estado': estado });
+        expect(await gerente.guardarAlteracoes(ID, destino())).toBe(false);
+      }
+      expect(mudancas(chamadas)).toEqual([]);
+      expect(existsSync(dirname(destino()))).toBe(false);
+    });
   });
 
   it('a sala montada antes do portão não é usada: a subida avisa, e ela aparece sem endereço e pode ser encerrada', async () => {
@@ -1218,7 +1368,7 @@ describe('GerenteIncus: salas existentes', () => {
   it('com o Incus fora do ar na subida, recuperar vale na primeira consulta que der certo', async () => {
     let foraDoAr = true;
     const { gerente, criar, instalar, chamadas } = montar({
-      interceptar: ([operacao]) => (foraDoAr && operacao === 'list' ? falha('sem conexão') : operacao === 'copy' ? new Promise(() => {}) : undefined),
+      interceptar: ([operacao]) => (foraDoAr && operacao === 'query' ? falha('sem conexão') : operacao === 'copy' ? new Promise(() => {}) : undefined),
     });
     instalar('sala-x-00000001', { ...configPronta, 'user.api.estado': 'criando' });
     await expect(gerente.recuperar()).rejects.toThrow('sem conexão');
@@ -1229,15 +1379,15 @@ describe('GerenteIncus: salas existentes', () => {
     expect(await estados()).toEqual([['00000001', 'falhou'], ['00000002', 'criando']]);
     // Só uma vez: a que ficar em criação depois disso é de outra história.
     instalar('sala-x-00000003', { ...configPronta, 'user.api.estado': 'criando' });
-    const antes = chamadas.length;
+    chamadas.length = 0;
     expect(await estados()).toEqual([['00000001', 'falhou'], ['00000003', 'criando'], ['00000002', 'criando']]);
-    expect(chamadas).toHaveLength(antes + 1);
+    expect(chamadas.filter(([, alvo]) => !alvo!.endsWith('/state'))).toEqual([CONSULTA]);
   });
 
   it('recuperar não toca na sala cuja criação começou durante a listagem', async () => {
     const [listagem, vm] = [trava<undefined>(), trava<undefined>()];
     const { gerente, criar, instancias } = montar({
-      interceptar: ([operacao]) => (operacao === 'list' ? listagem.aberta : operacao === 'start' ? vm.aberta : undefined),
+      interceptar: ([operacao]) => (operacao === 'query' ? listagem.aberta : operacao === 'start' ? vm.aberta : undefined),
     });
     const recuperacao = gerente.recuperar();
     await criar(ID);

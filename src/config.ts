@@ -1,3 +1,4 @@
+import type { Prazos } from './salas/ciclo-de-vida.js';
 import type { Limites } from './salas/salas.js';
 
 export interface Configuracao {
@@ -6,12 +7,15 @@ export interface Configuracao {
   banco: string;                      // URL do PostgreSQL, com a senha
   pastaDeDados: string;
   limites: Limites;
+  prazos: Prazos;
 }
 
 const PORTA_PADRAO = 8080;
 const PASTA_DE_DADOS_PADRAO = './dados';
 const SALAS_ATIVAS_PADRAO = 3;
 const SALAS_NO_TOTAL_PADRAO = 8;
+const PAUSA_APOS_MIN_PADRAO = 30;
+const ENCERRAR_APOS_DIAS_PADRAO = 7;
 
 /** Os projetos e as chaves deles ficam no banco. */
 export function carregarConfiguracao(ambiente: NodeJS.ProcessEnv): Configuracao {
@@ -23,6 +27,10 @@ export function carregarConfiguracao(ambiente: NodeJS.ProcessEnv): Configuracao 
     limites: {
       ativas: lerQuantidade(ambiente, 'API_SALAS_ATIVAS', SALAS_ATIVAS_PADRAO),
       total: lerQuantidade(ambiente, 'API_SALAS_TOTAL', SALAS_NO_TOTAL_PADRAO),
+    },
+    prazos: {
+      pausaAposMin: lerQuantidade(ambiente, 'API_PAUSA_APOS_MIN', PAUSA_APOS_MIN_PADRAO),
+      encerrarAposDias: lerQuantidade(ambiente, 'API_ENCERRAR_APOS_DIAS', ENCERRAR_APOS_DIAS_PADRAO),
     },
   };
 }

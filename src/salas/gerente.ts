@@ -21,6 +21,8 @@ export interface Prontidao { caminho: string; status: number } // o que a aplica
 
 export interface SalaComEndereco { sala: Sala; endereco?: Endereco; prontidao?: Prontidao } // os dois, só em sala 'pronta'
 
+export interface SalaPronta { sala: Sala; endereco: Endereco; prontidao: Prontidao }
+
 /** O que há no Incus, visto numa consulta só. */
 export interface Panorama {
   salas: SalaComEndereco[];
@@ -34,8 +36,11 @@ export interface GerenteDeSalas {
   obter(id: string): Promise<Sala | undefined>;
   listar(): Promise<Sala[]>;
   consultar(): Promise<Panorama>;     // toda sala que existia quando foi chamada está nele, mesmo sem instância ainda
-  pausar(id: string): Promise<void>;
-  retomar(id: string): Promise<void>;
+  pausar(id: string): Promise<void>;  // só a 'pronta'
+  // Só a 'pausada'. Termina com a aplicação respondendo; se falhar ou desistir, a sala continua pausada.
+  retomar(id: string, desistir?: AbortSignal): Promise<SalaPronta>;
+  // O que mudou no código, em `destino`. `false` se a sala nunca ficou pronta. A pausada continua pausada.
+  guardarAlteracoes(id: string, destino: string): Promise<boolean>;
   destruir(id: string): Promise<void>; // não lança quando a sala já não existe
   endereco(id: string): Promise<Endereco | undefined>; // só para sala 'pronta'
   recuperar(): Promise<void>;         // na subida da plataforma; se falhar, a próxima consulta que der certo a refaz

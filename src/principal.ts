@@ -14,6 +14,7 @@ import { Projetos } from './projetos/projetos.js';
 import { verificarProntidao } from './prontidao.js';
 import { lerReceita } from './receita.js';
 import { empacotarAgente, montarAmbienteDoAgente } from './salas/agente.js';
+import { CicloDeVida } from './salas/ciclo-de-vida.js';
 import { obterCodigo } from './salas/codigo.js';
 import { GerenteIncus } from './salas/gerente-incus.js';
 import { ClienteIncus } from './salas/incus.js';
@@ -81,15 +82,18 @@ try {
     },
     aoFicarPronta: (sala, endereco) => chat.acompanhar(sala, endereco),
   });
-  const salas = new Salas({ banco, projetos, gerente, limites: configuracao.limites });
+  const salas = new Salas({ banco, projetos, gerente, limites: configuracao.limites, pastaDeDados });
+  const ciclo = new CicloDeVida({ salas, gerente, banco, prazos: configuracao.prazos, ocupada: (id) => chat.ocupada(id) });
   const conexoesDoPortao = ligarPortao({
     salas, token: (salaId) => tokenDoAgente(segredo, salaId), receber: (socket, salaId) => portao.receber(socket, salaId),
   });
   const servidor = criarServidor({
     salas, projetos, chat, usuarios, sessoes, verificarProntidao, lerDemonstracao, pastaPublica: PASTA_PUBLICA,
+    usou: (salaId) => ciclo.usou(salaId),
   });
 
-  encerrarComSinal({ servidor, conexoes: conexoesDoPortao, portao, banco });
+  let pararPrazos = () => {};
+  encerrarComSinal({ pararPrazos: () => pararPrazos(), servidor, conexoes: conexoesDoPortao, portao, banco });
   await escutar(servidor, porta);
   console.log(`plataforma ouvindo na porta ${porta}`);
   if ((await projetos.listar()).length === 0) {
@@ -100,6 +104,7 @@ try {
   await gerente.recuperar().catch((erro: unknown) => {
     console.warn(`Aviso: não foi possível recuperar as salas existentes. ${mensagemDe(erro)}`);
   });
+  pararPrazos = ciclo.iniciar();
   // A conversa continua na sala mesmo com a plataforma parada: busca logo o que faltou guardar.
   try {
     for (const { sala, endereco } of await salas.prontas()) chat.acompanhar(sala, endereco);

@@ -152,14 +152,19 @@ describe('ligação com as salas', () => {
   async function ligar() {
     const [um, dois] = [await subirSala(), await subirSala()];
     const avisos: ((id: string) => void)[] = [];
+    const pausas: ((id: string) => void)[] = [];
     const recebidos: string[] = [];
     const ligacao = ligarPortao({
-      salas: { aoEncerrar: (avisar) => void avisos.push(avisar) },
+      salas: { aoEncerrar: (avisar) => void avisos.push(avisar), aoPausar: (avisar) => void pausas.push(avisar) },
       token: (id) => `token-${id}`,
       receber: (socket, id) => { recebidos.push(id); socket.on('error', () => {}).resume(); },
     });
     encerramentos.push(() => ligacao.pararTodas());
-    return { um, dois, ligacao, recebidos, encerrar: (id: string) => { for (const avisar of avisos) avisar(id); } };
+    return {
+      um, dois, ligacao, recebidos,
+      encerrar: (id: string) => { for (const avisar of avisos) avisar(id); },
+      pausar: (id: string) => { for (const avisar of pausas) avisar(id); },
+    };
   }
 
   it('a sala encerrada perde as conexões, e a outra não', async () => {
@@ -173,6 +178,18 @@ describe('ligação com as salas', () => {
     await esperar(1200); // passa da espera antes de uma nova tentativa
     expect(um.sockets).toHaveLength(4);
     expect(dois.abertos()).toHaveLength(4);
+  });
+
+  it('a sala pausada perde as conexões sem tentar de novo, e as recebe de volta ao ser retomada', async () => {
+    const { um, ligacao, recebidos, pausar } = await ligar();
+    ligacao.manter('a', um.endereco);
+    await vi.waitFor(() => expect(recebidos).toHaveLength(4));
+    pausar('a');
+    await vi.waitFor(() => expect(um.abertos()).toHaveLength(0));
+    await esperar(1200);
+    expect(um.sockets).toHaveLength(4);
+    ligacao.manter('a', um.endereco);
+    await vi.waitFor(() => expect(recebidos).toHaveLength(8));
   });
 
   it('quando o endereço passa a outra sala, as conexões da antiga param', async () => {

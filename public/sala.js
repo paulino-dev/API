@@ -3,6 +3,7 @@ import { entrarNaAplicacao } from './entrar.js';
 import { escrever } from './escrever.js';
 import { avisoDaConsulta, convidar, etapaAparece, nomeDaTela } from './sala-estado.js';
 import { formatarTempo, tempoDaEtapaCorrente } from './sala-tempo.js';
+import { acompanharUso } from './uso.js';
 import { enderecoDaEntrada } from './volta.js';
 
 // Absoluto porque o fetch recusa endereços com credenciais, que a página pode ter recebido na URL.
@@ -29,7 +30,9 @@ const TELAS = {
   outraSala: { estado: 'Você abriu outra sala neste navegador.', semPreview: '', abrir: 'Voltar para esta' },
   criando: { estado: 'Abrindo a sala', semPreview: 'A aplicação aparece aqui quando a sala ficar pronta.', encerrar: true },
   pronta: { estado: 'Pronta', semPreview: '', encerrar: true },
-  pausada: { estado: 'Pausada', semPreview: 'A sala está pausada.', encerrar: true },
+  pausada: {
+    estado: 'Sala pausada por falta de uso.', semPreview: 'A aplicação volta quando você continuar.', abrir: 'Continuar', encerrar: true,
+  },
   falhou: { estado: 'Não foi possível abrir a sala.', semPreview: 'Nenhuma aplicação para mostrar.', abrir: 'Tentar de novo' },
 };
 
@@ -94,6 +97,7 @@ if (window.parent !== window) {
   chat = criarChat({ agora, conferirSala: acompanharVisibilidade, aoPublicar: anotarMudanca, aoTerminar: atualizarPreview, aoEntrar: entrarComo });
   setInterval(desenharEtapas, 1000);
   document.addEventListener('visibilitychange', acompanharVisibilidade);
+  acompanharUso(window, () => (sala && !trocada ? sala.id : undefined));
   desenhar();
   acompanharVisibilidade();
 }
@@ -147,6 +151,7 @@ async function consultarSala() {
 
 function aoClicarEmAbrir() {
   if (trocada) return agir('Voltando para a sala…', () => entrar(sala.id));
+  if (sala?.estado === 'pausada') return agir('Retomando a sala…', () => pedir('POST', `salas/${sala.id}/retomar`, LIMITE_DA_ACAO_MS));
   if (sala) return agir('Abrindo a sala…', tentarDeNovo);
   if (convite.salaId) return agir('Entrando na sala…', () => entrar(convite.salaId));
   return agir('Abrindo a sala…', () => abrir(convite.projetoId));

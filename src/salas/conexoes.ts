@@ -1,9 +1,11 @@
 /** O que uma sessão mantém aberto com uma sala: um WebSocket, a conversa ou uma resposta da aplicação que não termina. */
 export interface Conexao {
-  readonly queda: AbortSignal; // a sala acabou, ou deixou de ser a da sessão
+  readonly queda: AbortSignal; // a sala acabou, foi pausada (o motivo é `PAUSADA`) ou deixou de ser a da sessão
   usar(salaId: string): void;
   fechar(): void;
 }
+
+export const PAUSADA = 'pausada';
 
 interface Aberta { token: string; salaId?: string; trocouPara?: string; queda: AbortController }
 
@@ -37,6 +39,11 @@ export class Conexoes {
       aberta.trocouPara = salaId;
       if (aberta.salaId !== undefined && aberta.salaId !== salaId) aberta.queda.abort();
     }
+  }
+
+  /** Só as que estão abertas: ao ser retomada, a sala volta a tê-las. */
+  pausou(salaId: string): void {
+    for (const aberta of this.abertas) if (aberta.salaId === salaId) aberta.queda.abort(PAUSADA);
   }
 
   encerrou(salaId: string): void {

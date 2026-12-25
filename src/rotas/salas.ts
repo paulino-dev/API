@@ -1,11 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { lerConsulta, OUTRA_SALA } from '../chat/rotas.js';
 import { lerCorpo } from '../corpo-do-pedido.js';
 import { eObjeto } from '../json.js';
 import type { Projetos } from '../projetos/projetos.js';
 import { responderJson } from '../resposta-json.js';
 import type { Conexoes } from '../salas/conexoes.js';
+import { eIdDeSala } from '../salas/configuracao-da-sala.js';
 import {
-  ErroDeAcesso, ErroDeCapacidade, ErroDeConsulta, ErroDeImagemBase, SALA_NAO_ENCONTRADA, type SalaDoUsuario, type Salas,
+  ErroDeAcesso, ErroDeCapacidade, ErroDeConsulta, ErroDeEstado, ErroDeImagemBase, ErroDeRetomada, SALA_NAO_ENCONTRADA,
+  type SalaDoUsuario, type Salas,
 } from '../salas/salas.js';
 import type { Sessoes } from '../usuarios/sessoes.js';
 import type { Usuario } from '../usuarios/usuarios.js';
@@ -19,7 +22,8 @@ export interface DependenciasDasSalas {
   sessoes: Sessoes;
   conexoes: Conexoes;
   acesso: Acesso;
-  aplicacaoPronta: (salaId: string) => Promise<boolean>;
+  aplicacaoPronta: (salaId: string) => Promise<{ pronta: boolean; pausada?: true }>;
+  usou: (salaId: string) => void;
 }
 
 export function rotasDasSalas(d: DependenciasDasSalas, recurso: string, req: IncomingMessage, res: ServerResponse) {
@@ -31,7 +35,7 @@ export function rotasDasSalas(d: DependenciasDasSalas, recurso: string, req: Inc
     d.conexoes.trocou(token, id); // depois de gravar: quem abrir uma conexão daqui em diante já lê a nova
   }
 
-  const [, id, acao] = /^api\/salas\/([^/]+)(\/entrar)?$/.exec(recurso) ?? [];
+  const [, id, acao] = /^api\/salas\/([^/]+)(?:\/(entrar|retomar))?$/.exec(recurso) ?? [];
   return {
     'api/salas': {
       async GET() {
@@ -64,7 +68,9 @@ export function rotasDasSalas(d: DependenciasDasSalas, recurso: string, req: Inc
       [recurso]: {
         async POST() {
           if (!(await d.salas.podeAcessar(usuario, id))) return recusar(404, SALA_NAO_ENCONTRADA);
-          await entrar(id);
+          d.usou(id); // antes: a sala que está para ser pausada ou encerrada por prazo fica
+          if (acao === 'entrar') await entrar(id);
+          else await d.salas.retomar(usuario, id);
           res.writeHead(204).end();
         },
       },
@@ -78,10 +84,21 @@ export function rotasDasSalas(d: DependenciasDasSalas, recurso: string, req: Inc
         responderJson(res, 200, paraTela(sala, usuario));
       },
     },
+    /** A pessoa mexeu na tela ou na aplicação. Quem avisa diz de que sala é: a sessão pode ter entrado em outra. */
+    'api/sala/uso': {
+      async POST() {
+        const id = lerConsulta(req).get('sala') ?? '';
+        if (!eIdDeSala(id)) return recusar(400, 'Informe a sala em `sala`.');
+        if (!(await d.salas.podeAcessar(usuario, id))) return recusar(404, SALA_NAO_ENCONTRADA);
+        if (salaAtiva !== id) return recusar(409, OUTRA_SALA);
+        d.usou(id);
+        res.writeHead(204).end();
+      },
+    },
     'api/sala/saude': {
       async GET() {
         if (salaAtiva === undefined || !(await d.salas.podeAcessar(usuario, salaAtiva))) return recusar(404, SEM_ACESSO_A_ATIVA);
-        responderJson(res, 200, { pronta: await d.aplicacaoPronta(salaAtiva) });
+        responderJson(res, 200, await d.aplicacaoPronta(salaAtiva));
       },
     },
   };
@@ -90,8 +107,10 @@ export function rotasDasSalas(d: DependenciasDasSalas, recurso: string, req: Inc
 /** Como responder aos erros que `Salas` lança para a pessoa ler. */
 export function recusaDaSala(erro: unknown): { status: number; erro: string } | undefined {
   if (erro instanceof ErroDeAcesso) return { status: 404, erro: erro.message };
-  if (erro instanceof ErroDeCapacidade || erro instanceof ErroDeImagemBase) return { status: 409, erro: erro.message };
-  if (erro instanceof ErroDeConsulta) return { status: 503, erro: erro.message };
+  if (erro instanceof ErroDeCapacidade || erro instanceof ErroDeImagemBase || erro instanceof ErroDeEstado) {
+    return { status: 409, erro: erro.message };
+  }
+  if (erro instanceof ErroDeConsulta || erro instanceof ErroDeRetomada) return { status: 503, erro: erro.message };
   return undefined;
 }
 
