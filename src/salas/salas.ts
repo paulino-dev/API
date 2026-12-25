@@ -224,8 +224,14 @@ export class Salas {
     const guardarMs = Math.min(PRAZO_PARA_GUARDAR_MS, restaMs() - RESERVA_PARA_REMOVER_MS);
     if (guardarMs >= MINIMO_PARA_GUARDAR_MS) await this.tentarGuardar(id, guardarMs);
     else {
-      const sala = await this.d.gerente.obter(id).catch((erro: unknown) => this.naoEncerrou(id, erro));
-      if (!sala) return; // o pedido anterior já a encerrou
+      const naoConsultou = (erro: unknown) => this.naoEncerrou(id, erro);
+      const sala = await this.d.gerente.obter(id).catch(naoConsultou);
+      if (!sala) {
+        // Enquanto cria ou remove a instância, o Incus não mostra a configuração dela, e ela não é vista como sala.
+        const { ocupantes } = await this.d.gerente.consultar().catch(naoConsultou);
+        if (ocupantes.includes(id)) this.naoEncerrou(id, 'o Incus ainda está criando ou removendo a instância');
+        return; // o pedido anterior já a encerrou
+      }
       if (temAlteracoes(sala) || restaMs() <= 0) this.naoEncerrou(id, 'a espera pela VM gastou o tempo de guardar as alterações');
     }
     try {

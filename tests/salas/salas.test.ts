@@ -833,6 +833,25 @@ describe('pausa e retomada', () => {
       expect([pedido.fim, await listadas()]).toEqual(['encerrada', []]);
     });
 
+    it('a que o Incus mostra sem configuração, ainda sendo removida, não conta como encerrada', async () => {
+      const { gerente, aguardarParada, encerrar } = await preparar();
+      aguardarParada.mockImplementation(() => dormir(35_000));
+      const emRemocao = async () => {
+        const pedido = encerrar();
+        const chamadas = aguardarParada.mock.calls.length;
+        await ate(() => aguardarParada.mock.calls.length > chamadas);
+        gerente.salas = [];
+        await passar(35_000);
+        await ate(() => pedido.fim);
+        return pedido.fim;
+      };
+      gerente.ocupantesSemSala = [A];
+      expect(await emRemocao()).toEqual(new ErroDeEncerramento());
+      expect(await linhas()).toMatchObject([{ id: A, aberta: true }]);
+      gerente.ocupantesSemSala = [];
+      expect(await emRemocao()).toBe('encerrada');
+    });
+
     it('duas abas: o segundo pedido, que esperou o primeiro encerrar, também dá certo', async () => {
       const { gerente, acesso, guardar, destruir, encerrar } = await preparar();
       guardar.mockImplementation(async () => { await dormir(50_000); return true; });
