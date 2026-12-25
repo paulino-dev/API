@@ -4,9 +4,10 @@ import net from 'node:net';
 import { buffer } from 'node:stream/consumers';
 import { setTimeout as esperar } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
+import { criarPortaLocal } from '../../agente/src/portao.ts';
 import { custoUsd } from '../../src/portao/precos.js';
 import {
-  A, B, CHAVES, comeco, delta, evento, FIM, json, montar, OPUS, registro, sse, texto, uso, type Tratar,
+  A, B, CHAVES, comeco, delta, encerramentos, escutar, evento, FIM, json, montar, OPUS, registro, sse, texto, uso, type Tratar,
 } from '../apoio/portao-falso.js';
 
 const log = () => registro.flat().map(String).join('\n');
@@ -17,6 +18,11 @@ const quando = (liberada: Promise<void>, depois: Tratar = sse(comeco(), delta({ 
 const abrirFluxo = (...partes: string[]): Tratar => (_req, res) => {
   res.writeHead(200, { 'content-type': 'text/event-stream' }).write(partes.join(''));
 };
+/** Um pedaço de texto que ocupa mais do que os tokens que tem. */
+const comEnchimento = (text: string, bytes: number) =>
+  evento('content_block_delta', { index: 0, delta: { type: 'text_delta', text }, enchimento: 'x'.repeat(bytes) });
+/** Tokens de saída cobrados além do que a entrada custou. */
+const saidaDe = (gastoUsd: number) => (gastoUsd - custoUsd(OPUS, uso({ entrada: 1000 }))) / custoUsd(OPUS, uso({ saida: 1 }));
 const corpoMinimo = (campos: object = {}) => JSON.stringify({ model: OPUS, stream: true, max_tokens: 100, messages: [], ...campos });
 const bruto = (corpo: string) => `POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: ${Buffer.byteLength(corpo)}\r\n\r\n${corpo}`;
 
@@ -207,25 +213,114 @@ describe('corpos que pesam', () => {
     const coletar = runInNewContext('gc') as () => void;
     const liberar = preso();
     let chegou = false;
+    const TAMANHO = 30 * 1024 * 1024;
     const { abrir, recebidos } = await montar(async (req, res) => {
       req.corpo = ''; // o da Anthropic falsa também ocupa
       chegou = true;
       return quando(liberar.promise)(req, res);
     }, {}, {});
     const antes = process.memoryUsage();
-    const pedido = abrir({ x: 'x'.repeat(25 * 1024 * 1024) });
+    const pedido = abrir({ x: 'x'.repeat(TAMANHO) });
     const resposta = once(pedido, 'response');
     await vi.waitFor(() => expect(chegou).toBe(true), 10_000);
     recebidos.length = 0;
-    await esperar(100);
-    coletar();
-    await esperar(50);
-    coletar();
-    const depois = process.memoryUsage();
-    expect(depois.heapUsed + depois.external - antes.heapUsed - antes.external).toBeLessThan(10 * 1024 * 1024);
+    // A coleta e a entrega ao sistema não têm hora certa: espera, e só o corpo ainda preso faz passar do prazo.
+    await vi.waitFor(() => {
+      coletar();
+      const depois = process.memoryUsage();
+      expect(depois.heapUsed + depois.external - antes.heapUsed - antes.external).toBeLessThan(TAMANHO / 2);
+    }, { timeout: 15_000, interval: 100 });
     liberar.resolve();
     ((await resposta) as [IncomingMessage])[0].resume();
-  }, 20_000);
+  }, 40_000);
+});
+
+describe('bytes que não são um pedido', () => {
+  const CHUNKED = 'POST /v1/messages HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n';
+
+  /** Escreve sem parar até a conexão cair; devolve o que voltou e a maior trava da linha principal. */
+  async function despejar(porta: number, inicio: string, pedaco: string) {
+    const { Worker } = await import('node:worker_threads'); // fora daqui, para não medir quem ataca
+    const trabalhador = new Worker(`
+      const { parentPort, workerData: { porta, inicio, pedaco } } = require('node:worker_threads');
+      const s = require('node:net').connect(porta, '127.0.0.1');
+      const lote = Buffer.from(pedaco.repeat(Math.ceil(1e6 / pedaco.length)));
+      let lido = '', enviados = 0;
+      const mandar = () => { while (!s.destroyed && enviados < 40e6) { enviados += lote.length; if (!s.write(lote)) return s.once('drain', mandar); } };
+      s.on('error', () => {}).on('data', (d) => (lido += d)).on('close', () => parentPort.postMessage(lido));
+      s.write(inicio); mandar();
+    `, { eval: true, workerData: { porta, inicio, pedaco } });
+    let maior = 0;
+    let ultimo = performance.now();
+    const relogio = setInterval(() => { const agora = performance.now(); maior = Math.max(maior, agora - ultimo); ultimo = agora; }, 5);
+    const [lido] = (await once(trabalhador, 'message')) as [string];
+    clearInterval(relogio);
+    await trabalhador.terminate();
+    return { status: lido.slice(9, 12), maior };
+  }
+
+  it.each([[0, 'com saldo'], [10, 'no teto']])('em pedaços de 1 byte sem `Content-Length`: 411, sem ler o resto (%s, %s)', async (gasto) => {
+    const m = await montar();
+    m.gastos[A] = gasto;
+    const { status, maior } = await despejar(m.porta[A]!, CHUNKED, '1\r\n \r\n');
+    expect(status).toBe('411');
+    expect(maior).toBeLessThan(300); // antes, segundos
+    expect(m.recebidos).toEqual([]);
+  }, 60_000);
+
+  it('blocos minúsculos depois do pedido não são lidos, e o pedido é atendido', async () => {
+    const m = await montar(async (req, res) => { await esperar(300); return sse(comeco(), delta({ output_tokens: 10 }), FIM)(req, res); });
+    const { status, maior } = await despejar(m.porta[A]!, bruto(corpoMinimo()) + CHUNKED, '1\r\n \r\n');
+    expect(status).toBe('200');
+    expect(maior).toBeLessThan(300);
+    expect(m.recebidos).toHaveLength(1);
+  }, 60_000);
+
+  it('a recusa chega a quem ainda está enviando, pela porta local da sala, e o resto não é lido', async () => {
+    const m = await montar();
+    m.gastos[A] = 10;
+    const local = await criarPortaLocal();
+    encerramentos.push(() => local.fechar());
+    let daPlataforma: net.Socket | undefined;
+    const porta = await escutar(net.createServer({ allowHalfOpen: true }, (s) => m.portao.receber((daPlataforma = s), A)));
+    for (let i = 0; i < 5; i++) {
+      const socket = net.connect(porta, '127.0.0.1');
+      await once(socket, 'connect');
+      local.aceitar(socket);
+      const resposta = await fetch(`http://127.0.0.1:${local.porta}/v1/messages`, { method: 'POST', body: 'x'.repeat(20 * 1024 * 1024) });
+      expect(resposta.status).toBe(402);
+      expect(resposta.headers.get('x-portao')).toBe('teto');
+      expect(((await resposta.json()) as { error: { type: string } }).error.type).toBe('billing_error');
+      expect(local.tetoAtingido()).toBe(true);
+      expect(daPlataforma!.bytesRead).toBeLessThan(5 * 1024 * 1024);
+    }
+  }, 30_000);
+
+  it('de byte em byte, o corpo é lido aos poucos, e chega certo', async () => {
+    const m = await montar();
+    let leituras = 0;
+    const porta = await escutar(net.createServer({ allowHalfOpen: true }, (s) => { m.portao.receber(s, A); s.on('data', () => leituras++); }));
+    const socket = net.connect(porta, '127.0.0.1').setNoDelay(true);
+    const resposta = buffer(socket);
+    const inicio = performance.now();
+    for (const byte of Buffer.from(bruto(corpoMinimo({ system: 'x'.repeat(5000) })))) {
+      socket.write(Buffer.from([byte]));
+      await new Promise(setImmediate); // cada byte num envio
+    }
+    expect((await resposta).toString()).toMatch(/^HTTP\/1.1 200 /);
+    expect(leituras).toBeLessThan(20 + (performance.now() - inicio) / 5);
+    expect(JSON.parse(m.recebidos[0]!.corpo).system).toHaveLength(5000);
+  });
+
+  it('UTF-8 inválido: 400', async () => {
+    const m = await montar();
+    const socket = net.connect(m.porta[A]!, '127.0.0.1').on('error', () => {});
+    const corpo = Buffer.concat([Buffer.from(`{"model":"${OPUS}","a":"`), Buffer.alloc(1000, 0xff), Buffer.from('"}')]);
+    socket.write(`POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: ${corpo.length}\r\n\r\n`);
+    socket.write(corpo);
+    expect((await buffer(socket)).toString()).toMatch(/^HTTP\/1.1 400 /);
+    expect(m.recebidos).toEqual([]);
+  });
 });
 
 describe('abandonadas', () => {
@@ -250,37 +345,106 @@ describe('abandonadas', () => {
     pedido.destroy();
   }
 
+  const ferramenta = evento('content_block_start', { index: 1, content_block: { type: 'tool_use', id: 't', name: 'Write', input: {} } })
+    + evento('content_block_delta', { index: 1, delta: { type: 'input_json_delta', partial_json: '' } });
+
   it('no pensamento com estimativa, cancela e conta a estimativa e o que ela ainda não dizia', async () => {
     const m = await montar(abrirFluxo(comeco(), pensando, pensou({ estimated_tokens: 500 }), pensou({ estimated_tokens: 700 })));
     await abandonar(m, '700');
-    expect((await m.portao.fecharConta(A))?.gastoUsd).toBeCloseTo(custoUsd(OPUS, uso({ entrada: 1000, saida: 1200 + 200 })), 12);
+    const saida = saidaDe((await m.portao.fecharConta(A))!.gastoUsd);
+    expect(saida).toBeGreaterThan(1200);
+    expect(saida).toBeLessThan(1700);
     await vi.waitFor(() => expect(m.cortadas).toHaveLength(1));
   });
 
-  it('no pensamento sem estimativa, deixa terminar e conta o real', async () => {
-    const liberar = preso();
-    const m = await montar(async (_req, res) => {
-      res.writeHead(200, { 'content-type': 'text/event-stream' }).write(comeco() + pensando + pensou({}));
-      await liberar.promise;
-      res.end(delta({ output_tokens: 5000 }) + FIM);
-    });
-    await abandonar(m, 'thinking_delta');
-    await esperar(80);
-    expect(m.cortadas).toEqual([]);
-    liberar.resolve();
-    expect((await m.portao.fecharConta(A))?.gastoUsd).toBeCloseTo(custoUsd(OPUS, uso({ entrada: 1000, saida: 5000 })), 12);
+  it.each([
+    ['um pensamento sem estimativa', pensando + pensou({})], ['um parâmetro grande, que só chega pronto', texto('vou escrever') + ferramenta],
+  ])('durante %s: cancela na hora e cobra pelo tempo', async (_caso, eventos) => {
+    const m = await montar(abrirFluxo(comeco(), eventos));
+    const pedido = m.abrir({ max_tokens: 5000 });
+    const [res] = (await once(pedido, 'response')) as [IncomingMessage];
+    const inicio = performance.now();
+    await once(res.on('error', () => {}), 'data');
+    await esperar(1000);
+    pedido.destroy();
+    const { gastoUsd } = (await m.portao.fecharConta(A, 1000))!;
+    const segundos = (performance.now() - inicio) / 1000;
+    await vi.waitFor(() => expect(m.cortadas).toHaveLength(1));
+    expect(saidaDe(gastoUsd)).toBeGreaterThan(200); // a velocidade medida é de até 185 por segundo
+    expect(saidaDe(gastoUsd)).toBeLessThan(400 * segundos + 10);
   });
 
-  it('se ele não terminar no prazo, cancela e cobra a saída inteira, com aviso', async () => {
-    const m = await montar(abrirFluxo(comeco(), pensando, pensou({})), {}, { prazos: { pensamentoMs: 100 } });
-    const pedido = m.abrir({ max_tokens: 2000 });
+  it('o tempo nunca cobra mais do que `max_tokens`', async () => {
+    const m = await montar(abrirFluxo(comeco(), ferramenta));
+    const pedido = m.abrir({ max_tokens: 50 });
     const [res] = (await once(pedido, 'response')) as [IncomingMessage];
     await once(res.on('error', () => {}), 'data');
+    await esperar(600);
     pedido.destroy();
-    expect((await m.portao.fecharConta(A))?.gastoUsd).toBeCloseTo(
-      custoUsd(OPUS, uso({ entrada: 1000 })) + 1.1 * custoUsd(OPUS, uso({ saida: 2000 })), 12);
-    await vi.waitFor(() => expect(m.cortadas).toHaveLength(1));
-    expect(log()).toMatch(/pensamento/);
+    expect(saidaDe((await m.portao.fecharConta(A))!.gastoUsd)).toBeCloseTo(50, 6);
+  });
+
+  it('sem streaming, calada até o prazo: cobra a entrada e a saída pelo tempo', async () => {
+    const m = await montar(() => {}, {}, { prazos: { silencioMs: 700 } });
+    const resposta = m.pedir({ stream: false, max_tokens: 100 });
+    expect((await resposta).status).toBe(502);
+    const { gastoUsd } = (await m.portao.fecharConta(A))!;
+    const soEntrada = 1.1 * custoUsd(OPUS, uso({ escrita1h: 10_000 }));
+    expect(gastoUsd - soEntrada).toBeGreaterThan(custoUsd(OPUS, uso({ saida: 100 })));
+    expect(gastoUsd - soEntrada).toBeLessThan(0.01);
+    expect(log()).toMatch(/estimad/);
+  });
+
+  it('sem streaming, um erro da Anthropic não custa nada, por mais que demore', async () => {
+    const m = await montar(async (req, res) => { await esperar(300); return json(529, { type: 'error' })(req, res); });
+    expect((await m.pedir({ stream: false })).status).toBe(529);
+    expect((await m.portao.fecharConta(A))?.gastoUsd).toBe(0);
+  });
+
+  it('sem streaming, a conexão que cai depois do envio é cobrada: a entrada provável e o tempo', async () => {
+    const m = await montar(async (_req, res) => { await esperar(300); res.destroy(); });
+    expect((await m.pedir({ stream: false, max_tokens: 50 })).status).toBe(502);
+    const { gastoUsd } = (await m.portao.fecharConta(A))!;
+    expect(gastoUsd).toBeGreaterThan(custoUsd(OPUS, uso({ entrada: 10, saida: 50 })));
+    expect(gastoUsd).toBeLessThan(custoUsd(OPUS, uso({ entrada: 1000, saida: 50 })));
+  });
+
+  it('sem streaming, cortada por encerrar: a entrada provável e a saída pelo tempo', async () => {
+    const m = await montar(() => {});
+    void m.abrir({ stream: false, max_tokens: 100, messages: [{ role: 'user', content: 'a'.repeat(100_000) }] });
+    await vi.waitFor(() => expect(m.recebidos).toHaveLength(1));
+    await esperar(500);
+    await m.portao.encerrar(400);
+    expect(m.gastos[A]).toBeCloseTo(custoUsd(OPUS, uso({ entrada: 40_000, saida: 100 })), 2);
+  });
+
+  it('encerrar antes do `message_start`: cobra a entrada provável, sem contar a imagem como texto', async () => {
+    const m = await montar(() => {});
+    const imagem = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(500_000) } };
+    void m.abrir({ messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', content: [imagem] }, { type: 'text', text: 'a'.repeat(100_000) }] }] });
+    await vi.waitFor(() => expect(m.recebidos).toHaveLength(1));
+    await m.portao.encerrar(200);
+    expect(m.gastos[A]).toBeGreaterThan(custoUsd(OPUS, uso({ entrada: 40_000 })));
+    expect(m.gastos[A]).toBeLessThan(custoUsd(OPUS, uso({ entrada: 50_000 })));
+  });
+
+  it('a Anthropic lenta para começar não faz o "Parar" cobrar o máximo: espera até 5 minutos', async () => {
+    const liberar = preso();
+    const m = await montar(async (_req, res) => { await liberar.promise; abrirFluxo(comeco())(_req, res); });
+    const pedido = m.abrir({ messages: [{ role: 'user', content: 'a'.repeat(100_000) }] });
+    await vi.waitFor(() => expect(m.recebidos).toHaveLength(1));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      pedido.destroy();
+      await esperar(100);
+      vi.advanceTimersByTime(290_000);
+      await esperar(100);
+      expect(m.cortadas).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+    liberar.resolve();
+    expect((await m.portao.fecharConta(A))?.gastoUsd).toBeLessThan(0.01);
   });
 
   it('sem `message_start` no prazo, cancela, cobra a entrada estimada pelo corpo e avisa', async () => {
@@ -300,7 +464,7 @@ describe('abandonadas', () => {
     const TOTAL = 2400;
     const m = await montar(async (_req, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' }).write(comeco());
-      for (let i = 0; i < TOTAL; i++) if (!res.write(texto('x'.repeat(3000)))) await once(res, 'drain');
+      for (let i = 0; i < TOTAL; i++) if (!res.write(comEnchimento('xxx', 3000))) await once(res, 'drain');
     });
     const pedido = m.abrir();
     const [res] = (await once(pedido, 'response')) as [IncomingMessage];
@@ -308,18 +472,19 @@ describe('abandonadas', () => {
     await esperar(1000);
     pedido.destroy();
     const { gastoUsd } = (await m.portao.fecharConta(A))!;
-    expect(gastoUsd).toBeGreaterThan(0.99 * custoUsd(OPUS, uso({ entrada: 1000, saida: TOTAL * 1000 })));
+    expect(gastoUsd).toBeGreaterThan(0.99 * custoUsd(OPUS, uso({ entrada: 1000, saida: TOTAL })));
   }, 20_000);
 
   it('a que fica sem ler é cancelada depois de um prazo curto, sem encher a memória', async () => {
-    const m = await montar(async (_req, res) => {
-      res.writeHead(200, { 'content-type': 'text/event-stream' }).write(comeco() + texto('x'.repeat(6 * 1024 * 1024)));
-    }, {}, { prazos: { leituraMs: 100 } });
+    const m = await montar(abrirFluxo(comeco(), comEnchimento('x'.repeat(3000), 6 * 1024 * 1024)), {}, { prazos: { leituraMs: 100 } });
+    const inicio = performance.now();
     const pedido = m.abrir();
     const [res] = (await once(pedido, 'response')) as [IncomingMessage];
     res.on('error', () => {}).pause();
     await vi.waitFor(() => expect(m.cortadas).toHaveLength(1), 3000);
-    expect((await m.portao.fecharConta(A))?.gastoUsd).toBeCloseTo(custoUsd(OPUS, uso({ entrada: 1000, saida: 2 * 1024 * 1024 })), 6);
+    const saida = saidaDe((await m.portao.fecharConta(A))!.gastoUsd);
+    expect(saida).toBeGreaterThan(999);
+    expect(saida).toBeLessThan(1002 + 0.3 * (performance.now() - inicio));
   });
 });
 
@@ -343,12 +508,14 @@ describe('o que já foi gerado não se perde', () => {
   it('encerrar fecha as chamadas, grava as contas e o que estava pendente, e recusa as novas', async () => {
     const m = await montar(abrirFluxo(comeco(), texto('x'.repeat(3000))), {}, { esperaParaRegravarMs: 60_000 });
     m.banco.gravar = async () => { throw new Error('banco fora'); };
+    const inicio = performance.now();
     const [res] = (await once(m.abrir(), 'response')) as [IncomingMessage];
     await once(res.on('error', () => {}), 'data');
     await vi.waitFor(() => expect(log()).toContain('banco fora'));
     m.banco.gravar = async () => {};
     await m.portao.encerrar(2000);
-    expect(m.gastos[A]).toBeCloseTo(custoUsd(OPUS, uso({ entrada: 1000, saida: 1000 })), 12);
+    expect(saidaDe(m.gastos[A]!)).toBeGreaterThan(999);
+    expect(saidaDe(m.gastos[A]!)).toBeLessThan(1002 + 0.3 * (performance.now() - inicio));
     await vi.waitFor(() => expect(m.cortadas).toHaveLength(1));
     const pedido = m.abrir();
     const [fim] = await Promise.race([once(pedido, 'response'), once(pedido, 'close')]) as [IncomingMessage | undefined];
@@ -367,6 +534,21 @@ describe('o que já foi gerado não se perde', () => {
     await vi.waitFor(() => expect(m.cortadas).toHaveLength(1));
   });
 });
+
+it('encerrar no meio de uma conferência ainda grava o pendente', async () => {
+  const m = await montar(undefined, {}, { esperaParaRegravarMs: 60_000 });
+  m.banco.gravar = async () => { throw new Error('banco fora'); };
+  await m.pedir({}, { sala: B });
+  m.banco.gravar = async () => {};
+  const pesado = `{"model":"${OPUS}","a":[${'["é"],'.repeat(60_000)}"${'\\n'.repeat(14 * 1024 * 1024)}"]}`;
+  m.abrir(pesado);
+  await esperar(150);
+  const inicio = performance.now();
+  await m.portao.encerrar(200);
+  expect(performance.now() - inicio).toBeLessThan(1500);
+  expect(m.gastos[B]).toBeGreaterThan(0);
+  expect(log()).not.toMatch(/Falha no portão|parando/);
+}, 20_000);
 
 describe('a chave num fluxo', () => {
   it.each([1, 7, 64])('não chega à sala, mesmo partida em pedaços de %i', async (tamanho) => {

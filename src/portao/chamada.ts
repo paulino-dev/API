@@ -3,11 +3,11 @@ import http, { type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttp
 import https from 'node:https';
 import { buffer } from 'node:stream/consumers';
 import { eObjeto } from '../json.js';
-import type { CorpoPronto } from './corpo.ts';
+import { custoMaximoUsd, custoProvavelUsd, type CorpoPronto } from './corpo.ts';
 import type { Prazos } from './portao.js';
 import { ContadorDeUso } from './uso.js';
 
-export interface DadosDaChamada extends Omit<CorpoPronto, 'corpo' | 'resume'> {
+export interface DadosDaChamada extends Omit<CorpoPronto, 'corpo'> {
   corpo?: Uint8Array; // some daqui quando é entregue ao envio
   salaId: string;
   url: string;
@@ -37,11 +37,11 @@ export class Chamada {
   private resposta?: IncomingMessage;
   private somado = 0;
   private abandonada = false;
-  private cancelada?: string; // por que a plataforma não esperou o fim
-  private readonly esperas: { leitura?: NodeJS.Timeout; uso?: NodeJS.Timeout; pensamento?: NodeJS.Timeout } = {};
+  private cortada?: { motivo: string; entrada: 'máxima' | 'provável' }; // sem dizer o que custou
+  private readonly esperas: { leitura?: NodeJS.Timeout; uso?: NodeJS.Timeout } = {};
 
   constructor(private readonly d: DadosDaChamada, private readonly res: ServerResponse) {
-    this.contador = new ContadorDeUso(d.modelo);
+    this.contador = new ContadorDeUso(d.modelo, d.maiorSaida);
   }
 
   /** Termina com a conta fechada. */
@@ -63,8 +63,11 @@ export class Chamada {
       },
     }));
     pedido.on('error', () => {}); // quem espera a resposta, ou a lê, recebe a falha
-    pedido.on('timeout', () => this.cancelar('a Anthropic parou de responder'));
-    pedido.once('finish', d.aoEnviar).once('close', d.aoEnviar);
+    pedido.on('timeout', () => this.cancelar('a Anthropic parou de responder', 'máxima'));
+    pedido.once('finish', () => {
+      d.aoEnviar();
+      if (!d.emFluxo) this.contador.marcar();
+    }).once('close', d.aoEnviar);
     if (res.destroyed) return void pedido.destroy();
     res.once('close', () => !res.writableFinished && this.abandonar());
     pedido.end(d.corpo);
@@ -75,6 +78,8 @@ export class Chamada {
       this.resposta = resposta;
       await this.receber(resposta);
     } catch (erro) {
+      // Sem streaming, ela pode ter gerado tudo antes de a conexão cair.
+      if (!d.emFluxo && !this.resposta && pedido.writableFinished) this.cortada ??= { motivo: 'a conexão caiu', entrada: 'provável' };
       if (res.destroyed) return;
       console.error('Sala %s: não foi possível falar com a Anthropic: %s', d.salaId, limpar(mensagemDe(erro), d.chave));
       if (res.headersSent) res.destroy(); // a sala precisa perceber que a resposta não veio inteira
@@ -93,23 +98,18 @@ export class Chamada {
     const { cobrada, emFluxo, prazos } = this.d;
     if (!cobrada) return void this.pedido?.destroy();
     // A entrada já foi enviada, e só a resposta diz o que ela custou. Sem streaming, isso vem no fim.
-    if (emFluxo) this.esperas.uso = setTimeout(() => this.cancelar('ela não começou a responder'), prazos.usoMs);
+    if (emFluxo) this.esperas.uso = setTimeout(() => this.cancelar('ela não começou a responder', 'máxima'), prazos.usoMs);
     this.cancelarSePuder();
   }
 
-  /** Não espera mais nada: o que não se sabe é estimado. */
-  cancelar(motivo: string): void {
-    this.cancelada ??= motivo;
+  /** Não espera mais nada. Se nem o custo da entrada se sabe, ele é estimado. */
+  cancelar(motivo: string, entrada: 'máxima' | 'provável'): void {
+    this.cortada ??= { motivo, entrada };
     this.pedido?.destroy();
   }
 
   private cancelarSePuder(): void {
-    const { contador, esperas } = this;
-    if (!contador.comecou) return;
-    clearTimeout(esperas.uso);
-    if (contador.saidaIncerta) {
-      esperas.pensamento ??= setTimeout(() => this.cancelar('o pensamento interrompido não terminou'), this.d.prazos.pensamentoMs);
-    } else if (this.resposta!.readableLength === 0) this.pedido!.destroy(); // o que já chegou também conta
+    if (this.contador.comecou && this.resposta!.readableLength === 0) this.pedido!.destroy(); // o que já chegou também conta
   }
 
   private async receber(resposta: IncomingMessage): Promise<void> {
@@ -121,7 +121,10 @@ export class Chamada {
       if (!res.destroyed) res.writeHead(status, cabecalhos).flushHeaders();
       return this.receberFluxo(resposta);
     }
-    const inteira = await buffer(resposta);
+    const inteira = await buffer(resposta).catch((erro: unknown) => {
+      if (contar) this.cortada ??= { motivo: 'a resposta não veio inteira', entrada: 'provável' };
+      throw erro;
+    });
     if (contar) {
       this.contador.mensagem(lerObjeto(inteira.toString()) ?? {});
       if (!this.contador.comecou) this.avisarSemUso();
@@ -185,20 +188,18 @@ export class Chamada {
   }
 
   private async fecharConta(): Promise<void> {
-    const { contador, cancelada, d } = this;
+    const { contador, cortada, d } = this;
     if (!d.cobrada) return;
     const semPreco = contador.modeloSemPreco();
     if (semPreco) {
       console.warn('Sala %s: o modelo "%s" não está na tabela de preços, e foi cobrado pelo mais caro dela.', d.salaId, semPreco);
     }
-    if (!cancelada) return this.acertar(contador.totalUsd());
-    let total = contador.totalUsd();
-    let estimado = '';
-    if (!contador.comecou) [total, estimado] = [d.entradaUsd, 'a entrada, pelo tamanho do pedido'];
-    else if (contador.saidaIncerta) [total, estimado] = [contador.entradaUsd() + d.saidaUsd, 'a saída, pelo máximo pedido'];
-    if (estimado) {
-      console.warn('Sala %s: chamada cancelada (%s). Foi estimada %s: US$ %s.', d.salaId, cancelada, estimado, total.toFixed(6));
-    }
+    if (contador.comecou) return this.acertar(contador.totalUsd());
+    const recusada = this.resposta !== undefined && this.resposta.statusCode !== 200;
+    if (!cortada || recusada) return this.acertar(0);
+    const custar = cortada.entrada === 'máxima' ? custoMaximoUsd : custoProvavelUsd;
+    const total = custar(d.modelo, cortada.entrada === 'máxima' ? d.entradaMaxima : d.entradaProvavel, contador.saida());
+    console.warn('Sala %s: chamada cortada (%s). O custo foi estimado, com a entrada %s: US$ %s.', d.salaId, cortada.motivo, cortada.entrada, total.toFixed(6));
     return this.acertar(total);
   }
 

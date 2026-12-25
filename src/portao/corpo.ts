@@ -3,15 +3,14 @@ import { custoOuMaiorUsd } from './precos.ts';
 import { motivoNoCorpo } from './regras.ts';
 import { ACRESCIMO_DOS_EUA, semData } from './uso.ts';
 
-/** O pedido conferido, pronto para ir à Anthropic, com o máximo que ele pode custar. */
+/** O pedido conferido, pronto para ir à Anthropic, com o que ele pode custar, em tokens. */
 export interface CorpoPronto {
   corpo: Uint8Array;
   modelo: string;
   emFluxo: boolean;
-  entradaUsd: number;
-  saidaUsd: number;
-  /** A saída pode vir com uma segunda passagem pela entrada, a que resume a conversa no servidor. */
-  resume: boolean;
+  entradaMaxima: number;
+  entradaProvavel: number;
+  maiorSaida: number;
 }
 export interface Recusa { status: number; tipo: string; motivo: string }
 
@@ -22,6 +21,7 @@ export const MAXIMO_DE_ELEMENTOS = 200_000;
 const JANELA = 1_000_000; // https://platform.claude.com/docs/en/models/opus-5-6/overview
 const MAIOR_SAIDA = 128_000;
 const TOKENS_POR_IMAGEM = 4784; // https://platform.claude.com/docs/en/build-with-claude/vision
+const BYTES_POR_TOKEN = 2.5; // o mais comum; no pior caso é 1
 const TOKENS_FIXOS = 10_000; // o que a Anthropic acrescenta, como as instruções das ferramentas
 
 const [ASPAS, BARRA, VIRGULA, COLCHETE, CHAVE] = [...'"\\,[{'].map((letra) => letra.charCodeAt(0));
@@ -31,7 +31,8 @@ export function prepararCorpo(recebido: Uint8Array, modeloDaSala: string): Corpo
   let dados: unknown;
   let texto: string;
   try {
-    dados = JSON.parse(new TextDecoder().decode(recebido));
+    // Sem o rigor, cada byte inválido viraria três.
+    dados = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(recebido));
     // Escrito de novo a partir do que foi conferido: uma chave repetida no JSON original poderia dizer outra coisa.
     texto = JSON.stringify(dados); // lança se o aninhamento for fundo demais
   } catch {
@@ -42,7 +43,7 @@ export function prepararCorpo(recebido: Uint8Array, modeloDaSala: string): Corpo
   if (motivo) return { status: 403, tipo: 'permission_error', motivo };
   const modelo = String(dados.model);
   const corpo = new Uint8Array(Buffer.from(texto!));
-  return { corpo, modelo, emFluxo: dados.stream === true, ...custoMaximo(modelo, corpo.length, texto!, dados.max_tokens) };
+  return { corpo, modelo, emFluxo: dados.stream === true, ...medir(dados, corpo.length, texto!) };
 }
 
 function temElementosDemais(json: Uint8Array): boolean {
@@ -56,13 +57,41 @@ function temElementosDemais(json: Uint8Array): boolean {
   return false;
 }
 
-/** Nenhum token tem menos de um byte. O que o corpo só cita, ou traz comprimido, não dá para medir: vale a janela inteira. */
-function custoMaximo(modelo: string, bytes: number, texto: string, maxTokens: unknown): Pick<CorpoPronto, 'entradaUsd' | 'saidaUsd' | 'resume'> {
-  const tem = (tipo: string) => texto.split(`"type":"${tipo}"`).length - 1; // dentro de um texto, as aspas teriam barra
-  const entrada = tem('document') > 0 ? JANELA : Math.min(JANELA, bytes + TOKENS_FIXOS + tem('image') * TOKENS_POR_IMAGEM);
-  const saida = typeof maxTokens === 'number' && maxTokens > 0 ? Math.min(maxTokens, MAIOR_SAIDA) : MAIOR_SAIDA;
-  const custo = (quantos: number) => ACRESCIMO_DOS_EUA * custoOuMaiorUsd(
-    semData(modelo), { entrada: 0, saida: quantos, leituraDeCache: 0, escrita5m: 0, escrita1h: entrada });
-  const entradaUsd = custo(0);
-  return { entradaUsd, saidaUsd: custo(saida) - entradaUsd, resume: tem('compact_20260112') > 0 };
+function medir(dados: Record<string, unknown>, bytes: number, texto: string): Pick<CorpoPronto, 'entradaMaxima' | 'entradaProvavel' | 'maiorSaida'> {
+  const { max_tokens: pedida } = dados;
+  const imagens = medirImagens(dados);
+  const visuais = imagens.quantas * TOKENS_POR_IMAGEM;
+  // Nenhum token tem menos de um byte. O que o corpo só cita, ou traz comprimido, não dá para medir: vale a janela inteira.
+  const temDocumento = texto.includes('"type":"document"'); // dentro de um texto, as aspas teriam barra
+  return {
+    entradaMaxima: temDocumento ? JANELA : Math.min(JANELA, bytes + TOKENS_FIXOS + visuais),
+    entradaProvavel: Math.min(JANELA, Math.ceil((bytes - imagens.bytes) / BYTES_POR_TOKEN) + visuais),
+    maiorSaida: typeof pedida === 'number' && pedida > 0 ? Math.min(pedida, MAIOR_SAIDA) : MAIOR_SAIDA,
+  };
+}
+
+function medirImagens(dados: unknown): { quantas: number; bytes: number } {
+  const total = { quantas: 0, bytes: 0 };
+  const porVer = [dados];
+  while (porVer.length > 0) {
+    const valor = porVer.pop();
+    if (Array.isArray(valor)) for (const item of valor) porVer.push(item);
+    else if (eObjeto(valor)) {
+      if (valor.type === 'image') {
+        total.quantas++;
+        if (eObjeto(valor.source) && typeof valor.source.data === 'string') total.bytes += valor.source.data.length;
+      } else for (const item of Object.values(valor)) if (typeof item === 'object') porVer.push(item);
+    }
+  }
+  return total;
+}
+
+/** Com tudo pelo preço mais alto: a escrita de cache de 1 hora e a região mais cara. */
+export function custoMaximoUsd(modelo: string, entrada: number, saida: number): number {
+  return ACRESCIMO_DOS_EUA * custoOuMaiorUsd(
+    semData(modelo), { entrada: 0, saida, leituraDeCache: 0, escrita5m: 0, escrita1h: entrada });
+}
+
+export function custoProvavelUsd(modelo: string, entrada: number, saida: number): number {
+  return custoOuMaiorUsd(semData(modelo), { entrada, saida, leituraDeCache: 0, escrita5m: 0, escrita1h: 0 });
 }

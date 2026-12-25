@@ -58,6 +58,19 @@ describe('porta local do portão', () => {
     expect(vistos).toEqual(['POST', '/v1/messages?beta=true', '1', 'close', '{"a":"é"}']);
   });
 
+  it('manda sempre o tamanho do corpo, mesmo que o agente não o diga', async () => {
+    const vistos: http.IncomingHttpHeaders[] = [];
+    const { local, conectar } = await montar((req, res) => { vistos.push(req.headers); req.pipe(res); });
+    await conectar();
+    const pedido = http.request({ host: '127.0.0.1', port: local.porta, method: 'POST', agent: false });
+    pedido.write('a');
+    pedido.end('é');
+    const [res] = (await once(pedido, 'response')) as [IncomingMessage];
+    expect((await buffer(res)).toString()).toBe('aé');
+    expect(vistos[0]).toMatchObject({ 'content-length': '3' });
+    expect(vistos[0]).not.toHaveProperty('transfer-encoding');
+  });
+
   it('só escuta em 127.0.0.1', async () => {
     const { local } = await montar(() => {});
     const socket = net.connect(local.porta, '127.0.0.2');

@@ -5,8 +5,9 @@ import { semData } from './uso.ts';
 // O que muda o preço, chama outro modelo ou cobra de outro sem que a conta da sala veja.
 // https://platform.claude.com/docs/en/api/beta/messages/create
 // `thread` continua uma conversa guardada na Anthropic: o corpo não mostraria o tamanho da entrada.
+// O resumo feito lá é cobrado à parte, e uma resposta interrompida não diria quanto. O SDK resume por conta própria.
 const CAMPOS_RECUSADOS = [
-  'speed', 'inference_geo', 'fallbacks', 'fallback_credit_token', 'mcp_servers', 'container', 'billing_policy', 'thread',
+  'speed', 'inference_geo', 'fallbacks', 'fallback_credit_token', 'mcp_servers', 'container', 'billing_policy', 'thread', 'compaction',
 ];
 const CABECALHOS_RECUSADOS = ['anthropic-workspace-id', 'anthropic-user-profile-id'];
 
@@ -27,13 +28,18 @@ export function motivoNoCorpo(corpo: Record<string, unknown>, modeloDaSala: stri
   if (typeof model !== 'string' || ![semData(modeloDaSala), MODELO_AUXILIAR].includes(semData(model))) {
     return 'Este modelo não pode ser usado nesta sala.';
   }
-  const campo = CAMPOS_RECUSADOS.find((nome) => (corpo[nome] ?? null) !== null);
+  const campo = CAMPOS_RECUSADOS.find((nome) => (corpo[nome] ?? null) !== null) ?? (resumeNoServidor(corpo) ? 'compact' : undefined);
   if (campo) return `O campo "${campo}" não pode ser usado nesta sala.`;
   const declaradas = (tools ?? null) === null ? [] : Array.isArray(tools) ? tools : [undefined];
   if (![...declaradas, ...definidasNasMensagens(messages)].every(eDoCliente)) {
     return 'Só podem ser usadas nesta sala as ferramentas que o próprio agente executa.';
   }
   return undefined;
+}
+
+function resumeNoServidor({ context_management: gestao }: Record<string, unknown>): boolean {
+  const edicoes = eObjeto(gestao) ? gestao.edits : undefined;
+  return Array.isArray(edicoes) && edicoes.some((edicao) => eObjeto(edicao) && String(edicao.type).startsWith('compact'));
 }
 
 function eDoCliente(ferramenta: unknown): boolean {

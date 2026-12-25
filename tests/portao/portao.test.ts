@@ -134,6 +134,8 @@ describe('portão: o que é recusado', () => {
     ['modo rápido', { speed: 'fast' }], ['região', { inference_geo: 'us' }], ['modelos alternativos', { fallbacks: [{ model: 'x' }] }],
     ['crédito de alternativa', { fallback_credit_token: 'x' }], ['servidores MCP', { mcp_servers: [] }], ['contêiner', { container: 'c' }],
     ['conversa guardada na Anthropic', { thread: { type: 'create' } }],
+    ['resumo no servidor', { compaction: { type: 'x' } }],
+    ['resumo no servidor, por limite', { context_management: { edits: [{ type: 'clear_thinking_20251015' }, { type: 'compact_20260112' }] } }],
     ['cobrança de outro', { billing_policy: 'user_profile' }],
     ...['web_search_20260209', 'web_fetch_20260209', 'code_execution_20260120', 'advisor_20260301', 'tool_search_tool_regex',
       'mcp_toolset', 'ferramenta_nova_20270101', 7].map((type): [string, object] => [`ferramenta ${type}`, { tools: [{ name: 'ok' }, { type, name: 'x' }] }]),
@@ -264,6 +266,7 @@ describe('portão: a conta', () => {
       );
     });
     const pedido = abrir();
+    const inicio = performance.now();
     const [res] = (await once(pedido, 'response')) as [IncomingMessage];
     let recebido = '';
     res.on('error', () => {}).setEncoding('utf8').on('data', (pedaco: string) => (recebido += pedaco));
@@ -271,7 +274,10 @@ describe('portão: a conta', () => {
     pedido.destroy();
     await vi.waitFor(() => expect(cortadas).toEqual([CHAVES[A]]));
     const conta = await portao.fecharConta(A);
-    expect(conta?.gastoUsd).toBeCloseTo(custoUsd(OPUS, uso({ entrada: 1000, saida: 300 + 200 })), 12);
+    // O que chegou e, a 300 por segundo, o que podia estar sendo gerado.
+    const semMostrar = Math.ceil(0.3 * (performance.now() - inicio));
+    expect(conta?.gastoUsd).toBeGreaterThanOrEqual(custoUsd(OPUS, uso({ entrada: 1000, saida: 300 })) - 1e-9);
+    expect(conta?.gastoUsd).toBeLessThanOrEqual(custoUsd(OPUS, uso({ entrada: 1000, saida: 300 + semMostrar })) + 1e-9);
     expect(gastos[A]).toBeCloseTo(conta!.gastoUsd, 12);
   });
 
@@ -288,8 +294,10 @@ describe('portão: a conta', () => {
     expect(cortadas).toEqual([]);
     const conta = portao.fecharConta(A);
     comecar.resolve();
-    expect((await conta)?.gastoUsd).toBeCloseTo(0.00402, 12);
-    expect(gastos[A]).toBeCloseTo(0.00402, 12);
+    const { gastoUsd } = (await conta)!; // a entrada, e o instante até o cancelamento
+    expect(gastoUsd).toBeGreaterThanOrEqual(0.00402);
+    expect(gastoUsd).toBeLessThan(0.006);
+    expect(gastos[A]).toBeCloseTo(gastoUsd, 12);
     await vi.waitFor(() => expect(cortadas).toHaveLength(1));
   });
 
@@ -315,10 +323,13 @@ describe('portão: a conta', () => {
       await esperar(50);
       res.destroy();
     });
+    const inicio = performance.now();
     const [res] = (await once(abrir(), 'response')) as [IncomingMessage];
     await expect(buffer(res)).rejects.toThrow();
     await portao.fecharConta(A);
-    expect(gastos[A]).toBeCloseTo(custoUsd(OPUS, uso({ entrada: 1000, saida: 10 })), 12);
+    const semMostrar = Math.ceil(0.3 * (performance.now() - inicio));
+    expect(gastos[A]).toBeGreaterThan(custoUsd(OPUS, uso({ entrada: 1000, saida: 10 + 5 })));
+    expect(gastos[A]).toBeLessThanOrEqual(custoUsd(OPUS, uso({ entrada: 1000, saida: 10 + semMostrar })) + 1e-9);
   });
 
   it('se o banco falhar ao gravar, o valor fica pendente, conta no saldo e é gravado depois, uma vez', async () => {

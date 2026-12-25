@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
+import { buffer } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
 
 export interface PortaLocal {
@@ -61,17 +62,21 @@ export async function criarPortaLocal({ prazoDaConexaoMs = PRAZO_DA_CONEXAO_MS }
 
   async function atender(req: IncomingMessage, res: ServerResponse): Promise<void> {
     teto = false;
+    // Inteiro, antes de ocupar a conexão: a plataforma só aceita o corpo com o tamanho anunciado.
+    const corpo = await buffer(req).catch(() => undefined);
+    if (!corpo) return;
+    const { 'transfer-encoding': _, ...cabecalhos } = req.headers;
     const socket = await pegar(res);
     if (!socket) return recusar(res, 503, 'A plataforma não está conectada a esta sala.');
     if (res.destroyed) return void aceitar(socket);
     const pedido = request({
-      createConnection: () => socket, method: req.method, path: req.url, headers: { ...req.headers, connection: 'close' },
+      createConnection: () => socket, method: req.method, path: req.url,
+      headers: { ...cabecalhos, 'content-length': corpo.length, connection: 'close' },
     });
     pedido.on('error', () => {});
     // Quem desistiu não quer mais a resposta: a plataforma percebe a queda e cancela a chamada.
     res.once('close', () => !res.writableFinished && pedido.destroy());
-    req.on('error', () => pedido.destroy());
-    req.pipe(pedido);
+    pedido.end(corpo);
     let resposta: IncomingMessage;
     try {
       [resposta] = (await once(pedido, 'response')) as [IncomingMessage];

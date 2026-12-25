@@ -235,6 +235,8 @@ it('de ponta a ponta: o agente chama a porta local, e a plataforma reiniciada no
   subirPlataforma();
   const seguinte = await chamar();
   expect(await seguinte.text()).toContain('message_stop');
-  await vi.waitFor(() => expect(gasto).toBeCloseTo(0.008, 10));
+  // As duas entradas, e um pouco de saída da interrompida, contada pelo tempo.
+  await vi.waitFor(() => expect(gasto).toBeGreaterThan(0.008));
+  expect(gasto).toBeLessThan(0.05);
   expect(chamadas).toHaveLength(2); // a interrompida não foi repetida
 });
