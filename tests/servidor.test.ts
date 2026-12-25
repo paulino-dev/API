@@ -85,6 +85,7 @@ beforeAll(() => {
   mkdirSync(join(raiz, 'public-vizinha'));
   writeFileSync(join(raiz, 'src/config.ts'), 'segredo');
   writeFileSync(join(raiz, 'public-vizinha/a.js'), 'segredo');
+  writeFileSync(join(pastaPublica, 'inicio.html'), '<h1>Suas salas</h1>');
   writeFileSync(join(pastaPublica, 'sala.html'), '<h1>Sala</h1>');
   for (const nome of ['entrar.html', 'entrar-na-plataforma.js', 'volta.js', 'a.js', 'a.css', 'a.svg', 'a.bin', 'com espaço.js', 'pasta/b.js']) {
     writeFileSync(join(pastaPublica, nome), nome);
@@ -177,6 +178,7 @@ const upgrade = (caminho: string, cabecalho = '') =>
 const API = '/_plataforma/api/sala';
 const SALAS = '/_plataforma/api/salas';
 const DA_SALA = `${SALAS}/${novaSala().id}`;
+const CONSULTA = `${API}?sala=${novaSala().id}`; // a sala que a tela mostra
 const SAUDE = `${API}/saude`;
 
 const SESSAO = '/_plataforma/api/sessao';
@@ -483,7 +485,7 @@ describe('banco fora do ar', () => {
     const { dependencias, derrubar, voltar } = await subirComBancoInstavel(gerente);
     const limite = new LimiteDeTentativas(2);
     const servidor = await subir(gerente, undefined, undefined, { ...dependencias, limite });
-    expect((await pedir(servidor, API)).status).toBe(200);
+    expect((await pedir(servidor, CONSULTA)).status).toBe(200);
     derrubar();
     const erro = 'A plataforma está sem acesso ao banco de dados. Tente de novo em instantes.';
     for (const caminho of [API, SALAS, '/x.js', SESSAO]) {
@@ -500,7 +502,7 @@ describe('banco fora do ar', () => {
     expect((await pedir(servidor, '/_plataforma/entrar.html', { headers: pagina })).status).toBe(200);
     expect(JSON.stringify(registro.mock.calls)).not.toContain(COOKIE.split('=')[1]);
     voltar();
-    expect((await pedir(servidor, API)).status).toBe(200);
+    expect((await pedir(servidor, CONSULTA)).status).toBe(200);
     expect((await entrar(servidor, ANA)).status).toBe(200);
   });
 });
@@ -518,9 +520,11 @@ describe('arquivos da plataforma', () => {
     expect((await pedir(servidor, '/_plataforma%2F')).texto).toBe('app GET /_plataforma%2F');
   });
 
-  it('GET /_plataforma/ devolve sala.html', async () => {
-    const { status, cabecalhos, texto } = await pedir(await subir(), '/_plataforma/?a=1');
-    expect({ status, texto }).toEqual({ status: 200, texto: '<h1>Sala</h1>' });
+  it('GET /_plataforma/ devolve o início, e a sala tem o endereço dela', async () => {
+    const servidor = await subir();
+    const { status, cabecalhos, texto } = await pedir(servidor, '/_plataforma/?a=1');
+    expect({ status, texto }).toEqual({ status: 200, texto: '<h1>Suas salas</h1>' });
+    expect((await pedir(servidor, '/_plataforma/sala.html?sala=0a1b2c3d')).texto).toBe('<h1>Sala</h1>');
     expect(cabecalhos).toMatchObject({ 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' });
   });
 
@@ -567,17 +571,33 @@ describe('arquivos da plataforma', () => {
 });
 
 describe('API da sala', () => {
-  it('GET api/sala devolve null se a sessão não entrou em nenhuma, e a ativa, com tudo o que o administrador vê', async () => {
-    const vazia = await pedir(await subir(), API);
-    expect(vazia).toMatchObject({ status: 200, texto: 'null' });
-    expect(vazia.cabecalhos['content-type']).toBe('application/json; charset=utf-8');
-    const servidor = await subir(new GerenteFalso([novaSala()]));
-    const { status, texto } = await pedir(servidor, `${API}?t=1`);
+  it('GET api/sala devolve a sala pedida, com tudo o que o administrador vê, e diz se é a ativa da sessão', async () => {
+    const outra = novaSala({ id: 'bbbbbbb2', estado: 'pausada' });
+    const servidor = await subir(new GerenteFalso([novaSala(), outra]));
+    const { status, texto, cabecalhos } = await pedir(servidor, `${CONSULTA}&t=1`);
     expect(status).toBe(200);
+    expect(cabecalhos['content-type']).toBe('application/json; charset=utf-8');
+    expect(JSON.parse((await pedir(servidor, `${API}?sala=${outra.id}`)).texto)).toMatchObject({ id: outra.id, estado: 'pausada', ativa: false });
     expect(JSON.parse(texto)).toEqual({
-      ...novaSala(), projetoNome: 'Projeto Demonstração', usadaEm: expect.any(String), minha: true, comAgente: true,
+      ...novaSala(), projetoNome: 'Projeto Demonstração', usadaEm: expect.any(String), minha: true, comAgente: true, ativa: true,
       comDadosFicticios: true, comDemonstracao: true, donoNome: 'Ana', tetoUsd: 10, gastoUsd: 0,
     });
+  });
+
+  it('GET api/sala responde o mesmo 404 para id ausente, inválido, inexistente, de sala encerrada e de outra pessoa', async () => {
+    const gerente = new GerenteFalso([novaSala(), novaSala({ id: 'bbbbbbb2' }), novaSala({ id: 'ccccccc3' })]);
+    const servidor = await subir(gerente);
+    const bia = await novoCliente('bia-da-tela');
+    await registrar([novaSala({ id: 'bbbbbbb2' })], bia.id);
+    const cookie = await novoCookie(bia.id, 'bbbbbbb2');
+    await pedir(servidor, `${SALAS}/bbbbbbb2`, { method: 'DELETE', headers: { cookie } });
+    const respostas = [];
+    for (const consulta of ['', '?sala=', '?sala=../x', '?sala=0A1B2C3D', '?sala=ffffffff', '?sala=bbbbbbb2', '?sala=0a1b2c3d', '?sala=ccccccc3']) {
+      const { status, texto, cabecalhos: { date: _hora, ...cabecalhos } } = await pedir(servidor, `${API}${consulta}`, { headers: { cookie } });
+      respostas.push({ status, texto, cabecalhos });
+    }
+    expect(respostas[0]).toMatchObject({ status: 404, texto: '{"erro":"Sala não encontrada."}' });
+    for (const resposta of respostas) expect(resposta).toEqual(respostas[0]);
   });
 
   it('responde 503 em português se o Incus falha ou não responde no prazo, com o detalhe só no console', async () => {
@@ -586,13 +606,13 @@ describe('API da sala', () => {
     const servidor = await subir(gerente, undefined, 50);
     for (const resposta of [() => new Promise<never>(() => {}), async () => { throw new Error('detalhe interno'); }]) {
       vi.spyOn(gerente, 'listar').mockImplementationOnce(resposta);
-      const { status, texto } = await pedir(servidor, API);
+      const { status, texto } = await pedir(servidor, CONSULTA);
       expect({ status, dados: JSON.parse(texto) }).toEqual({
         status: 503, dados: { erro: 'Não foi possível consultar as salas agora. Tente de novo em instantes.' },
       });
     }
     expect(registro).toHaveBeenCalledTimes(2);
-    expect((await pedir(servidor, API)).status).toBe(200);
+    expect((await pedir(servidor, CONSULTA)).status).toBe(200);
   });
 
   it('POST api/salas abre, devolve 202 e já entra nela', async () => {
@@ -603,7 +623,7 @@ describe('API da sala', () => {
     const sala = JSON.parse(texto);
     expect(sala).toMatchObject({ estado: 'criando', etapa: 'vm', projetoNome: 'Projeto Demonstração', minha: true, comAgente: true });
     expect(gerente.criadas).toEqual([{ id: sala.id, projetoId: 'demo' }]);
-    expect(JSON.parse((await pedir(servidor, API)).texto)).toMatchObject({ id: sala.id });
+    expect(JSON.parse((await pedir(servidor, `${API}?sala=${sala.id}`)).texto)).toMatchObject({ id: sala.id, ativa: true });
   });
 
   it('POST api/salas recusa corpo inválido, projeto desconhecido, sem imagem base e sem capacidade, dizendo o motivo', async () => {
@@ -629,7 +649,8 @@ describe('API da sala', () => {
     const servidor = await subir(gerente);
     expect(await pedir(servidor, DA_SALA, { method: 'DELETE' })).toMatchObject({ status: 204, texto: '' });
     expect(gerente.destruidas).toEqual(['0a1b2c3d']);
-    expect(await pedir(servidor, API)).toMatchObject({ status: 200, texto: 'null' });
+    expect((await pedir(servidor, CONSULTA)).status).toBe(404);
+    expect((await pedir(servidor, SAUDE)).status).toBe(404);
     expect((await pedir(servidor, DA_SALA, { method: 'DELETE' })).status).toBe(404);
     expect(gerente.destruidas).toHaveLength(1);
   });
@@ -641,7 +662,21 @@ describe('API da sala', () => {
     expect(JSON.parse(texto)).toMatchObject({
       salas: [{ id: novaSala().id, estado: 'pronta' }],
       projetos: [{ id: 'outro', nome: 'Outro' }, { id: 'demo', nome: 'Projeto Demonstração' }],
+      semVaga: false,
     });
+  });
+
+  it('GET api/salas diz quando as vagas acabaram, e continua trazendo as salas da pessoa', async () => {
+    const servidor = await subir(new GerenteFalso([novaSala()]), undefined, undefined, { limites: { ativas: 1 } });
+    expect(JSON.parse((await pedir(servidor, SALAS)).texto)).toMatchObject({ salas: [{ id: novaSala().id }], semVaga: true });
+  });
+
+  it('muitos inícios abertos fazem uma consulta só ao Incus', async () => {
+    const gerente = new GerenteFalso([novaSala()]);
+    const servidor = await subir(gerente);
+    await Promise.all(Array.from({ length: 10 }, () => pedir(servidor, SALAS)));
+    await pedir(servidor, SALAS);
+    expect(gerente.consultas).toBe(1);
   });
 
   it('método não suportado: 405 com Allow', async () => {
@@ -651,6 +686,31 @@ describe('API da sala', () => {
       [DA_SALA, 'GET', 'DELETE'], [`${DA_SALA}/entrar`, 'GET', 'POST'],
     ] as const) {
       expect(await pedir(servidor, caminho, { method }), caminho).toMatchObject({ status: 405, cabecalhos: { allow } });
+    }
+  });
+
+  it('nenhuma recusa mostra ao cliente detalhe do Incus, valores ou versão', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const gerente = new GerenteFalso([novaSala({ estado: 'pausada' })]);
+    const servidor = await subir(gerente);
+    const bia = await novoCliente('bia-das-falhas');
+    await registrar([novaSala()], bia.id);
+    const headers = { cookie: await novoCookie(bia.id) };
+    const tecnico = async () => { throw new Error('incus: branch main abc US$ 1'); };
+    Object.assign(gerente, { criar: tecnico, retomar: tecnico, destruir: tecnico });
+    const respostas = [
+      await abrirSala(servidor, 'demo', headers),
+      await pedir(servidor, `${DA_SALA}/retomar`, { method: 'POST', headers }),
+      await pedir(servidor, DA_SALA, { method: 'DELETE', headers }),
+    ];
+    expect(JSON.parse((await pedir(servidor, SAUDE, { headers })).texto)).toEqual({ pronta: false, pausada: true });
+    gerente.consultar = tecnico;
+    for (const caminho of [CONSULTA, `${API}/demonstracao?sala=${novaSala().id}`, `${API}/chat/eventos?sala=${novaSala().id}`]) {
+      respostas.push(await pedir(servidor, caminho, { headers }));
+    }
+    for (const { status, texto } of respostas) {
+      expect(status).toBeGreaterThanOrEqual(500);
+      expect(texto).not.toMatch(/incus|branch|abc|US\$/);
     }
   });
 
@@ -703,7 +763,7 @@ describe('API da sala', () => {
 
     it('a consulta continua permitida', async () => {
       const headers = { cookie: COOKIE, 'sec-fetch-site': 'cross-site' };
-      expect((await pedir(await subir(), API, { headers })).status).toBe(200);
+      expect((await pedir(await subir(), SALAS, { headers })).status).toBe(200);
     });
   });
 
@@ -722,7 +782,7 @@ describe('API da sala', () => {
       expect(registro).toHaveBeenLastCalledWith('Falha ao atender %s %s:', method, caminho, falha);
     }
     expect(registro).toHaveBeenCalledTimes(2);
-    expect((await pedir(servidor, API)).status).toBe(200);
+    expect((await pedir(servidor, CONSULTA)).status).toBe(200);
   });
 });
 
@@ -792,7 +852,7 @@ describe('entrega ao proxy', () => {
 
   it('entende req.url na forma absoluta', async () => {
     const servidor = await subir(new GerenteFalso([novaSala()], await subirAplicacao()));
-    expect((await pedir(servidor, 'http://sala/_plataforma/')).texto).toBe('<h1>Sala</h1>');
+    expect((await pedir(servidor, 'http://sala/_plataforma/')).texto).toBe('<h1>Suas salas</h1>');
     expect((await pedir(servidor, 'HTTP://sala:80/_plataforma/../src/config.ts')).status).toBe(404);
     expect((await pedir(servidor, 'http://sala/conta?a=1')).texto).toBe('app GET /conta?a=1');
     expect((await pedir(servidor, 'http://sala?a=1')).texto).toBe('app GET /?a=1');
@@ -978,7 +1038,7 @@ describe('limite de tentativas de login', () => {
     expect({ status, espera: cabecalhos['retry-after'] }).toEqual({ status: 429, espera: '300' });
     expect(JSON.parse(texto)).toEqual({ erro: 'Muitas tentativas de login. Espere alguns minutos e tente de novo.' });
     expect(autenticar).not.toHaveBeenCalled();
-    expect((await pedir(servidor, API, { headers: { cookie: COOKIE, ...de('1.1.1.1') } })).status).toBe(200); // quem já entrou continua
+    expect((await pedir(servidor, SALAS, { headers: { cookie: COOKIE, ...de('1.1.1.1') } })).status).toBe(200); // quem já entrou continua
     expect((await entrar(servidor, ANA, de('1.1.1.2'))).status).toBe(200);
     expect((await entrar(servidor, ANA)).status).toBe(200); // sem o cabeçalho, vale o endereço da conexão
     relogio.agora = 300_000;
@@ -1304,7 +1364,7 @@ describe('chat', () => {
     gerente.salas = [novaSala({ estado: 'criando' })];
     expect(JSON.parse((await pedir(servidor, SAUDE)).texto)).toEqual({ pronta: false });
     gerente.salas = [novaSala()];
-    expect(JSON.parse((await pedir(servidor, API)).texto).estado).toBe('pronta');
+    expect(JSON.parse((await pedir(servidor, CONSULTA)).texto).estado).toBe('pronta');
     expect((await abrir(servidor)).resposta.statusCode).toBe(200);
   });
 
@@ -1314,10 +1374,10 @@ describe('chat', () => {
     const tela = await abrir(servidor);
     await vi.waitFor(() => expect(conversa.assinantes.size).toBe(1));
     vi.spyOn(gerente, 'consultar').mockRejectedValueOnce(new Error('incus fora do ar'));
-    expect((await pedir(servidor, API)).status).toBe(503);
+    expect((await pedir(servidor, CONSULTA)).status).toBe(503);
     expect(tela.terminou).toBe(false);
     gerente.salas = [];
-    expect((await pedir(servidor, API)).status).toBe(404);
+    expect((await pedir(servidor, CONSULTA)).status).toBe(404);
     await vi.waitFor(() => expect(tela.terminou).toBe(true));
     await vi.waitFor(() => expect(conversa.assinantes.size).toBe(0));
     await new Promise((resolver) => setTimeout(resolver, 100));
@@ -1376,7 +1436,7 @@ describe('usuários de demonstração', () => {
   });
 
   it('GET api/sala diz o que há, sem as senhas', async () => {
-    const { texto } = await pedir(await montar(), API);
+    const { texto } = await pedir(await montar(), CONSULTA);
     expect(JSON.parse(texto)).toMatchObject({ comDadosFicticios: true, comDemonstracao: true });
     expect(texto).not.toContain('senha-inventada');
   });
@@ -1385,7 +1445,7 @@ describe('usuários de demonstração', () => {
     const id = '33333333';
     const servidor = await montar({ id, projetoId: 'outro' });
     expect((await pedir(servidor, `${API}/demonstracao?sala=${id}`)).status).toBe(404);
-    const sala = JSON.parse((await pedir(servidor, API)).texto);
+    const sala = JSON.parse((await pedir(servidor, `${API}?sala=${id}`)).texto);
     expect(sala).not.toHaveProperty('comDadosFicticios');
     expect(sala).not.toHaveProperty('comDemonstracao');
   });
@@ -1433,6 +1493,7 @@ describe('cada sala com seu dono', () => {
     pedir(servidor, `${SALAS}/${id}/entrar`, { method: 'POST', ...com(cookie) });
 
   const ROTAS = [
+    ['GET', (id: string) => `${API}?sala=${id}`, ''],
     ['POST', (id: string) => `${SALAS}/${id}/entrar`, ''],
     ['POST', (id: string) => `${SALAS}/${id}/retomar`, ''],
     ['POST', (id: string) => `${API}/uso?sala=${id}`, ''],
@@ -1487,17 +1548,17 @@ describe('cada sala com seu dono', () => {
     expect((await pedir(servidor, '/x', com(cookies.edu))).texto).toBe('B /x'); // o destino está na memória
     await registrar([novaSala({ id: B })], ana.id); // passou a ser de outra pessoa
     await banco.consultar('UPDATE sessoes SET sala_ativa = $2 WHERE usuario_id = $1', [edu.id, B]);
-    for (const caminho of ['/x', API, SAUDE]) expect((await pedir(servidor, caminho, com(cookies.edu))).status, caminho).toBe(404);
+    for (const caminho of ['/x', `${API}?sala=${B}`, SAUDE]) expect((await pedir(servidor, caminho, com(cookies.edu))).status, caminho).toBe(404);
     expect(await trocarBytes(servidor, upgrade('/ws', `Cookie: ${cookies.edu}\r\n`))).toMatch(/^HTTP\/1\.1 404 /);
     expect(await pedir(servidor, '/x', com(cookies.edu, pagina))).toMatchObject({ status: 302, cabecalhos: { location: '/_plataforma/' } });
   });
 
-  it('a sala encerrada deixa de ser a ativa: a página leva à tela, e a API explica com 404', async () => {
+  it('a sala encerrada deixa de ser a ativa: a página leva ao início, e a API responde 404', async () => {
     const { servidor, cookies } = await montar();
     expect((await pedir(servidor, `${SALAS}/${A}`, { method: 'DELETE', ...com(cookies.ana) })).status).toBe(204);
-    const { status, texto } = await pedir(servidor, API, com(cookies.duda));
+    const { status, texto } = await pedir(servidor, `${API}?sala=${A}`, com(cookies.duda));
     expect({ status, dados: JSON.parse(texto) }).toEqual({
-      status: 404, dados: { erro: 'Esta sala foi encerrada, ou você não tem mais acesso a ela.' },
+      status: 404, dados: { erro: 'Sala não encontrada.' },
     });
     expect((await pedir(servidor, SAUDE, com(cookies.duda))).status).toBe(404);
     expect((await pedir(servidor, '/x', com(cookies.duda))).status).toBe(404);
@@ -1548,7 +1609,7 @@ describe('cada sala com seu dono', () => {
       id: A, projetoId: 'demo', projetoNome: 'Projeto Demonstração', estado: 'falhou', etapa: 'servicos', criadaEm: novaSala().criadaEm,
       usadaEm: expect.any(String), temposMs: {}, minha: true, comDadosFicticios: true, comDemonstracao: true, comAgente: true,
     });
-    expect(JSON.parse((await pedir(servidor, API, com(cookies.duda))).texto)).toEqual(dela);
+    expect(JSON.parse((await pedir(servidor, `${API}?sala=${A}`, com(cookies.duda))).texto)).toEqual({ ...dela, ativa: true });
     const criada = await abrirSala(servidor, 'demo', { cookie: cookies.edu });
     expect(Object.keys(JSON.parse(criada.texto)).sort()).toEqual(Object.keys(dela).sort());
     expect((await lerDe(cookies.ana)).find(({ id }: Sala) => id === A)).toMatchObject({
@@ -1569,7 +1630,7 @@ describe('cada sala com seu dono', () => {
   it('quem não tem projeto recebe a lista vazia', async () => {
     const gil = await novoCliente('gil', '');
     const servidor = await subir();
-    expect(JSON.parse((await pedir(servidor, SALAS, com(await novoCookie(gil.id, '')))).texto)).toEqual({ salas: [], projetos: [] });
+    expect(JSON.parse((await pedir(servidor, SALAS, com(await novoCookie(gil.id, '')))).texto)).toEqual({ salas: [], projetos: [], semVaga: false });
   });
 });
 
@@ -1631,7 +1692,7 @@ describe('pausa', () => {
     expect(await pedir(servidor, '/x.js')).toMatchObject({ status: 503, texto: '' });
     expect(await trocarBytes(servidor, upgrade('/ws', `Cookie: ${COOKIE}\r\n`))).toMatch(/^HTTP\/1\.1 503 /);
     expect(JSON.parse((await pedir(servidor, SAUDE)).texto)).toEqual({ pronta: false, pausada: true });
-    expect(JSON.parse((await pedir(servidor, API)).texto)).toMatchObject({ estado: 'pausada' });
+    expect(JSON.parse((await pedir(servidor, CONSULTA)).texto)).toMatchObject({ estado: 'pausada' });
     const { status: recusa, texto: motivo } = await postar(servidor, `${API}/chat?sala=${ID}`, '{"texto":"oi"}');
     expect([recusa, motivo]).toEqual([409, expect.stringContaining('pausada')]);
   });
@@ -1642,12 +1703,12 @@ describe('pausa', () => {
     const { status, texto } = await pedir(servidor, '/clientes', { headers: { cookie: COOKIE, ...pagina } });
     expect(status).toBe(503);
     expect(texto).toContain(MENSAGEM);
-    expect(texto).toContain('<a href="/_plataforma/">');
+    expect(texto).toContain(`<a href="/_plataforma/sala.html?sala=${ID}" target="_top">`);
     expect(texto).toContain('data-estado="desligada"');
     expect(texto).not.toMatch(/Continuar|<button/);
     expect(await trocarBytes(servidor, upgrade('/ws', `Cookie: ${COOKIE}\r\n`))).toMatch(/^HTTP\/1\.1 503 /);
     expect(JSON.parse((await pedir(servidor, SAUDE)).texto)).toEqual({ pronta: false, desligada: true });
-    expect(JSON.parse((await pedir(servidor, API)).texto)).toMatchObject({ estado: 'desligada' });
+    expect(JSON.parse((await pedir(servidor, CONSULTA)).texto)).toMatchObject({ estado: 'desligada' });
     for (const [caminho, corpo] of [[RETOMAR], [`${API}/chat?sala=${ID}`, '{"texto":"oi"}']] as const) {
       const recusa = await postar(servidor, caminho, corpo);
       expect([recusa.status, JSON.parse(recusa.texto)]).toEqual([409, { erro: MENSAGEM }]);
@@ -1695,7 +1756,7 @@ describe('pausa', () => {
 
   it('conta como uso entrar, retomar, pedir ao agente e o aviso da tela; consultar e carregar a aplicação, não', async () => {
     const { servidor, usos } = await montar();
-    for (const caminho of [API, SAUDE, SALAS, `${API}/demonstracao?sala=${ID}`]) await pedir(servidor, caminho);
+    for (const caminho of [CONSULTA, SAUDE, SALAS, `${API}/demonstracao?sala=${ID}`]) await pedir(servidor, caminho);
     await pedir(servidor, `${API}/chat/eventos?sala=${ID}`, { method: 'HEAD' });
     await (await abrirConexoes(servidor, COOKIE)).conferirAberta();
     expect(usos).toEqual([]);

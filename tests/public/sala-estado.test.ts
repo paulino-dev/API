@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { avisoDaConsulta, convidar, etapaAparece, nomeDaTela } from '../../public/sala-estado.js';
+import { avisoDaConsulta, enderecoDaSala, etapaAparece, idDaSala, nomeDaTela } from '../../public/sala-estado.js';
 
 const SEM_CONEXAO = 'Sem conexão com a plataforma. Tentando de novo…';
 
@@ -27,7 +27,7 @@ describe('nomeDaTela', () => {
     expect(nomeDaTela(undefined, 'Erro interno.')).toBe('indisponivel');
   });
 
-  it('sem sala, com ou sem falha na consulta: semSala', () => {
+  it('sala que não está disponível, com ou sem falha na consulta: semSala', () => {
     expect(nomeDaTela(null, '')).toBe('semSala');
     expect(nomeDaTela(null, 'Erro interno.')).toBe('semSala');
   });
@@ -42,30 +42,14 @@ describe('nomeDaTela', () => {
   });
 });
 
-describe('convidar', () => {
-  const projetos = [{ id: 'a', nome: 'A' }, { id: 'b', nome: 'B' }];
-
-  it('sem projeto e sem sala, diz com quem falar', () => {
-    expect(convidar({ salas: [], projetos: [] })).toEqual({ estado: 'Você ainda não tem projeto. Fale com a equipe.' });
+describe('o endereço da sala', () => {
+  it('leva o id, e o devolve', () => {
+    expect(enderecoDaSala('0a1b2c3d')).toBe('/_plataforma/sala.html?sala=0a1b2c3d');
+    expect(idDaSala('?sala=0a1b2c3d&x=1')).toBe('0a1b2c3d');
   });
 
-  it('com projeto, abre uma do primeiro', () => {
-    expect(convidar({ salas: [], projetos })).toEqual({ botao: 'Abrir sala', projetoId: 'a' });
-  });
-
-  it('com uma sala dela aberta, volta à usada por último, mesmo sem projeto; a dos outros e a que falhou não contam', () => {
-    const salas = [
-      { id: '1', minha: false, estado: 'pronta' }, { id: '2', minha: true, estado: 'falhou' },
-      { id: '3', minha: true, estado: 'pausada' }, { id: '4', minha: true, estado: 'pronta' },
-    ];
-    expect(convidar({ salas, projetos: [] })).toEqual({ botao: 'Entrar na sala', salaId: '3' });
-    expect(convidar({ salas: salas.slice(0, 2), projetos })).toEqual({ botao: 'Abrir sala', projetoId: 'a' });
-  });
-
-  it('a desligada, que só pode ser encerrada, fica por último', () => {
-    const salas = [{ id: '1', minha: true, estado: 'desligada' }, { id: '2', minha: true, estado: 'pausada' }];
-    expect(convidar({ salas, projetos })).toEqual({ botao: 'Entrar na sala', salaId: '2' });
-    expect(convidar({ salas: salas.slice(0, 1), projetos })).toEqual({ botao: 'Entrar na sala', salaId: '1' });
+  it.each(['', '?sala=', '?sala=0A1B2C3D', '?sala=0a1b2c3', '?sala=0a1b2c3d4', '?sala=../../x', '?sala=0a1b2c3d%0A', '?outra=0a1b2c3d'])('"%s" não é de sala nenhuma', (consulta) => {
+    expect(idDaSala(consulta)).toBeUndefined();
   });
 });
 

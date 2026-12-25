@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Suas salas</title>
+<link rel="stylesheet" href="/_plataforma/comum.css">
+<style>
+main { max-width: 46rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
+h1 { font-size: 1.5rem; line-height: 1.3; }
+h2 { font-size: 1.125rem; line-height: 1.3; }
+main > p:not(:empty) { margin-top: 0.75rem; }
+.suave { color: var(--texto-suave); }
+
+.salas { margin-top: 1rem; padding: 0; list-style: none; border-top: 1px solid var(--linha); }
+.salas li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.25rem 1rem; padding: 1rem 0; border-bottom: 1px solid var(--linha); }
+.salas h2 { overflow-wrap: anywhere; }
+.situacao::before { content: ''; display: inline-block; width: 0.625rem; height: 0.625rem; margin-right: 0.5rem; border-radius: 50%; background: var(--texto-suave); }
+[data-estado='criando'] .situacao::before { background: var(--destaque); }
+[data-estado='pronta'] .situacao::before { background: var(--bom); }
+[data-estado='falhou'] .situacao::before { background: var(--ruim); }
+.uso, .para-equipe { font-size: 0.875rem; color: var(--texto-suave); overflow-wrap: anywhere; }
+.motivo { max-height: 12rem; margin-top: 0.5rem; padding: 0.75rem; overflow: auto; font: 0.8125rem/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--fundo-do-bloco); border: 1px solid var(--linha); border-radius: 4px; }
+.acoes { display: flex; flex-direction: column; gap: 0.5rem; }
+
+.abertura { display: grid; justify-items: start; gap: 0.75rem; margin-top: 2rem; }
+.abertura label { display: block; margin-bottom: 0.25rem; font-size: 0.875rem; font-weight: 600; }
+.abertura select { width: 100%; min-height: 2.75rem; padding: 0.5rem 0.75rem; font: inherit; color: var(--texto); background: var(--fundo); border: 1px solid var(--borda-do-botao); border-radius: 4px; }
+#escolha { width: min(24rem, 100%); }
+
+@media (max-width: 560px) {
+  .salas li { grid-template-columns: minmax(0, 1fr); gap: 0.75rem; }
+}
+</style>
+</head>
+<body>
+<header class="cabecalho" id="cabecalho"></header>
+<main hidden>
+  <h1 id="titulo" tabindex="-1">Suas salas</h1>
+  <p class="suave" id="aviso" role="status"></p>
+  <p id="andamento" role="status"></p>
+  <p class="erro" id="erro" role="alert"></p>
+  <p id="mensagem">Consultando as suas salas…</p>
+  <ul class="salas" id="salas" role="list" aria-labelledby="titulo" hidden></ul>
+  <form class="abertura" id="abertura" aria-labelledby="titulo-da-abertura" hidden>
+    <h2 id="titulo-da-abertura">Abrir uma sala nova</h2>
+    <p id="unico"></p>
+    <div id="escolha">
+      <label for="projeto">Projeto</label>
+      <select id="projeto"></select>
+    </div>
+    <p id="vagas"></p>
+    <button class="principal" id="abrir" aria-describedby="vagas">Abrir sala</button>
+  </form>
+  <p class="so-leitor" id="anuncio" role="status"></p>
+</main>
+<dialog id="confirmacao" aria-labelledby="titulo-da-confirmacao" aria-describedby="texto-da-confirmacao">
+  <h2 id="titulo-da-confirmacao">Encerrar a sala?</h2>
+  <p id="texto-da-confirmacao">Tudo o que foi feito nesta sala se perde. Não é possível desfazer.</p>
+  <form method="dialog">
+    <button value="cancelar" autofocus>Cancelar</button>
+    <button value="encerrar" class="principal">Encerrar sala</button>
+  </form>
+</dialog>
+<script type="module" src="/_plataforma/inicio.js"></script>
+</body>
+</html>

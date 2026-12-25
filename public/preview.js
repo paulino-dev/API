@@ -71,7 +71,7 @@ function desistirSemSessao() {
   if (paginaDeEspera) location.reload(); // aqui não há mais nada a fazer: leva logo à entrada
 }
 
-/** A sala foi encerrada, ou a pessoa perdeu o acesso: a plataforma leva a página à tela que explica. */
+/** A sala foi encerrada, ou a pessoa perdeu o acesso: a plataforma leva a página ao início. */
 function sairDaSala() {
   bloqueada = true;
   esconderAviso();

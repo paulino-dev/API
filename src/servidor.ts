@@ -34,7 +34,7 @@ export interface DependenciasDoServidor {
 }
 
 const PREFIXO = '/_plataforma/';
-const PAGINA_INICIAL = 'sala.html';
+const PAGINA_INICIAL = 'inicio.html';
 const ENTRADA = 'entrar.html';
 // O que a tela de entrada carrega. Todo o resto, inclusive os outros arquivos, exige sessão.
 const ARQUIVOS_LIVRES = new Set([ENTRADA, 'entrar-na-plataforma.js', 'volta.js']);

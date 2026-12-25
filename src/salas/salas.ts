@@ -89,12 +89,15 @@ interface Linha {
   gastoUsd: string;
 }
 
+interface Consulta { panorama: Promise<Panorama>; inicio: number; venceEm: number }
+
 interface Operacao { fim: Promise<void>; desistir(): void }
 
 const PRAZO_DA_CONSULTA_MS = 10_000;
 // A tela espera 120 s pelo encerramento, que ainda precisa remover a VM.
 const PRAZO_PARA_GUARDAR_MS = 75_000;
 const LIMITE_COM_A_PARADA = 4 / 3; // do prazo: 100 s, se a VM ainda estava sendo parada
+const VALIDADE_DO_INICIO_MS = 2000;
 const SEM_DONO = 'sem dono';
 
 /** De quem é cada sala. O Incus diz o estado e as etapas; o banco, o dono, o projeto, o teto, o gasto e o último uso. */
@@ -114,6 +117,7 @@ export class Salas {
   // O valor é quando a mudança terminou, em `relogio`, que conta também o começo das consultas.
   private readonly mudancas = new Map<string, number | undefined>();
   private relogio = 0;
+  private recente?: Consulta; // a que as páginas de início dividem
 
   constructor(private readonly d: DependenciasDasSalas) {}
 
@@ -137,6 +141,7 @@ export class Salas {
       }
     } finally {
       this.reservando.delete(id);
+      this.recente = undefined;
     }
     const [linha] = await this.lerAbertas('salas.id = $1', [id]);
     if (!linha) throw new ErroDeAcesso(SALA_NAO_ENCONTRADA); // encerrada enquanto abria
@@ -152,7 +157,28 @@ export class Salas {
 
   /** As do usuário, da usada por último à mais antiga; o administrador vê todas, com as sem dono no fim. */
   async listar(usuario: Usuario): Promise<SalaDoUsuario[]> {
-    const { salas } = await this.consultar();
+    return this.asDoUsuario(usuario, await this.consultar());
+  }
+
+  /** O que a página de início mostra. Ela fica aberta e se atualiza sozinha: uma consulta ao Incus serve a todas por 2 s. */
+  async inicio(usuario: Usuario): Promise<{ salas: SalaDoUsuario[]; semVaga: boolean }> {
+    if (!this.recente || performance.now() >= this.recente.venceEm) {
+      const nova: Consulta = { inicio: this.relogio, panorama: this.consultar(), venceEm: Infinity };
+      this.recente = nova;
+      nova.panorama.then(
+        () => (nova.venceEm = performance.now() + VALIDADE_DO_INICIO_MS),
+        () => { if (this.recente === nova) this.recente = undefined; },
+      );
+    }
+    const consulta = this.recente;
+    const panorama = await consulta.panorama;
+    const [salas, haVaga] = await Promise.all([
+      this.asDoUsuario(usuario, panorama), this.haVaga(this.d.banco, panorama, consulta.inicio),
+    ]);
+    return { salas, semVaga: !haVaga };
+  }
+
+  private async asDoUsuario(usuario: Usuario, { salas }: Panorama): Promise<SalaDoUsuario[]> {
     const administrador = usuario.papel === 'administrador';
     const linhas = await this.lerAbertas('($1 OR salas.usuario_id = $2)', [administrador, usuario.id]);
     const porId = new Map(salas.map(({ sala }) => [sala.id, sala]));
@@ -323,7 +349,7 @@ export class Salas {
     if (estado !== 'pausada') throw new ErroDeEstado();
     try {
       await this.comTrava(async (banco) => {
-        await this.exigirVaga(banco, panorama, inicio, id);
+        if (!(await this.haVaga(banco, panorama, inicio, id))) throw new ErroDeCapacidade();
         this.mudancas.set(id, undefined);
       });
       desistir.throwIfAborted();
@@ -384,6 +410,7 @@ export class Salas {
       return await vez;
     } finally {
       if (this.operacoes.get(id) === operacao) this.operacoes.delete(id);
+      this.recente = undefined;
     }
   }
 
@@ -420,7 +447,7 @@ export class Salas {
 
   private async reservar(id: string, projeto: Projeto, usuario: Usuario, panorama: Panorama, inicio: number): Promise<void> {
     await this.comTrava(async (banco) => {
-      await this.exigirVaga(banco, panorama, inicio);
+      if (!(await this.haVaga(banco, panorama, inicio))) throw new ErroDeCapacidade();
       await banco.consultar(
         'INSERT INTO salas (id, projeto_id, usuario_id, branch, teto_usd, modelo) VALUES ($1, $2, $3, $4, $5, $6)',
         [id, projeto.id, usuario.id, projeto.branch, projeto.tetoPorSalaUsd, projeto.modelo],
@@ -437,7 +464,7 @@ export class Salas {
   }
 
   /** `inicio`: antes de consultar o panorama. `retomada`: a sala que quer a vaga, e que já conta no total. */
-  private async exigirVaga(banco: Banco, panorama: Panorama, inicio: number, retomada?: string): Promise<void> {
+  private async haVaga(banco: Banco, panorama: Panorama, inicio: number, retomada?: string): Promise<boolean> {
     const { ativas, total } = this.d.limites;
     const comEstado = new Map(panorama.salas.map(({ sala }) => [sala.id, sala.estado]));
     const existentes = idsDe(panorama);
@@ -446,7 +473,7 @@ export class Salas {
     const mudou = (id: string) => this.mudancas.has(id) && (this.mudancas.get(id) ?? Infinity) > inicio;
     // Sem estado: reservada, ou sendo criada ou removida no Incus.
     const emUso = ocupam.filter((id) => id !== retomada && (['criando', 'pronta', undefined].includes(comEstado.get(id)) || mudou(id)));
-    if (emUso.length >= ativas || (retomada === undefined && ocupam.length >= total)) throw new ErroDeCapacidade();
+    return emUso.length < ativas && (retomada !== undefined || ocupam.length < total);
   }
 
   private async fechar(ids: string[]): Promise<void> {

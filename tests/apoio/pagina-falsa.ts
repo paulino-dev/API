@@ -26,7 +26,17 @@ export class NoFalso {
       ouvinte({ type: tipo, target: this, isTrusted: true, preventDefault() {}, composedPath: () => [this], ...campos });
     }
   }
-  append(...nos: NoFalso[]) { for (const no of nos) if (no instanceof NoFalso) { no.pai = this; this.filhos.push(no); } }
+  append(...nos: (NoFalso | string)[]) {
+    for (const no of nos) {
+      if (typeof no === 'string') this.textContent += no;
+      if (!(no instanceof NoFalso)) continue;
+      if (no.pai) no.remove(); // como no navegador, muda de lugar
+      no.pai = this;
+      this.filhos.push(no);
+    }
+  }
+  get children() { return this.filhos; }
+  get isConnected(): boolean { return this.pai ? this.pai.isConnected : 'id' in this || this.nome === 'body'; }
   remove() { this.pai?.filhos.splice(this.pai.filhos.indexOf(this), 1); this.pai = undefined; }
   replaceChildren(...nos: NoFalso[]) { this.filhos.splice(0); this.append(...nos); }
   querySelector(nome: string): NoFalso | null { return this.filhos.find((no) => no.nome === nome) ?? null; }
@@ -34,7 +44,7 @@ export class NoFalso {
   setAttribute(nome: string, valor: string) { this.atributos.set(nome, valor); }
   removeAttribute(nome: string) { this.atributos.delete(nome); }
   hasAttribute(nome: string) { return this.atributos.has(nome); }
-  focus() {}
+  focus() { (globalThis.document as unknown as NoFalso).activeElement = this; }
   close() {}
   showModal() {}
 }
@@ -42,7 +52,7 @@ export class NoFalso {
 type Resposta = { status?: number; dados?: unknown };
 
 /** Os globais do navegador, com os elementos que têm id em `html`. `responder` faz o papel da plataforma. */
-export function montarPagina(html: string, responder: (caminho: string, metodo: string) => Resposta) {
+export function montarPagina(html: string, responder: (caminho: string, metodo: string) => Resposta, search = '') {
   const elementos = new Map([...html.matchAll(/<(\w+)[^>]*\sid="([^"]+)"/g)].map(([, nome, id]) => [id!, new NoFalso(nome, { id })]));
   const principal = new NoFalso('main');
   const documento = new NoFalso('document', {
@@ -55,7 +65,7 @@ export function montarPagina(html: string, responder: (caminho: string, metodo: 
   documento.activeElement = documento.body;
   const janela = new NoFalso('window');
   janela.parent = janela;
-  const local = { origin: 'http://sala.invalid', pathname: '/', reload: vi.fn(), replace: vi.fn() };
+  const local = { origin: 'http://sala.invalid', pathname: '/', search, reload: vi.fn(), replace: vi.fn(), assign: vi.fn() };
   const pedidos: string[] = [];
   vi.stubGlobal('window', janela);
   vi.stubGlobal('document', documento);

@@ -544,6 +544,16 @@ describe('GerenteIncus: dados fictícios', () => {
 });
 
 describe('GerenteIncus: falhas na montagem', () => {
+  it('o motivo vai para o log: o cliente não o vê, e "Tentar de novo" apaga a sala', async () => {
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { criar, terminar } = montar({ interceptar: (a) => (a.at(-1) === 'esperar-banco' ? falha('porta em uso') : undefined) });
+    const { id } = await criar();
+    await terminar(id);
+    const linhas = registro.mock.calls.map(([texto, ...valores]) => format(texto, ...valores));
+    registro.mockRestore();
+    expect(linhas).toEqual([expect.stringMatching(new RegExp(`${id}.*esperar-banco[^]*porta em uso`))]);
+  });
+
   it('serviço que falha deixa a sala em falhou, com o comando e a saída de erro no motivo', async () => {
     const { criar, terminar, chamadas, instancias } = montar({
       interceptar: (a) => (a.at(-1) === 'esperar-banco' ? falha('banco recusou a conexão') : undefined),

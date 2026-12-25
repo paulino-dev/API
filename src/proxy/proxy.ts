@@ -42,8 +42,8 @@ ${TAG_DO_PREVIEW}
 const CONTINUAR = `<p id="estado" role="status">Sala pausada por falta de uso.</p>
 <button type="button" id="continuar">Continuar</button>
 <p id="erro" role="alert"></p>`;
-const ENCERRAR = `<p role="status">${SALA_DESLIGADA}</p>
-<a href="/_plataforma/">Ir para a sala</a>`;
+const encerrar = (salaId: string) => `<p role="status">${SALA_DESLIGADA}</p>
+<a href="/_plataforma/sala.html?sala=${salaId}" target="_top">Ir para a sala</a>`;
 
 /** Toma o lugar da aplicação. O id entra no HTML: só pode ser o de uma sala que existe. */
 const paginaDaParada = (salaId: string, estado: Parada) => `<!DOCTYPE html>
@@ -62,7 +62,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 </style>
 </head>
 <body data-sala="${salaId}" data-estado="${estado}">
-${estado === 'pausada' ? CONTINUAR : ENCERRAR}
+${estado === 'pausada' ? CONTINUAR : encerrar(salaId)}
 <script type="module" src="/_plataforma/pausada.js"></script>
 </body>
 </html>

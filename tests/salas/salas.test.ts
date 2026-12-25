@@ -225,6 +225,50 @@ describe('capacidade', () => {
   });
 });
 
+describe('o que a página de início mostra', () => {
+  const [A, B] = ['0000000a', '0000000b'];
+  it.each<[string, Partial<Limites>, Sala['estado'], boolean]>([
+    ['há vaga', { ativas: 2 }, 'pronta', false],
+    ['as ativas acabaram', { ativas: 1 }, 'pronta', true],
+    ['a pausada não ocupa vaga entre as ativas', { ativas: 1 }, 'pausada', false],
+    ['o total acabou', { total: 1 }, 'pausada', true],
+  ])('%s', async (_caso, limites, estado, semVaga) => {
+    const { salas } = montar(new GerenteFalso([novaSala({ id: A, estado })]), limites);
+    await inserirSala(A, bia); // de outra pessoa: a vaga é de todos
+    expect(await salas.inicio(ana)).toEqual({ salas: [], semVaga });
+    expect((await salas.inicio(bia)).salas).toMatchObject([{ id: A, estado }]);
+  });
+
+  it('consulta o Incus no máximo a cada 2 s, mas mostra logo o que mudou pela plataforma', async () => {
+    const gerente = new GerenteFalso([novaSala({ id: A }), novaSala({ id: B })], { host: '10.77.0.9', porta: 80 });
+    for (const id of [A, B]) await inserirSala(id, ana);
+    const { salas } = montar(gerente);
+    const estados = async () => (await salas.inicio(ana)).salas.map(({ id, estado }) => `${id} ${estado}`).sort();
+    await Promise.all([estados(), estados(), salas.inicio(bia)]);
+    expect(await estados()).toEqual([`${A} pronta`, `${B} pronta`]);
+    expect(gerente.consultas).toBe(1);
+    await salas.pausar(A);
+    expect(await estados()).toEqual([`${A} pausada`, `${B} pronta`]);
+    await salas.retomar(ana, A);
+    expect(await estados()).toEqual([`${A} pronta`, `${B} pronta`]);
+    await salas.encerrar(ana, B);
+    expect(await estados()).toEqual([`${A} pronta`]);
+    const { id } = await salas.abrir(ana, 'demo');
+    expect(await estados()).toEqual([`${A} pronta`, `${id} criando`].sort());
+    gerente.mudar(id, 'pronta'); // no Incus, sem passar por aqui
+    await vi.waitFor(async () => expect(await estados()).toContain(`${id} pronta`), 5000);
+  });
+
+  it('a consulta que falha não fica guardada', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const gerente = new GerenteFalso();
+    const { salas } = montar(gerente);
+    vi.spyOn(gerente, 'consultar').mockRejectedValueOnce(new Error('fora do ar'));
+    await expect(salas.inicio(ana)).rejects.toBeInstanceOf(ErroDeConsulta);
+    expect(await salas.inicio(ana)).toEqual({ salas: [], semVaga: false });
+  });
+});
+
 describe('acesso', () => {
   const ID = novaSala().id;
   let gerente: GerenteFalso;

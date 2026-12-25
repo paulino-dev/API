@@ -660,6 +660,8 @@ export class GerenteIncus implements GerenteDeSalas {
   private async registrarFalha(montagem: Montagem, erro: unknown): Promise<void> {
     if (montagem.cancelada) return;
     const falha = { estado: 'falhou', motivoDaFalha: resumirFalha(erro) } as const;
+    // Quem abriu a sala não vê o motivo, e ao tentar de novo a apaga.
+    console.error('A sala %s não pôde ser aberta: %s', montagem.sala.id, falha.motivoDaFalha);
     if (montagem.instanciaCriada) {
       try {
         await this.gravar(montagem, falha);

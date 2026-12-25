@@ -41,10 +41,11 @@ export function rotasDasSalas(d: DependenciasDasSalas, recurso: string, req: Inc
   return {
     'api/salas': {
       async GET() {
-        const [salas, projetos] = await Promise.all([d.salas.listar(usuario), d.projetos.doUsuario(usuario)]);
+        const [{ salas, semVaga }, projetos] = await Promise.all([d.salas.inicio(usuario), d.projetos.doUsuario(usuario)]);
         responderJson(res, 200, {
           salas: salas.map((sala) => paraTela(sala, usuario)),
           projetos: projetos.map(({ id, nome }) => ({ id, nome })),
+          semVaga,
         });
       },
       async POST() {
@@ -77,13 +78,14 @@ export function rotasDasSalas(d: DependenciasDasSalas, recurso: string, req: Inc
         },
       },
     }),
+    /** A que a tela mostra, que ela diz qual é. Responde o mesmo a todo id que não seja o de uma sala aberta da pessoa. */
     'api/sala': {
       async GET() {
-        if (salaAtiva === undefined) return responderJson(res, 200, null);
-        // O administrador obtém até a instância sem dono; a ativa precisa estar aberta também no banco.
-        const sala = (await d.salas.podeAcessar(usuario, salaAtiva)) && (await d.salas.obter(usuario, salaAtiva));
-        if (!sala) return recusar(404, SEM_ACESSO_A_ATIVA);
-        responderJson(res, 200, paraTela(sala, usuario));
+        const id = lerConsulta(req).get('sala') ?? '';
+        // O administrador obtém até a instância sem dono, em que não se entra: ela não está aberta no banco.
+        const sala = (await d.salas.podeAcessar(usuario, id)) && (await d.salas.obter(usuario, id));
+        if (!sala) return recusar(404, SALA_NAO_ENCONTRADA);
+        responderJson(res, 200, { ...paraTela(sala, usuario), ativa: id === salaAtiva });
       },
     },
     /** A pessoa mexeu na tela ou na aplicação. Quem avisa diz de que sala é: a sessão pode ter entrado em outra. */

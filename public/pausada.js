@@ -21,7 +21,7 @@ async function retomar() {
     const resposta = await fetch(`${API}/salas/${document.body.dataset.sala}/retomar`, {
       method: 'POST', signal: AbortSignal.timeout(LIMITE_DA_RETOMADA_MS),
     });
-    // 401 e 404: a sessão ou a sala acabou, e a plataforma leva a página à tela que explica.
+    // 401 e 404: a sessão ou a sala acabou, e a plataforma leva a página ao início.
     if (resposta.ok || [401, 404].includes(resposta.status)) return location.reload();
     motivo = (await resposta.json().catch(() => undefined))?.erro;
   } catch {

@@ -5,50 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <meta name="color-scheme" content="light dark">
 <title>Sala</title>
+<link rel="stylesheet" href="/_plataforma/comum.css">
 <style>
-:root {
-  color-scheme: light dark;
-  --fundo: #ffffff;
-  --fundo-do-preview: #eef0f3;
-  --fundo-do-bloco: #f4f5f7;
-  --texto: #1c2430;
-  --texto-suave: #56606e;
-  --linha: #d5d9e0;
-  --borda-do-botao: #7b8594;
-  --destaque: #1d5a9e;
-  --sobre-destaque: #ffffff;
-  --bom: #1b7a43;
-  --ruim: #b3261e;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --fundo: #181c22;
-    --fundo-do-preview: #101317;
-    --fundo-do-bloco: #101317;
-    --texto: #e6e9ee;
-    --texto-suave: #a3adbb;
-    --linha: #333a45;
-    --borda-do-botao: #7b8594;
-    --destaque: #8fc0f5;
-    --sobre-destaque: #0f1f31;
-    --bom: #6fcf97;
-    --ruim: #ff9d94;
-  }
-}
-* { box-sizing: border-box; }
-[hidden] { display: none !important; }
-body {
-  margin: 0;
-  height: 100vh;
-  height: var(--altura, 100dvh);
-  display: grid;
-  grid-template-columns: 380px minmax(0, 1fr);
-  font: 1rem/1.5 system-ui, sans-serif;
-  color: var(--texto);
-  background: var(--fundo);
-}
-h1, h2, p, ol, ul, pre { margin: 0; }
-:focus-visible { outline: 3px solid var(--destaque); outline-offset: 2px; }
+body { height: 100vh; height: var(--altura, 100dvh); display: flex; flex-direction: column; }
+.quadro { flex: 1; min-height: 0; display: grid; grid-template-columns: 380px minmax(0, 1fr); }
 
 .painel {
   position: relative;
@@ -106,32 +66,15 @@ h1 { font-size: 0.875rem; font-weight: 600; color: var(--texto-suave); }
   border: 1px solid var(--linha);
   border-radius: 4px;
 }
-.erro { color: var(--ruim); }
 .conexao { font-size: 0.875rem; color: var(--texto-suave); }
 .conexao:empty { position: absolute; } /* continua na página, para ser anunciado, sem ocupar espaço */
 
-button {
-  min-height: 2.75rem;
-  padding: 0.5rem 1rem;
-  font: inherit;
-  font-weight: 600;
-  color: var(--texto);
-  background: transparent;
-  border: 1px solid var(--borda-do-botao);
-  border-radius: 4px;
-  cursor: pointer;
-}
-button:hover:enabled { background: var(--fundo-do-bloco); }
-button.principal { color: var(--sobre-destaque); background: var(--destaque); border-color: var(--destaque); }
-button.principal:hover:enabled { background: color-mix(in srgb, var(--destaque) 88%, var(--texto)); }
-button:disabled { opacity: 0.6; cursor: default; }
-.painel > button { align-self: flex-start; }
-#sair { position: absolute; top: 0.5rem; right: 0.5rem; padding: 0.5rem 0.75rem; font-size: 0.875rem; color: var(--texto-suave); border-color: transparent; }
+.painel > :is(button, .botao) { align-self: flex-start; }
 
 /* Com a sala pronta, o espaço é do chat e da aplicação: a identificação, o estado e o botão dividem duas linhas. */
 [data-estado='pronta'] .painel {
   display: grid;
-  grid-template: repeat(5, auto) minmax(0, 1fr) / auto minmax(0, 1fr) auto auto;
+  grid-template: repeat(5, auto) minmax(0, 1fr) / auto minmax(0, 1fr) auto;
   gap: 0;
   padding: 0;
   overflow: hidden;
@@ -156,8 +99,7 @@ button:disabled { opacity: 0.6; cursor: default; }
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-[data-estado='pronta'] #encerrar { grid-area: 1 / 3 / 3 / 4; align-self: center; margin: 0.5rem 0 0.5rem 0.5rem; padding: 0.5rem 0.75rem; font-size: 0.875rem; }
-[data-estado='pronta'] #sair { position: static; grid-area: 1 / 4 / 3 / 5; align-self: center; margin-right: 0.25rem; }
+[data-estado='pronta'] #encerrar { grid-area: 1 / 3 / 3 / 4; align-self: center; margin: 0.5rem 1rem 0.5rem 0.5rem; padding: 0.5rem 0.75rem; font-size: 0.875rem; }
 [data-estado='pronta'] #erro { grid-row: 3; padding: 0 1rem 0.5rem; }
 [data-estado='pronta'] #conexao:not(:empty) { grid-row: 4; padding: 0 1rem 0.5rem; }
 
@@ -274,23 +216,10 @@ textarea::placeholder { color: var(--texto-suave); opacity: 1; }
 /* A página da aplicação pode não definir o próprio fundo, contando com o branco do navegador. */
 iframe { width: 100%; height: 100%; border: 0; color-scheme: light; background: #fff; }
 
-dialog {
-  width: min(26rem, calc(100vw - 2rem));
-  padding: 1.5rem;
-  color: var(--texto);
-  background: var(--fundo);
-  border: 1px solid var(--linha);
-  border-radius: 6px;
-}
-dialog::backdrop { background: rgb(0 0 0 / 50%); }
-dialog h2 { font-size: 1.125rem; }
-dialog p { margin: 0.5rem 0 1.5rem; }
-dialog form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.75rem; }
-
-.so-leitor, [data-estado='pronta'] h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+[data-estado='pronta'] h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 @media (max-width: 760px) {
-  body { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+  .quadro { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
   .painel {
     gap: 0.75rem;
     max-height: 75vh;
@@ -300,7 +229,6 @@ dialog form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.
     border-bottom: 1px solid var(--linha);
   }
   .projeto { font-size: 1.125rem; }
-  #sair { top: 0; }
   .demonstracao summary { min-height: 2.75rem; padding-block: 0.6875rem; }
   .credencial button { min-height: 2.75rem; }
   .etapas li { padding: 0.375rem 0; }
@@ -316,6 +244,8 @@ dialog form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.
 </style>
 </head>
 <body data-vista="conversa">
+<header class="cabecalho" id="cabecalho"></header>
+<div class="quadro">
 <main class="painel" hidden>
   <h1>Sala</h1>
   <div id="identificacao">
@@ -327,8 +257,8 @@ dialog form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.
   <pre class="motivo" id="motivo" tabindex="0" role="region" aria-label="Motivo da falha"></pre>
   <p class="erro" id="erro" role="alert"></p>
   <button type="button" class="principal" id="abrir"></button>
+  <a class="botao principal" id="ver-salas" href="/_plataforma/" hidden>Ver suas salas</a>
   <button type="button" id="encerrar">Encerrar sala</button>
-  <button type="button" id="sair">Sair</button>
   <p class="conexao" id="conexao" role="status"></p>
   <div class="vistas" id="vistas" role="group" aria-label="O que mostrar" hidden>
     <button type="button" id="ver-conversa" aria-pressed="true">Conversa</button>
@@ -381,6 +311,7 @@ dialog form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.
   </div>
   <p id="sem-preview"></p>
 </section>
+</div>
 <dialog id="confirmacao" aria-labelledby="titulo-da-confirmacao" aria-describedby="texto-da-confirmacao">
   <h2 id="titulo-da-confirmacao">Encerrar a sala?</h2>
   <p id="texto-da-confirmacao">A aplicação sai do ar e tudo o que foi feito nesta sala se perde. Não é possível desfazer.</p>

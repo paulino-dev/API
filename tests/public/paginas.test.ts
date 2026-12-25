@@ -13,11 +13,15 @@ afterEach(() => {
 });
 const passar = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 const MINUTO = 60_000;
+type Respostas = Record<string, { status?: number; dados?: unknown }>;
+const NAO_ENCONTRADA = { status: 404, dados: { erro: 'Sala não encontrada.' } };
+const INDISPONIVEL = 'Esta sala não está disponível. Ela pode ter sido encerrada.';
 
 describe('sala.js', () => {
-  async function abrir(estado = 'pronta') {
-    const sala = { id: '0a1b2c3d', projetoId: 'demo', projetoNome: 'Demo', estado, temposMs: {} };
-    const pagina = montarPagina(lerPublico('sala.html'), (caminho) => (caminho === 'sala' ? { dados: sala } : { status: 204 }));
+  async function abrir(estado = 'pronta', { consulta = '?sala=0a1b2c3d', respostas = {} }: { consulta?: string; respostas?: Respostas } = {}) {
+    const sala: Record<string, unknown> = { id: '0a1b2c3d', projetoId: 'demo', projetoNome: 'Demo', estado, temposMs: {}, ativa: true };
+    const pagina = montarPagina(lerPublico('sala.html'), (caminho, metodo) => respostas[`${metodo} ${caminho}`]
+      ?? (caminho === 'sala?sala=0a1b2c3d' ? { dados: sala } : { status: 204 }), consulta);
     await import('../../public/sala.js');
     await passar();
     const quadro = () => pagina.elemento('preview').querySelector('iframe');
@@ -82,6 +86,219 @@ describe('sala.js', () => {
     elemento('abrir').emitir('click');
     await passar();
     expect(pedidos).toContain('POST salas/0a1b2c3d/retomar');
+  });
+
+  it('entra na sala do endereço uma vez, e é sempre ela que consulta', async () => {
+    const { pedidos, elemento } = await abrir();
+    await passar(12_000);
+    expect(pedidos.filter((pedido) => pedido.includes('entrar'))).toEqual(['POST salas/0a1b2c3d/entrar']);
+    expect(pedidos.indexOf('POST salas/0a1b2c3d/entrar')).toBeLessThan(pedidos.indexOf('GET sala?sala=0a1b2c3d'));
+    expect(pedidos.filter((pedido) => pedido === 'GET sala?sala=0a1b2c3d')).toHaveLength(3);
+    expect(elemento('estado').textContent).toBe('Pronta');
+  });
+
+  it.each<[string, string, Respostas]>([
+    ['sem id', '', {}],
+    ['com id inválido', '?sala=../x', {}],
+    ['de sala encerrada ou de outra pessoa', '?sala=0a1b2c3d', { 'POST salas/0a1b2c3d/entrar': NAO_ENCONTRADA }],
+  ])('%s: a mesma mensagem, com o caminho para o início, e não insiste', async (_caso, consulta, respostas) => {
+    const { elemento, pedidos, quadro } = await abrir('pronta', { consulta, respostas });
+    expect(elemento('estado').textContent).toBe(INDISPONIVEL);
+    expect([elemento('ver-salas').hidden, elemento('abrir').hidden, elemento('encerrar').hidden, elemento('erro').hidden]).toEqual([false, true, true, true]);
+    expect(quadro()).toBeNull();
+    const antes = pedidos.length;
+    await passar(30_000);
+    expect(pedidos).toHaveLength(antes);
+  });
+
+  it('a que acaba com a tela aberta passa à mesma mensagem', async () => {
+    const respostas: Respostas = {};
+    const { elemento } = await abrir('pronta', { respostas });
+    respostas['GET sala?sala=0a1b2c3d'] = NAO_ENCONTRADA;
+    await passar(5000);
+    expect(elemento('estado').textContent).toBe(INDISPONIVEL);
+  });
+
+  it('a sessão entrou em outra sala: esta avisa, tira a aplicação e volta a pedido, sem trocar de sala sozinha', async () => {
+    const { elemento, sala, quadro, pedidos } = await abrir();
+    sala.ativa = false;
+    await passar(5000);
+    expect([elemento('estado').textContent, elemento('abrir').textContent]).toEqual(['Você abriu outra sala neste navegador.', 'Voltar para esta']);
+    expect(quadro()).toBeNull();
+    expect(pedidos.filter((pedido) => pedido.includes('entrar'))).toHaveLength(1);
+    elemento('abrir').emitir('click');
+    sala.ativa = true;
+    await passar();
+    expect(pedidos.filter((pedido) => pedido.includes('entrar'))).toHaveLength(2);
+    expect(elemento('estado').textContent).toBe('Pronta');
+  });
+
+  it('encerrar é da sala do endereço, e leva ao início', async () => {
+    const { elemento, pedidos, local } = await abrir();
+    elemento('confirmacao').returnValue = 'encerrar';
+    elemento('confirmacao').emitir('close');
+    await passar();
+    expect(pedidos).toContain('DELETE salas/0a1b2c3d');
+    expect(local.replace).toHaveBeenCalledExactlyOnceWith('/_plataforma/');
+  });
+
+  it('falhou: "Tentar de novo" encerra, abre outra e vai para ela; sem vaga, diz o motivo e o caminho', async () => {
+    const respostas: Respostas = { 'POST salas': { dados: { id: 'bbbbbbb2' } } };
+    const { elemento, pedidos, local } = await abrir('falhou', { respostas });
+    expect(elemento('estado').textContent).toBe('Não foi possível abrir a sala. Tente de novo ou fale com a equipe.');
+    expect(elemento('motivo').hidden).toBe(true);
+    elemento('abrir').emitir('click');
+    await passar();
+    expect(pedidos.filter((pedido) => /^(DELETE|POST salas$)/.test(pedido))).toEqual(['DELETE salas/0a1b2c3d', 'POST salas']);
+    expect(local.replace).toHaveBeenCalledExactlyOnceWith('/_plataforma/sala.html?sala=bbbbbbb2');
+
+    vi.resetModules();
+    const semVaga = await abrir('falhou', { respostas: { 'POST salas': { status: 409, dados: { erro: 'Sem vaga.' } } } });
+    semVaga.elemento('abrir').emitir('click');
+    await passar();
+    expect([semVaga.elemento('erro').textContent, semVaga.elemento('estado').textContent]).toEqual(['Sem vaga.', INDISPONIVEL]);
+    expect(semVaga.elemento('ver-salas').hidden).toBe(false);
+  });
+
+  it('a sessão que acabou leva à entrada, com a volta para esta sala', async () => {
+    const { local } = await abrir('pronta', { respostas: { 'POST salas/0a1b2c3d/entrar': { status: 401, dados: { erro: 'x' } } } });
+    expect(local.replace).toHaveBeenCalledWith(`/_plataforma/entrar.html?volta=${encodeURIComponent('/?sala=0a1b2c3d')}`);
+  });
+});
+
+describe('inicio.js', () => {
+  const PROJETOS = [{ id: 'demo', nome: 'Demo' }, { id: 'b', nome: '<b>Outro</b>' }];
+  const daPessoa = (id: string, estado: string) => ({ id, projetoId: 'demo', projetoNome: 'Demo', estado, usadaEm: '', minha: true });
+  async function abrir(salas: ReturnType<typeof daPessoa>[] = [], outros: Record<string, unknown> = {}, respostas: Respostas = {}) {
+    const dados = { salas, projetos: PROJETOS.slice(0, 1), semVaga: false, ...outros };
+    const pagina = montarPagina(lerPublico('inicio.html'), (caminho, metodo) => respostas[`${metodo} ${caminho}`]
+      ?? (caminho === 'salas' && metodo === 'GET' ? { dados } : caminho === 'sessao' && metodo === 'GET' ? { dados: { nome: 'Ana', papel: 'cliente' } } : { status: 204 }));
+    await import('../../public/inicio.js');
+    await passar();
+    const linhas = () => pagina.elemento('salas').children;
+    const botoes = (i = 0): NoFalso[] => linhas()[i]!.children[1]!.children;
+    return { ...pagina, dados, respostas, linhas, botoes };
+  }
+
+  it('mostra a pessoa e as salas dela, e cada uma leva ao próprio endereço, sem entrar sozinha', async () => {
+    const { elemento, linhas, botoes, pedidos, local } = await abrir([daPessoa('0a1b2c3d', 'pronta')]);
+    const [navegacao, nome, sair] = elemento('cabecalho').children;
+    expect([navegacao!.children[0]!.href, nome!.textContent, sair!.textContent]).toEqual(['/_plataforma/', 'Ana', 'Sair']);
+    expect(linhas()).toHaveLength(1);
+    expect([botoes()[0]!.nome, botoes()[0]!.textContent, botoes()[0]!.href]).toEqual(['a', 'Entrar', '/_plataforma/sala.html?sala=0a1b2c3d']);
+    expect([local.assign.mock.calls, local.replace.mock.calls]).toEqual([[], []]);
+    expect(pedidos.sort()).toEqual(['GET salas', 'GET sessao']);
+  });
+
+  it('muda sozinha quando a sala termina de abrir, no mesmo elemento, e avisa o leitor de tela', async () => {
+    const { elemento, dados, linhas, botoes, documento, pedidos } = await abrir([daPessoa('0a1b2c3d', 'criando')]);
+    const [linha, botao] = [linhas()[0], botoes()[0]];
+    botao!.focus();
+    dados.salas = [daPessoa('0a1b2c3d', 'pronta')];
+    await passar(3000);
+    expect([linhas()[0] === linha, botoes()[0] === botao, documento.activeElement === botao]).toEqual([true, true, true]);
+    expect(linha!.dataset.estado).toBe('pronta');
+    expect(elemento('anuncio').textContent).toBe('Demo: Pronta para usar.');
+    pedidos.splice(0);
+    documento.hidden = true;
+    await passar(60_000);
+    expect(pedidos.length).toBeLessThanOrEqual(1); // a que já estava marcada
+  });
+
+  it('"Continuar" retoma e entra; se não der, mostra o motivo e deixa tentar de novo', async () => {
+    const recusa = { status: 409, dados: { erro: 'Não há capacidade.' } };
+    const { elemento, botoes, local, pedidos, respostas } = await abrir([daPessoa('0a1b2c3d', 'pausada')], {}, { 'POST salas/0a1b2c3d/retomar': recusa });
+    expect(botoes().map(({ textContent }) => textContent)).toEqual(['Continuar']);
+    botoes()[0]!.emitir('click');
+    expect([botoes()[0]!.disabled, elemento('andamento').textContent]).toEqual([true, 'Retomando a sala…']);
+    await passar();
+    expect([elemento('erro').textContent, botoes()[0]!.disabled, local.assign.mock.calls]).toEqual(['Não há capacidade.', false, []]);
+    delete respostas['POST salas/0a1b2c3d/retomar'];
+    botoes()[0]!.emitir('click');
+    await passar();
+    expect(pedidos.filter((pedido) => pedido.startsWith('POST'))).toHaveLength(2);
+    expect(local.assign).toHaveBeenCalledExactlyOnceWith('/_plataforma/sala.html?sala=0a1b2c3d');
+  });
+
+  it('a desligada só é encerrada depois de confirmar; a que falhou pode ser tentada de novo ou encerrada', async () => {
+    const { elemento, botoes, pedidos, local, dados } = await abrir(
+      [daPessoa('0000000a', 'desligada'), daPessoa('0000000b', 'falhou')], {}, { 'POST salas': { dados: { id: 'bbbbbbb2' } } },
+    );
+    expect([botoes(0), botoes(1)].map((lista) => lista.map(({ textContent }) => textContent))).toEqual([['Encerrar sala'], ['Tentar de novo', 'Encerrar sala']]);
+    const alteracoes = () => pedidos.filter((pedido) => !pedido.startsWith('GET'));
+    botoes(0)[0]!.emitir('click');
+    elemento('confirmacao').returnValue = 'cancelar';
+    elemento('confirmacao').emitir('close');
+    await passar();
+    expect(alteracoes()).toEqual([]);
+    botoes(0)[0]!.emitir('click');
+    dados.salas = dados.salas.slice(1);
+    elemento('confirmacao').returnValue = 'encerrar';
+    elemento('confirmacao').emitir('close');
+    await passar();
+    expect(alteracoes()).toEqual(['DELETE salas/0000000a']);
+    botoes(0)[0]!.emitir('click');
+    await passar();
+    expect(alteracoes().slice(1)).toEqual(['DELETE salas/0000000b', 'POST salas']);
+    expect(local.assign).toHaveBeenCalledExactlyOnceWith('/_plataforma/sala.html?sala=bbbbbbb2');
+  });
+
+  it('com um projeto, abre sem escolha; com mais, a pessoa escolhe, e a escolha sobrevive à atualização', async () => {
+    const { elemento, local } = await abrir([], {}, { 'POST salas': { dados: { id: 'bbbbbbb2' } } });
+    expect([elemento('escolha').hidden, elemento('unico').textContent]).toEqual([true, 'Demo']);
+    elemento('abertura').emitir('submit');
+    await passar();
+    expect(local.assign).toHaveBeenCalledExactlyOnceWith('/_plataforma/sala.html?sala=bbbbbbb2');
+    vi.resetModules();
+    const varios = await abrir([], { projetos: PROJETOS });
+    expect([varios.elemento('escolha').hidden, varios.elemento('unico').hidden]).toEqual([false, true]);
+    expect(varios.elemento('projeto').children.map(({ textContent }) => textContent)).toEqual(['Demo', '<b>Outro</b>']);
+    varios.elemento('projeto').value = 'b';
+    varios.dados.projetos = [...PROJETOS, { id: 'c', nome: 'C' }];
+    await passar(10_000);
+    expect([varios.elemento('projeto').children.length, varios.elemento('projeto').value]).toEqual([3, 'b']);
+  });
+
+  it('sem vaga, explica e não deixa abrir, até surgir uma', async () => {
+    const { elemento, dados, linhas, pedidos } = await abrir([daPessoa('0a1b2c3d', 'pronta')], { semVaga: true });
+    expect([elemento('abrir').disabled, elemento('vagas').hidden, linhas().length]).toEqual([true, false, 1]);
+    elemento('abertura').emitir('submit');
+    await passar();
+    expect(pedidos).not.toContain('POST salas');
+    dados.semVaga = false;
+    await passar(10_000);
+    expect([elemento('abrir').disabled, elemento('vagas').hidden]).toEqual([false, true]);
+  });
+
+  it('sem projeto, diz com quem falar; sem conexão, mantém o que já mostrava', async () => {
+    const { elemento, linhas, respostas } = await abrir([], { projetos: [] });
+    expect([elemento('mensagem').textContent, elemento('abertura').hidden]).toEqual(['Você ainda não tem acesso a nenhum projeto. Fale com a equipe.', true]);
+    vi.resetModules();
+    const outra = await abrir([daPessoa('0a1b2c3d', 'pronta')]);
+    outra.respostas['GET salas'] = { status: 503, dados: { erro: 'Não foi possível consultar.' } };
+    await passar(10_000);
+    expect([outra.elemento('aviso').textContent, outra.linhas().length]).toEqual(['Não foi possível consultar.', 1]);
+    expect([linhas().length, respostas]).toEqual([0, {}]);
+  });
+
+  it('"Sair" encerra a sessão e leva à entrada; se não der, diz', async () => {
+    const { elemento, local, respostas } = await abrir([], {}, { 'DELETE sessao': { status: 503, dados: { erro: 'Sem banco.' } } });
+    const [, , sair, erro] = elemento('cabecalho').children;
+    sair!.emitir('click');
+    await passar();
+    expect([erro!.textContent, sair!.disabled, local.replace.mock.calls]).toEqual(['Sem banco.', false, []]);
+    respostas['DELETE sessao'] = { status: 204 };
+    sair!.emitir('click');
+    await passar();
+    expect(local.replace).toHaveBeenCalledExactlyOnceWith('/_plataforma/entrar.html');
+  });
+
+  it('dentro do preview, não desenha: volta a pedir a aplicação', async () => {
+    const pagina = montarPagina(lerPublico('inicio.html'), () => ({ status: 204 }));
+    pagina.janela.parent = new NoFalso('window');
+    await import('../../public/inicio.js');
+    await passar(1000);
+    expect([pagina.pedidos, pagina.local.replace.mock.calls]).toEqual([[], [['/']]]);
   });
 });
 

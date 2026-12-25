@@ -1,0 +1,86 @@
+/* O que as páginas de quem já entrou têm em comum. */
+:root {
+  color-scheme: light dark;
+  --fundo: #ffffff;
+  --fundo-do-preview: #eef0f3;
+  --fundo-do-bloco: #f4f5f7;
+  --texto: #1c2430;
+  --texto-suave: #56606e;
+  --linha: #d5d9e0;
+  --borda-do-botao: #7b8594;
+  --destaque: #1d5a9e;
+  --sobre-destaque: #ffffff;
+  --bom: #1b7a43;
+  --ruim: #b3261e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fundo: #181c22;
+    --fundo-do-preview: #101317;
+    --fundo-do-bloco: #101317;
+    --texto: #e6e9ee;
+    --texto-suave: #a3adbb;
+    --linha: #333a45;
+    --borda-do-botao: #7b8594;
+    --destaque: #8fc0f5;
+    --sobre-destaque: #0f1f31;
+    --bom: #6fcf97;
+    --ruim: #ff9d94;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; font: 1rem/1.5 system-ui, sans-serif; color: var(--texto); background: var(--fundo); }
+h1, h2, p, ol, ul, pre { margin: 0; }
+:focus-visible { outline: 3px solid var(--destaque); outline-offset: 2px; }
+.erro { color: var(--ruim); }
+.so-leitor { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+button, .botao {
+  min-height: 2.75rem;
+  padding: 0.5rem 1rem;
+  font: inherit;
+  font-weight: 600;
+  color: var(--texto);
+  background: transparent;
+  border: 1px solid var(--borda-do-botao);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.botao { display: inline-block; text-align: center; text-decoration: none; }
+:is(button, .botao):hover:not(:disabled) { background: var(--fundo-do-bloco); }
+:is(button, .botao).principal { color: var(--sobre-destaque); background: var(--destaque); border-color: var(--destaque); }
+:is(button, .botao).principal:hover:not(:disabled) { background: color-mix(in srgb, var(--destaque) 88%, var(--texto)); }
+button:disabled { opacity: 0.6; cursor: default; }
+
+.cabecalho {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 0.5rem;
+  min-height: 2.8125rem;
+  padding: 0 0.5rem;
+  font-size: 0.875rem;
+  border-bottom: 1px solid var(--linha);
+}
+.cabecalho nav { display: flex; }
+.cabecalho :is(a, button) { display: flex; align-items: center; min-height: 2.75rem; padding: 0.25rem 0.5rem; font-weight: 600; border-color: transparent; }
+.cabecalho :is(a, button):focus-visible { outline-offset: -3px; }
+.cabecalho a { color: var(--destaque); }
+.cabecalho a[aria-current] { color: var(--texto); text-decoration: none; }
+.cabecalho .nome { flex: 1; min-width: 0; overflow: hidden; text-align: right; white-space: nowrap; text-overflow: ellipsis; color: var(--texto-suave); }
+.cabecalho .erro { flex-basis: 100%; padding: 0 0.5rem; }
+.cabecalho .erro:not(:empty) { padding-bottom: 0.5rem; }
+
+dialog {
+  width: min(26rem, calc(100vw - 2rem));
+  padding: 1.5rem;
+  color: var(--texto);
+  background: var(--fundo);
+  border: 1px solid var(--linha);
+  border-radius: 6px;
+}
+dialog::backdrop { background: rgb(0 0 0 / 50%); }
+dialog h2 { font-size: 1.125rem; }
+dialog p { margin: 0.5rem 0 1.5rem; }
+dialog form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.75rem; }

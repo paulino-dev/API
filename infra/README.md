@@ -94,7 +94,7 @@ npm ci --prefix agente --ignore-scripts
 
 ## 4. Subir a plataforma e o túnel
 
-**Vindo de uma versão anterior, encerre todas as salas antes de atualizar**, ainda com a versão antiga no ar. As salas antigas têm a chave da Anthropic dentro delas e um agente que não fala com esta versão: a plataforma não as usa, avisa de cada uma no console ao subir, e a única coisa a fazer com elas é encerrá-las. As da fatia 2 também não têm dono, e só o administrador as vê. A tela ainda não tem essa lista; se alguma ficou, use `incus delete <sala> --force`. Encerradas todas, troque a chave no painel da Anthropic: a antiga esteve dentro das salas.
+**Vindo de uma versão anterior, encerre todas as salas antes de atualizar**, ainda com a versão antiga no ar. As salas antigas têm a chave da Anthropic dentro delas e um agente que não fala com esta versão: a plataforma não as usa, avisa de cada uma no console ao subir, e a única coisa a fazer com elas é encerrá-las. As da fatia 2 também não têm dono, e só o administrador as vê. A página de início só lista as da própria pessoa; se alguma dessas ficou, use `incus delete <sala> --force`. Encerradas todas, troque a chave no painel da Anthropic: a antiga esteve dentro das salas.
 
 Com o banco no ar:
 
@@ -108,17 +108,19 @@ Em outro terminal, abra o túnel para a mesma porta do `.env`:
 ngrok http --url=https://<domínio> 8480
 ```
 
-A plataforma sobe mesmo sem projeto cadastrado; quem não está ligado a nenhum vê "Você ainda não tem projeto. Fale com a equipe.".
+A plataforma sobe mesmo sem projeto cadastrado; quem não está ligado a nenhum vê "Você ainda não tem acesso a nenhum projeto. Fale com a equipe.".
 
-A plataforma fica em `https://<domínio>/_plataforma/`. Na primeira visita, o plano gratuito do ngrok mostra uma página de aviso; toque em "Visit Site".
+A plataforma fica em `https://<domínio>/_plataforma/`, que é a página de início: as salas da pessoa, com a situação de cada uma, e "Abrir sala". Cada sala tem o próprio endereço, `/_plataforma/sala.html?sala=<id>`. O resto do domínio é a aplicação da sala em que a pessoa entrou por último. Na primeira visita, o plano gratuito do ngrok mostra uma página de aviso; toque em "Visit Site".
 
-O túnel deixa a plataforma acessível pela internet, protegida pelo login de cada usuário. Feche-o (`Ctrl+C`) quando não estiver usando. A cota gratuita do ngrok conta requisições, e a tela da sala consulta o estado enquanto está visível: feche a aba quando terminar.
+O túnel deixa a plataforma acessível pela internet, protegida pelo login de cada usuário. Feche-o (`Ctrl+C`) quando não estiver usando. A cota gratuita do ngrok conta requisições, e as páginas de início e da sala consultam o estado enquanto estão visíveis: feche a aba quando terminar.
 
 ## 5. Operar no dia a dia
 
-Cada pessoa abre as próprias salas, nos projetos a que está ligada; o administrador abre em qualquer projeto e pode entrar em todas. O navegador fica em uma sala por vez: entrar em outra, numa segunda aba, troca a da primeira, que avisa e oferece voltar.
+Cada pessoa abre as próprias salas, nos projetos a que está ligada; o administrador abre em qualquer projeto e pode entrar em todas. O navegador fica em uma sala por vez: entrar em outra, numa segunda aba, troca a da primeira, que avisa e oferece voltar. A página de início mostra só as salas da própria pessoa, também para o administrador; na de outra pessoa ele entra pelo endereço dela.
 
-**Limites.** No `.env`, `API_SALAS_ATIVAS` (3) é quantas salas podem estar em criação ou prontas ao mesmo tempo, e `API_SALAS_TOTAL` (8), quantas podem existir, contando as pausadas, as que falharam e as sem dono: todas ocupam a máquina. Estes e os dois prazos abaixo valem depois de reiniciar a plataforma.
+**O que o cliente não vê.** O gasto, a branch, o commit e o motivo técnico de uma falha só são enviados ao administrador. O motivo de uma sala que não abriu vai também para o log da plataforma, porque "Tentar de novo" a apaga.
+
+**Limites.** No `.env`, `API_SALAS_ATIVAS` (3) é quantas salas podem estar em criação ou prontas ao mesmo tempo, e `API_SALAS_TOTAL` (8), quantas podem existir, contando as pausadas, as que falharam e as sem dono: todas ocupam a máquina. Com as vagas esgotadas, a página de início avisa e só deixa abrir outra sala quando uma ficar livre. Estes e os dois prazos abaixo valem depois de reiniciar a plataforma.
 
 **Pausa.** Depois de `API_PAUSA_APOS_MIN` minutos sem uso (30), a sala é pausada: a VM é congelada (`incus pause`), deixa de contar entre as ativas e continua ocupando memória e uma vaga no total. É uso entrar na sala, tocar, digitar ou rolar na tela dela ou dentro da aplicação, e um pedido ao agente, ao ser aceito e ao terminar; uma aba aberta e parada não é. Enquanto o agente trabalha, ou sem saber se ele trabalha (a plataforma acabou de subir, ou o agente não responde), a pausa espera, mas no máximo até 2 horas depois do último uso: o que o agente diz vem da VM, que não é confiável. Se a plataforma reiniciar no meio de um pedido, o fim dele não conta como uso. O botão "Continuar" a traz de volta em alguns segundos, se houver vaga entre as ativas. Não use `incus pause` nem `incus resume` numa sala: a plataforma não acerta o relógio dela nem sabe que ela mudou.
 
