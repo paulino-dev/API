@@ -69,6 +69,63 @@ export const executarProcesso: Executor = (programa, argumentos, ambiente, limit
     }
   });
 
+const grupos = new Set<number>(); // só os criados aqui; cada um tem o número do processo que o abriu
+process.on('exit', () => {
+  for (const grupo of grupos) encerrarGrupo(grupo);
+});
+
+function encerrarGrupo(grupo: number): void {
+  try {
+    process.kill(-grupo, 'SIGKILL');
+  } catch {
+    // já tinha acabado
+  }
+}
+
+/**
+ * Como `executarProcesso`, mas o prazo, ou a saída da plataforma, encerra também os processos que o programa criou: num
+ * `git push`, quem fala com o GitHub é outro, que continuaria sozinho e poderia gravar depois de um envio mais novo.
+ */
+export const executarEmGrupo: Executor = (programa, argumentos, ambiente, limiteMs) =>
+  new Promise((resolver) => {
+    const falhou = (falha: Error) =>
+      resolver({ codigo: 1, saida: '', erro: `Não foi possível executar "${programa}": ${falha.message}` });
+    try {
+      const filho = spawn(programa, argumentos, {
+        detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...ambienteSemSegredos(), ...ambiente },
+      });
+      const { pid } = filho;
+      if (pid === undefined) return void filho.on('error', falhou);
+      grupos.add(pid);
+      let motivo = '';
+      const parar = (porque: string) => {
+        motivo ||= porque;
+        encerrarGrupo(pid);
+      };
+      const prazo = limiteMs === undefined
+        ? undefined
+        : setTimeout(() => parar(naoTerminou(programa, limiteMs)), limiteInteiro(limiteMs));
+      const [saida, erro] = [filho.stdout, filho.stderr].map((fluxo) => {
+        const partes: Buffer[] = [];
+        let bytes = 0;
+        fluxo.on('data', (parte: Buffer) => {
+          bytes += parte.length;
+          if (bytes > LIMITE_DA_SAIDA) parar(`Não foi possível executar "${programa}": a saída passou do maxBuffer`);
+          else partes.push(parte);
+        });
+        return () => Buffer.concat(partes).toString('utf8');
+      }) as [() => string, () => string];
+      filho.on('close', (codigo, sinal) => {
+        clearTimeout(prazo);
+        grupos.delete(pid);
+        if (codigo === null) motivo ||= `Processo "${programa}" encerrado pelo sinal ${sinal}`;
+        resolver({ codigo: motivo ? 1 : codigo!, saida: saida(), erro: [erro(), motivo].filter(Boolean).join('\n') });
+      });
+    } catch (falha) {
+      falhou(falha as Error); // argumentos inválidos
+    }
+  });
+
 /** Como o executor, mas a saída vai para `destino`, byte a byte, até `bytes`. Se falhar, o arquivo pode ficar pela metade. */
 export type Gravador = (
   programa: string, argumentos: string[], destino: string, limites: { bytes: number; ms: number },

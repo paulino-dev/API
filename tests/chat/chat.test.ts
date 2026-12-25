@@ -51,12 +51,12 @@ afterEach(async () => {
   rmSync(dados, { recursive: true, force: true });
 });
 
-function novoChat(limiteDoHistorico?: number, esperaDaReposicaoMs = 0, aoMudarCodigo?: (salaId: string) => void) {
+function novoChat(limiteDoHistorico?: number, esperaDaReposicaoMs = 0, aoMudarCodigo?: (salaId: string) => void, aoPoderMudar?: (salaId: string) => void) {
   const enderecos: Endereco[] = [];
   const usos: string[] = [];
   const chat = new Chat({
     pastaDeDados: dados, contas,
-    limiteDoHistorico, esperaDaReposicaoMs, aoMudarCodigo, usou: (id) => usos.push(id),
+    limiteDoHistorico, esperaDaReposicaoMs, aoMudarCodigo, aoPoderMudar, usou: (id) => usos.push(id),
     conectar: (_sala, endereco) => {
       enderecos.push(endereco);
       return new ClienteDoAgente(endereco, TOKEN, { esperaInicialMs: 10, esperaMaximaMs: 40 });
@@ -109,6 +109,36 @@ describe('Chat', () => {
     await vi.waitFor(() => expect(conversa.desdes).toHaveLength(2));
     conversa.emitir(publicada!, { n: 5, quando: 'q', tipo: 'publicada' });
     await vi.waitFor(() => expect(depois).toHaveBeenCalledOnce());
+  });
+
+  it('pede para conferir o código a cada `fim` novo, e ao voltar a uma sala com conversa e sem pedido em andamento', async () => {
+    const subir = async () => {
+      const conferir = vi.fn();
+      const { chat } = novoChat(undefined, 0, undefined, conferir);
+      const ligacoes = conversa.desdes.length;
+      const tela = abrirTela(chat);
+      await vi.waitFor(() => expect(conversa.desdes).toHaveLength(ligacoes + 1));
+      return { chat, conferir, tela };
+    };
+    const primeira = await subir();
+    expect(primeira.conferir).not.toHaveBeenCalled(); // acabou de abrir
+    conversa.emitir(pedido(1), fim(2), fim(2));
+    await vi.waitFor(() => expect(primeira.tela.eventos).toHaveLength(2));
+    expect(primeira.conferir.mock.calls).toEqual([[sala.id]]);
+    primeira.chat.pausar(sala.id);
+    primeira.chat.retomar(sala, servico.endereco);
+    expect(primeira.conferir).toHaveBeenCalledTimes(2);
+    primeira.chat.encerrar(sala.id);
+
+    const segunda = await subir();
+    expect(segunda.conferir).toHaveBeenCalledOnce();
+    conversa.emitir(pedido(3));
+    await vi.waitFor(() => expect(gravados()).toHaveLength(3));
+    segunda.chat.encerrar(sala.id);
+    const terceira = await subir();
+    expect(terceira.conferir).not.toHaveBeenCalled(); // o `fim` ainda vem
+    conversa.emitir(fim(4));
+    await vi.waitFor(() => expect(terceira.conferir).toHaveBeenCalledOnce());
   });
 
   it('queda do serviço: avisa as telas, retoma do último `n` e não repete', async () => {

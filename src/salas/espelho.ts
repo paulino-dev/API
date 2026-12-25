@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, renameSync } from 'node:fs';
 import { link, open, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Banco } from '../banco/banco.js';
@@ -27,6 +27,7 @@ const MINUTO_MS = 60_000;
 const ESPERAS_MS = [1, 5, 15, 60].map((minutos) => minutos * MINUTO_MS); // a última se repete
 const ENVIOS_AO_MESMO_TEMPO = 2; // cada um pode ocupar bastante memória
 const DIAS_DEPOIS_DE_ENCERRAR = 7;
+const FOLGA_DO_VENCIMENTO_MS = 1000;
 const INICIO_DO_BUNDLE_EM_BYTES = 64 * 1024;
 
 const SO_LE = 'A chave do GitHub só lê, e a branch parou no que já tinha sido enviado.';
@@ -42,6 +43,8 @@ interface Andamento {
   marcando: Promise<void>;
   rodando?: Promise<void>;
   deNovo: boolean;
+  enviar: boolean; // há o que enviar, ou chegou a hora de tentar de novo
+  conferir: boolean; // o código pode ter mudado sem aviso
   terminando: boolean;
   falhas: number; // seguidas
   relogio?: NodeJS.Timeout;
@@ -56,13 +59,18 @@ interface Linha {
   pendente: boolean;
   encerrada: boolean;
   passouDoPrazo: boolean;
+  venceEmMs: number | null; // falta na aberta
   permissao: Permissao | null;
 }
 
+// Em `dados/salas/<id>`. `COPIA` só existe enquanto vale: uma mudança a apaga, e vazia quer dizer que tudo foi desfeito.
+const COPIA = 'commits.bundle';
+const NOVA = 'commits.nova'; // a que está chegando da VM
+const ENVIANDO = 'commits.enviando';
+
 /**
  * Mantém a branch de cada sala igual ao que está publicado nela. Os commits são copiados da VM logo depois da mudança, e
- * as novas tentativas saem da cópia. O arquivo só existe enquanto vale: uma mudança o apaga, e vazio quer dizer que tudo
- * foi desfeito.
+ * as novas tentativas saem da cópia.
  */
 export class Espelho {
   private readonly andamentos = new Map<string, Andamento>();
@@ -93,6 +101,12 @@ export class Espelho {
       console.error('A mudança da sala %s não pôde ser anotada para o envio: %s', salaId, resumirFalha(erro));
     });
     void this.rodar(salaId);
+  }
+
+  /** O código pode ter mudado sem aviso, como na publicação que não subiu: compara a sala com a branch, e só envia se diferir. */
+  conferir(salaId: string): void {
+    this.andamento(salaId).conferir = true;
+    void this.trabalharNa(salaId);
   }
 
   /** O último envio, com a VM ainda de pé. Nunca rejeita, e volta no prazo: o que faltar continua a ser tentado depois. */
@@ -166,14 +180,19 @@ export class Espelho {
   private andamento(id: string): Andamento {
     let a = this.andamentos.get(id);
     if (!a) {
-      a = { versao: 0, copiada: 0, copias: 0, marcando: Promise.resolve(), deNovo: false, terminando: false, falhas: 0 };
+      a = { versao: 0, copiada: 0, copias: 0, marcando: Promise.resolve(), deNovo: false, enviar: false, conferir: false, terminando: false, falhas: 0 };
       this.andamentos.set(id, a);
     }
     return a;
   }
 
-  /** Um trabalho por sala: quem chega durante ele faz com que se repita. Nunca rejeita. */
   private rodar(id: string): Promise<void> {
+    this.andamento(id).enviar = true;
+    return this.trabalharNa(id);
+  }
+
+  /** Um trabalho por sala: quem chega durante ele faz com que se repita. Nunca rejeita. */
+  private trabalharNa(id: string): Promise<void> {
     const a = this.andamento(id);
     a.deNovo = true;
     if (this.parado) return Promise.resolve();
@@ -184,32 +203,78 @@ export class Espelho {
   private async trabalhar(id: string, a: Andamento): Promise<void> {
     while (a.deNovo && !this.parado) {
       a.deNovo = false;
-      clearTimeout(a.relogio);
-      a.relogio = undefined;
       try {
         await this.sincronizar(id, a);
-        a.falhas = 0;
       } catch (erro) {
-        await this.registrarFalha(id, a, erro);
+        // A cópia sumiu porque a sala mudou de novo, e quem avisou já pediu para repetir.
+        if (!(a.deNovo && (erro as NodeJS.ErrnoException).code === 'ENOENT')) await this.registrarFalha(id, a, erro);
       }
+      if (!a.deNovo && !a.relogio && !a.terminando) await this.agendarVencimento(id, a);
     }
     a.rodando = undefined;
     if (!a.relogio && !a.terminando) this.andamentos.delete(id);
   }
 
   private async sincronizar(id: string, a: Andamento): Promise<void> {
+    const { enviar } = a;
+    a.enviar = false;
     await a.marcando;
+    await rm(this.arquivo(id, ENVIANDO), { force: true }); // de uma queda
     const linha = await this.ler(id);
-    if (!linha || (!linha.pendente && a.copiada === a.versao)) return;
+    const mudou = linha?.pendente || a.copiada !== a.versao;
+    if (!linha || linha.encerrada || (linha.permissao === 'so-le' && !(enviar && mudou))) a.conferir = false;
+    if (!linha || (!mudou && !a.conferir)) return;
     if (linha.passouDoPrazo) return this.abandonar(id, `${DESISTENCIA} O último motivo: ${linha.branchErro ?? 'nenhum.'}`);
-    if (await this.soLe(linha)) return this.gravar(id, linha.branchCommit ? SO_LE : null, !linha.encerrada || this.temCopia(id, a));
-    if (!this.temCopia(id, a)) {
-      if (a.terminando) return; // quem encerra está copiando
-      const copia = linha.encerrada ? undefined : await this.copiar(id, a, (destino) => this.d.salas.guardarCommits(id, destino));
-      if (!copia) return this.abandonar(id, SEM_COPIA);
-      if (a.copiada !== a.versao) return; // mudou de novo, e quem avisou já pediu para repetir
+    if (linha.permissao === 'so-le') {
+      if (!enviar) return;
+      if (await this.soLe(linha)) return this.gravar(id, linha.branchCommit ? SO_LE : null, !linha.encerrada || this.temCopia(id, a));
     }
+    if (!mudou || a.conferir || !this.temCopia(id, a)) {
+      if (a.terminando) return; // quem encerra está copiando
+      if (!(await this.renovarCopia(id, a, linha, enviar, mudou))) return;
+    }
+    clearTimeout(a.relogio);
+    a.relogio = undefined;
     await this.comVaga(() => this.enviar(id, a, linha));
+  }
+
+  /** Copia de novo o que está na sala. Devolve se há o que enviar agora. */
+  private async renovarCopia(id: string, a: Andamento, linha: Linha, enviar: boolean, mudou: boolean): Promise<boolean> {
+    const tinha = mudou && this.temCopia(id, a);
+    const conhecido = tinha ? await this.headDaCopia(id) : linha.branchCommit ?? undefined;
+    a.conferir = false;
+    let copia: 'commits' | 'nada' | undefined;
+    try {
+      copia = linha.encerrada ? undefined : await this.copiar(id, a, (destino) => this.d.salas.guardarCommits(id, destino));
+    } catch (erro) {
+      if (erro instanceof ErroDeEnvio && erro.definitivo) {
+        await rm(this.arquivo(id, COPIA), { force: true }); // a que havia já não é a da sala
+        throw erro;
+      }
+      a.conferir = !a.terminando;
+      if (mudou) throw erro;
+      if (erro instanceof ErroDeSalaOcupada) this.agendar(id, a, ESPERAS_MS[0]!);
+      else {
+        // Não se sabe se algo mudou: nada é dito na tela.
+        console.error('A sala %s não pôde ser comparada com a branch: %s', id, descrever(erro));
+        this.agendarTentativa(id, a);
+      }
+      return false;
+    }
+    if (!copia) {
+      if (mudou) await this.abandonar(id, SEM_COPIA);
+      return false;
+    }
+    if (a.copiada !== a.versao) return false; // mudou de novo, e quem avisou já pediu para repetir
+    const igual = (await this.headDaCopia(id)) === conhecido;
+    if (!mudou) {
+      a.falhas = 0;
+      if (igual) await rm(this.arquivo(id, COPIA), { force: true });
+      else await this.gravar(id, linha.branchErro, true); // antes do envio, que pode não terminar
+      return !igual;
+    }
+    // A mesma cópia continua esperando a hora dela, ou a próxima alteração.
+    return enviar || !tinha || !igual;
   }
 
   private async enviar(id: string, a: Andamento, linha: Linha): Promise<void> {
@@ -221,9 +286,9 @@ export class Espelho {
     const daSala = { ...projeto, repositorio };
     // Outro nome para o mesmo arquivo: uma cópia nova pode tomar o lugar dele durante o envio, que confere e lê em separado.
     const { copias } = a;
-    const enviando = join(this.pasta(id), 'commits.enviando');
+    const enviando = this.arquivo(id, ENVIANDO);
     await rm(enviando, { force: true });
-    await link(this.arquivo(id), enviando);
+    await link(this.arquivo(id, COPIA), enviando);
     let commit: string | undefined;
     try {
       const comCommits = (await stat(enviando)).size > 0;
@@ -242,22 +307,25 @@ export class Espelho {
       'UPDATE salas SET branch_commit = coalesce($2, branch_commit), branch_erro = NULL, branch_pendente = $3 WHERE id = $1',
       [id, commit ?? null, !emDia()],
     );
-    if (emDia()) await rm(this.arquivo(id), { force: true });
+    a.falhas = 0;
+    if (emDia()) await rm(this.arquivo(id, COPIA), { force: true });
     if (commit && permissao !== 'grava') void this.conferirPermissao(projetoId);
   }
 
   private async enviarPorUltimo(id: string, a: Andamento, sinal: AbortSignal): Promise<void> {
     await a.marcando;
+    const { conferir } = a;
+    a.conferir = false; // é o que se faz aqui
     const linha = await this.ler(id);
     if (!linha) return;
     if (await this.soLe(linha)) {
       if (!this.temCopia(id, a)) await this.gravar(id, linha.branchErro, false); // sem a VM, não haverá o que enviar
       return;
     }
-    // Com a VM no ar, pode haver uma mudança de que não se soube. A parada só é ligada pelo que falta copiar.
-    const noAr = await this.d.salas.situacao(id).then(({ pronta }) => pronta !== undefined, () => true);
-    if (!noAr && !linha.pendente) return;
-    if (noAr || !this.temCopia(id, a)) {
+    // Pode haver uma mudança de que não se soube. Ligar uma VM desligada demora: só pelo que falta copiar.
+    const desligada = await this.d.salas.situacao(id).then((situacao) => situacao.desligada === true, () => false);
+    if (desligada && !linha.pendente && !conferir) return;
+    if (!desligada || conferir || !this.temCopia(id, a)) {
       const { versao } = a;
       try {
         let copia: 'commits' | 'nada' | undefined;
@@ -266,7 +334,7 @@ export class Espelho {
         } while (copia && a.copiada !== a.versao && !sinal.aborted);
         const nadaMudou = !linha.pendente && a.versao === versao;
         if (nadaMudou && (!copia || (await this.headDaCopia(id)) === (linha.branchCommit ?? undefined))) {
-          return await rm(this.arquivo(id), { force: true });
+          return await rm(this.arquivo(id, COPIA), { force: true });
         }
       } catch (erro) {
         console.error('Os commits da sala %s não puderam ser copiados antes de encerrá-la: %s', id, descrever(erro));
@@ -291,25 +359,30 @@ export class Espelho {
     await a.marcando;
     const { versao } = a;
     a.copias++;
+    const nova = this.arquivo(id, NOVA);
     try {
-      const copia = await buscar(this.arquivo(id));
-      if (copia) a.copiada = versao;
+      const copia = await buscar(nova);
+      if (copia && a.versao === versao) {
+        renameSync(nova, this.arquivo(id, COPIA)); // sem espera: uma mudança não pode chegar entre a conferência e a troca
+        a.copiada = versao;
+      }
       return copia;
     } catch (erro) {
       if (erro instanceof ErroDeEnvio || erro instanceof ErroDeSalaOcupada) throw erro;
       throw new ErroDeEnvio('Não foi possível copiar as alterações da sala. A plataforma tenta de novo.', false, resumirFalha(erro));
     } finally {
+      await rm(nova, { force: true });
       a.copias++;
     }
   }
 
   private temCopia(id: string, a: Andamento): boolean {
-    return a.copiada === a.versao && existsSync(this.arquivo(id));
+    return a.copiada === a.versao && existsSync(this.arquivo(id, COPIA));
   }
 
   /** `undefined` se tudo foi desfeito. Vem da VM: só serve para poupar um envio. */
   private async headDaCopia(id: string): Promise<string | undefined> {
-    const arquivo = await open(this.arquivo(id));
+    const arquivo = await open(this.arquivo(id, COPIA));
     try {
       const { buffer, bytesRead } = await arquivo.read(Buffer.alloc(INICIO_DO_BUNDLE_EM_BYTES), 0, INICIO_DO_BUNDLE_EM_BYTES, 0);
       if (bytesRead === 0) return undefined;
@@ -328,11 +401,32 @@ export class Espelho {
     await this.gravar(id, mensagem, true).catch((falha: unknown) => {
       console.error('O atraso da branch da sala %s não pôde ser gravado: %s', id, resumirFalha(falha));
     });
-    if (!definitivo) this.agendar(id, a, ESPERAS_MS[Math.min(a.falhas++, ESPERAS_MS.length - 1)]!);
+    if (definitivo) {
+      clearTimeout(a.relogio);
+      a.relogio = undefined;
+    } else this.agendarTentativa(id, a);
+  }
+
+  private agendarTentativa(id: string, a: Andamento): void {
+    this.agendar(id, a, ESPERAS_MS[Math.min(a.falhas++, ESPERAS_MS.length - 1)]!);
+  }
+
+  /** A encerrada cujo envio não será repetido ainda guarda a cópia, até o prazo. */
+  private async agendarVencimento(id: string, a: Andamento): Promise<void> {
+    try {
+      const linha = await this.ler(id);
+      if (linha?.pendente && typeof linha.venceEmMs === 'number') {
+        this.agendar(id, a, Math.max(0, linha.venceEmMs) + FOLGA_DO_VENCIMENTO_MS);
+      }
+    } catch (erro) {
+      console.error('O prazo do envio da sala %s não pôde ser lido: %s', id, resumirFalha(erro));
+      this.agendarTentativa(id, a);
+    }
   }
 
   private agendar(id: string, a: Andamento, esperaMs: number): void {
     if (this.parado) return;
+    clearTimeout(a.relogio);
     a.relogio = setTimeout(() => {
       a.relogio = undefined;
       void this.rodar(id);
@@ -341,13 +435,13 @@ export class Espelho {
 
   /** O arquivo sai primeiro: numa queda entre os dois, o que foi desfeito não pode ir. */
   private async marcar(id: string): Promise<void> {
-    await rm(this.arquivo(id), { force: true });
+    await rm(this.arquivo(id, COPIA), { force: true });
     await this.d.banco.consultar('UPDATE salas SET branch_pendente = true WHERE id = $1', [id]);
   }
 
   private async abandonar(id: string, motivo: string): Promise<void> {
     await this.gravar(id, motivo, false);
-    await rm(this.arquivo(id), { force: true });
+    for (const nome of [COPIA, NOVA]) await rm(this.arquivo(id, nome), { force: true });
   }
 
   private async gravar(id: string, erro: string | null, pendente: boolean): Promise<void> {
@@ -358,18 +452,15 @@ export class Espelho {
     const [linha] = await this.d.banco.consultar<Linha>(
       `SELECT projeto_id AS "projetoId", salas.commit AS origem, salas.repositorio, branch_commit AS "branchCommit",
          branch_erro AS "branchErro", branch_pendente AS pendente, encerrada_em IS NOT NULL AS encerrada,
-         coalesce(encerrada_em < now() - $2::interval, false) AS "passouDoPrazo", permissao_do_github AS permissao
+         coalesce(encerrada_em < now() - $2::interval, false) AS "passouDoPrazo",
+         (extract(epoch FROM encerrada_em + $2::interval - now()) * 1000)::float AS "venceEmMs", permissao_do_github AS permissao
        FROM salas JOIN projetos ON projetos.id = projeto_id WHERE salas.id = $1`, [id, `${DIAS_DEPOIS_DE_ENCERRAR} days`],
     );
     return linha;
   }
 
-  private pasta(id: string): string {
-    return join(this.d.pastaDeDados, 'salas', id);
-  }
-
-  private arquivo(id: string): string {
-    return join(this.pasta(id), 'commits.bundle');
+  private arquivo(id: string, nome: string): string {
+    return join(this.d.pastaDeDados, 'salas', id, nome);
   }
 
   private async comVaga(acao: () => Promise<void>): Promise<void> {

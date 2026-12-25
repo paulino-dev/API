@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { abrirBanco, type Banco } from '../../src/banco/banco.js';
@@ -7,7 +7,7 @@ import type { Permissao } from '../../src/github/acesso.js';
 import { ErroDeEnvio, type Envio } from '../../src/github/branch-da-sala.js';
 import { Projetos } from '../../src/projetos/projetos.js';
 import { Espelho } from '../../src/salas/espelho.js';
-import { ErroDeSalaOcupada } from '../../src/salas/salas.js';
+import { ErroDeSalaOcupada, type Salas } from '../../src/salas/salas.js';
 import { criarCifra } from '../../src/seguranca/cifra.js';
 import { criarEsquemaDeTeste, type EsquemaDeTeste } from '../apoio/banco-de-teste.js';
 import { CHAVES, criarRaizDeTeste, DADOS } from '../apoio/projeto-de-teste.js';
@@ -63,10 +63,13 @@ afterEach(async () => {
 async function ate(condicao: () => unknown) {
   while (!(await condicao())) await new Promise((resolver) => setImmediate(resolver));
 }
-/** Tempo de verdade, para o que não deve acontecer ter chance de acontecer. */
+/** Tempo de verdade, para o que não deve acontecer ter chance de acontecer. Com um trabalho em andamento, espera mais, mas ele pode estar preso. */
 async function quieto() {
-  const fim = performance.now() + 60;
-  await ate(() => performance.now() >= fim);
+  const inicio = performance.now();
+  const trabalhando = () => espelhos.some((espelho) => (
+    [...(espelho as unknown as { andamentos: Map<string, { rodando?: unknown }> }).andamentos.values()].some(({ rodando }) => rodando)
+  ));
+  await ate(() => performance.now() - inicio >= (trabalhando() ? 1000 : 60));
 }
 const passar = async (ms: number) => { await quieto(); await vi.advanceTimersByTimeAsync(ms); await quieto(); };
 
@@ -87,7 +90,7 @@ function montar() {
   const buscas: string[] = [];
   const envios: { salaId: string; commit: string; repositorio: string; chave: string }[] = [];
   const deps = {
-    situacao: vi.fn(async (_id: string) => ({ pronta: {} as never, pausada: false })),
+    situacao: vi.fn(async (_id: string): Promise<Awaited<ReturnType<Salas['situacao']>>> => ({ pronta: {} as never, pausada: false })),
     antesDeBuscar: vi.fn(async (_id: string) => {}),
     antesDeEnviar: vi.fn(async (_envio: Envio) => {}),
     conferirAcesso: vi.fn(async (_repositorio: string, _chave: string): Promise<Permissao> => 'grava'),
@@ -95,7 +98,7 @@ function montar() {
   };
   const buscar = async (id: string, destino: string, desistir?: AbortSignal) => {
     buscas.push(id);
-    const head = heads[id];
+    const head = heads[id]; // o de quando a busca começou, que é o caso difícil
     await deps.antesDeBuscar(id);
     desistir?.throwIfAborted();
     if (!head) return undefined;
@@ -180,6 +183,67 @@ describe('a cada mudança', () => {
     expect([m.buscas, commits(m), await linha()]).toEqual([[A, A], [DOIS], EM_DIA(DOIS)]);
   });
 
+  it('a mudança durante a busca joga fora a cópia antiga, também se a plataforma parar antes da nova', async () => {
+    await inserir();
+    const m = montar();
+    const presa = Promise.withResolvers<void>();
+    m.antesDeBuscar.mockReturnValueOnce(presa.promise);
+    m.heads[A] = UM;
+    m.espelho.mudou(A);
+    await ate(() => m.buscas.length);
+    m.heads[A] = ORIGEM;
+    m.espelho.mudou(A);
+    await quieto();
+    const parada = m.espelho.parar();
+    presa.resolve();
+    await parada;
+    expect(readdirSync(dirname(arquivo()))).toEqual([]);
+
+    const espelho = m.subir();
+    await espelho.iniciar();
+    await ate(async () => !(await linha()).pendente);
+    expect([m.buscas.length, commits(m), m.github.size]).toEqual([2, [], 0]);
+  });
+
+  it('se a segunda busca falha de vez, a cópia da primeira não vai no lugar dela com uma chave nova', async () => {
+    await inserir();
+    const m = montar();
+    const presa = Promise.withResolvers<void>();
+    m.antesDeBuscar.mockReturnValueOnce(presa.promise).mockRejectedValueOnce(definitiva());
+    m.heads[A] = UM;
+    m.espelho.mudou(A);
+    await ate(() => m.buscas.length);
+    m.heads[A] = DOIS;
+    m.espelho.mudou(A);
+    await quieto();
+    presa.resolve();
+    await ate(async () => (await linha()).erro);
+    await quieto();
+    await projetos.alterar('loja', { github: 'ghp_nova' });
+    await m.espelho.conferirPermissao('loja');
+    await ate(() => m.envios.length);
+    await quieto();
+    expect([commits(m), await linha()]).toEqual([[DOIS], EM_DIA(DOIS)]);
+  });
+
+  it('a mudança entre a cópia e o envio só faz repetir, sem dizer que falhou', async () => {
+    await inserir();
+    const m = montar();
+    const acesso = projetos.acessoAoGithub.bind(projetos);
+    vi.spyOn(projetos, 'acessoAoGithub').mockImplementationOnce(async (id) => {
+      const lido = await acesso(id);
+      m.heads[A] = DOIS;
+      m.espelho.mudou(A);
+      await ate(() => !existsSync(arquivo()));
+      return lido;
+    });
+    m.heads[A] = UM;
+    m.espelho.mudou(A);
+    await ate(() => m.envios.length);
+    await quieto();
+    expect([commits(m), await linha(), registro.mock.calls]).toEqual([[DOIS], EM_DIA(DOIS), []]);
+  });
+
   it('os envios da mesma sala não se cruzam, e o da outra não espera', async () => {
     for (const id of [A, B]) await inserir(id);
     const m = montar();
@@ -240,6 +304,132 @@ describe('a cada mudança', () => {
     m.espelho.mudou(A);
     await ate(() => m.envios.length);
     expect(m.github.get(A)).toBe(ORIGEM);
+  });
+});
+
+describe('ao conferir, sem aviso de mudança', () => {
+  /** Uma sala com `UM` na branch, em dia. */
+  async function emDia() {
+    await inserir();
+    const m = montar();
+    m.heads[A] = UM;
+    m.espelho.mudou(A);
+    await ate(() => m.envios.length);
+    await quieto();
+    return m;
+  }
+
+  it('se nada mudou, não fala com o GitHub; a sala que nunca publicou continua sem branch', async () => {
+    const m = await emDia();
+    await inserir(B);
+    m.heads[B] = ORIGEM;
+    for (const id of [A, B]) m.espelho.conferir(id);
+    await ate(() => m.buscas.length === 3);
+    await quieto();
+    expect([m.envios.length, m.branchExiste.mock.calls, m.conferirAcesso.mock.calls]).toEqual([1, [], []]);
+    expect([await linha(), await linha(B)]).toEqual([EM_DIA(UM), EM_DIA(null)]);
+    expect([A, B].flatMap((id) => readdirSync(dirname(arquivo(id))))).toEqual([]);
+  });
+
+  it('a publicação que não subiu e ficou, ou um "desfazer" pela metade, vai para a branch', async () => {
+    const m = await emDia();
+    for (const head of [DOIS, ORIGEM]) {
+      m.heads[A] = head;
+      m.espelho.conferir(A);
+      await ate(() => commits(m).at(-1) === head);
+      await quieto();
+      expect(await linha()).toEqual(EM_DIA(head));
+    }
+  });
+
+  it('a busca atrasada pegou um commit que voltou sem aviso: o fim do pedido corrige', async () => {
+    const m = await emDia();
+    m.heads[A] = DOIS; // ainda não confirmado
+    m.espelho.mudou(A);
+    await ate(() => commits(m).length === 2);
+    m.heads[A] = UM;
+    m.espelho.conferir(A);
+    await ate(() => commits(m).length === 3);
+    await quieto();
+    expect([commits(m), await linha()]).toEqual([[UM, DOIS, UM], EM_DIA(UM)]);
+  });
+
+  it('o que já espera uma nova tentativa não é antecipado nem perde a vez, mas uma cópia velha é trocada', async () => {
+    await inserir();
+    const m = montar();
+    m.antesDeEnviar.mockImplementationOnce(async () => { throw passageira(); });
+    m.heads[A] = UM;
+    m.espelho.mudou(A);
+    await ate(async () => (await linha()).erro);
+    m.espelho.conferir(A);
+    await ate(() => m.buscas.length === 2);
+    await quieto();
+    expect(m.antesDeEnviar).toHaveBeenCalledTimes(1);
+    await passar(MINUTO);
+    expect([commits(m), await linha()]).toEqual([[UM], EM_DIA(UM)]);
+
+    m.antesDeEnviar.mockImplementationOnce(async () => { throw definitiva(); });
+    m.heads[A] = DOIS;
+    m.espelho.mudou(A);
+    await ate(async () => (await linha()).erro);
+    m.espelho.conferir(A);
+    await ate(() => m.buscas.length === 4);
+    await quieto();
+    expect(commits(m)).toEqual([UM]); // a recusa vale para o mesmo conteúdo
+    m.heads[A] = TRES;
+    m.espelho.conferir(A);
+    await ate(() => commits(m).length === 2);
+    await quieto();
+    expect([commits(m), await linha()]).toEqual([[UM, TRES], EM_DIA(TRES)]);
+  });
+
+  it('a conferência que falha é repetida, sem dizer que a branch está atrasada', async () => {
+    const m = await emDia();
+    m.heads[A] = DOIS;
+    m.antesDeBuscar.mockRejectedValueOnce(new ErroDeSalaOcupada()).mockRejectedValueOnce(new Error('incus'));
+    m.espelho.conferir(A);
+    await ate(() => m.buscas.length === 2);
+    await passar(MINUTO);
+    expect([m.buscas.length, await linha()]).toEqual([3, EM_DIA(UM)]);
+    await passar(MINUTO);
+    expect([commits(m), await linha()]).toEqual([[UM, DOIS], EM_DIA(DOIS)]);
+  });
+
+  it('a mudança achada fica pendente antes do envio: uma parada nesse ponto não a perde', async () => {
+    const m = await emDia();
+    m.heads[A] = DOIS;
+    const presa = Promise.withResolvers<void>();
+    m.antesDeEnviar.mockReturnValueOnce(presa.promise.then(() => { throw passageira(); }));
+    m.espelho.conferir(A);
+    await ate(() => m.antesDeEnviar.mock.calls.length === 2);
+    expect((await linha()).pendente).toBe(true);
+    presa.resolve();
+    await m.espelho.parar();
+    const espelho = m.subir();
+    void espelho.iniciar();
+    espelho.conferir(A); // a conversa volta junto com a plataforma
+    await ate(() => commits(m).length === 2);
+    await quieto();
+    expect([commits(m), await linha()]).toEqual([[UM, DOIS], EM_DIA(DOIS)]);
+  });
+
+  it('com a chave que só lê, não copia nada nem pergunta ao GitHub', async () => {
+    await projetos.conferirPermissao('loja', async () => 'so-le');
+    await inserir();
+    const m = montar();
+    m.heads[A] = UM;
+    m.espelho.conferir(A);
+    await quieto();
+    expect([m.buscas, m.conferirAcesso.mock.calls, await linha()]).toEqual([[], [], EM_DIA(null)]);
+  });
+
+  it('a encerrada não tem o que conferir', async () => {
+    const m = await emDia();
+    await encerrar();
+    delete m.heads[A];
+    m.espelho.conferir(A);
+    await quieto();
+    expect([m.buscas.length, await linha()]).toEqual([1, EM_DIA(UM)]);
   });
 });
 
@@ -534,10 +724,23 @@ describe('ao encerrar', () => {
     expect([commits(m), await linha(), existsSync(arquivo())]).toEqual([[UM, DOIS], EM_DIA(DOIS), false]);
   });
 
-  it('a pausada em dia não é ligada só para isso; com pendência já copiada, só envia', async () => {
+  it('a pausada também é olhada: a volta sem aviso chega à branch', async () => {
     await inserir();
     const m = montar();
-    m.situacao.mockResolvedValue({ pausada: true } as never);
+    m.heads[A] = DOIS; // não confirmado
+    m.espelho.mudou(A);
+    await ate(() => m.envios.length);
+    await quieto();
+    m.heads[A] = UM;
+    m.situacao.mockResolvedValue({ pausada: true });
+    await terminar(m);
+    expect([commits(m), await linha()]).toEqual([[DOIS, UM], EM_DIA(UM)]);
+  });
+
+  it('a desligada em dia não é ligada só para isso; com pendência já copiada, só envia', async () => {
+    await inserir();
+    const m = montar();
+    m.situacao.mockResolvedValue({ pausada: false, desligada: true });
     m.heads[A] = UM;
     await m.espelho.terminar(A, 15_000);
     expect(m.buscas).toEqual([]);
@@ -643,6 +846,26 @@ describe('ao encerrar', () => {
     const m = montar();
     await m.espelho.terminar('ffffffff', 15_000);
     expect(m.buscas).toEqual([]);
+  });
+
+  it('a recusa definitiva numa encerrada também acaba aos 7 dias, com a plataforma no ar, e leva todas as cópias', async () => {
+    await inserir();
+    const m = montar();
+    m.antesDeEnviar.mockImplementation(async () => { throw definitiva(); });
+    m.heads[A] = UM;
+    await terminar(m);
+    await encerrar(A, '6 days 23 hours');
+    await passar(MINUTO);
+    const tentativas = m.antesDeEnviar.mock.calls.length;
+    expect((await linha()).pendente).toBe(true);
+    await passar(30 * MINUTO);
+    writeFileSync(join(dirname(arquivo()), 'commits.enviando'), 'de uma queda');
+    writeFileSync(join(dirname(arquivo()), 'commits.nova'), 'de uma queda');
+    await encerrar(A, '7 days 1 second');
+    await passar(31 * MINUTO);
+    expect(m.antesDeEnviar).toHaveBeenCalledTimes(tentativas);
+    expect(await linha()).toEqual({ commit: null, erro: expect.stringContaining('parou de tentar'), pendente: false });
+    expect(readdirSync(dirname(arquivo()))).toEqual([]);
   });
 
   it('a encerrada continua sendo tentada por 7 dias; depois disso, desiste e apaga a cópia', async () => {

@@ -5,7 +5,7 @@ import { PORTA_DO_AGENTE } from '../agente/src/servidor.ts';
 import { abrirBanco, type Banco } from './banco/banco.js';
 import { Chat } from './chat/chat.js';
 import { ClienteDoAgente, tokenDoAgente } from './chat/cliente-do-agente.js';
-import { executarProcesso } from './comando.js';
+import { executarEmGrupo, executarProcesso } from './comando.js';
 import { carregarConfiguracao } from './config.js';
 import { lerDemonstracao } from './demonstracao.js';
 import { encerrarComSinal } from './encerramento.js';
@@ -65,6 +65,7 @@ try {
     contas: portao,
     usou: (salaId) => ciclo.usou(salaId),
     aoMudarCodigo: (salaId) => espelho.mudou(salaId),
+    aoPoderMudar: (salaId) => espelho.conferir(salaId),
     // Chamado também quando a VM muda de endereço: o portão acompanha a sala junto com a conversa.
     conectar: (sala, { host }) => {
       conexoesDoPortao.manter(sala.id, { host, porta: PORTA_DO_AGENTE });
@@ -99,8 +100,8 @@ try {
   const espelho = new Espelho({
     banco, projetos, salas, gerente, pastaDeDados,
     github: {
-      enviar: (envio, chave) => enviarBranch(executarProcesso, envio, chave, pastaDeDados),
-      branchExiste: (projeto, salaId, chave) => branchExiste(executarProcesso, projeto, salaId, chave, pastaDeDados),
+      enviar: (envio, chave) => enviarBranch(executarEmGrupo, envio, chave, pastaDeDados),
+      branchExiste: (projeto, salaId, chave) => branchExiste(executarEmGrupo, projeto, salaId, chave, pastaDeDados),
       conferirAcesso,
     },
   });

@@ -1,8 +1,11 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { executarProcesso, gravarSaida } from '../src/comando.js';
+import { executarEmGrupo, executarProcesso, gravarSaida } from '../src/comando.js';
 
 const node = (codigo: string, ...argumentos: string[]) =>
   executarProcesso(process.execPath, ['-e', codigo, ...argumentos]);
@@ -159,4 +162,53 @@ describe('gravarSaida', () => {
     expect(readFileSync(alvo, 'utf8')).toBe('antes');
     expect(existsSync(join(pasta, 'inexistente'))).toBe(false);
   });
+});
+
+describe('executarEmGrupo', () => {
+  // Como o `git push`: quem fala com a rede é um neto, que não morre com o pai. Os pids são os nossos, anotados por eles.
+  const COM_NETO = 'sleep 60 & echo $! > "$0"; echo saiu; echo avisou >&2; wait';
+  const vivo = (pid: number) => {
+    // O que já morreu e ninguém recolheu ainda aparece no /proc como zumbi.
+    try { return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; }
+  };
+  const pasta = mkdtempSync(join(tmpdir(), 'api-grupo-'));
+  afterAll(() => rmSync(pasta, { recursive: true, force: true }));
+  const lerPid = (arquivo: string) => vi.waitFor(() => {
+    const pid = Number(readFileSync(arquivo, 'utf8'));
+    expect(pid).toBeGreaterThan(0);
+    return pid;
+  }, 5000);
+
+  it('responde como `executarProcesso`', async () => {
+    const casos: Parameters<typeof executarProcesso>[] = [
+      ['sh', ['-c', 'printf "$X"; printf aviso >&2; exit 3'], { X: 'ação' }], ['sh', ['-c', 'cat; printf "[$API_SENHA]"']],
+      ['programa-que-nao-existe-api', []], ['sh', ['-c', 'kill -9 $$']], ['sh', ['com\0nulo']], ['sh', ['-c', 'exec sleep 60'], {}, 50],
+    ];
+    vi.stubEnv('API_SENHA', 'segredo');
+    for (const caso of casos) expect(await executarEmGrupo(...caso)).toEqual(await executarProcesso(...caso));
+    vi.unstubAllEnvs();
+  });
+
+  it('no prazo, termina também os que o programa criou', async () => {
+    const arquivo = join(pasta, 'prazo');
+    const resultado = await executarEmGrupo('sh', ['-c', COM_NETO, arquivo], {}, 500);
+    expect(resultado).toEqual({ codigo: 1, saida: 'saiu\n', erro: expect.stringMatching(/^avisou\n.*não terminou em 500 ms/s) });
+    const pid = await lerPid(arquivo);
+    await vi.waitFor(() => expect(vivo(pid)).toBe(false));
+  });
+
+  it('quando a plataforma sai, nenhum fica para trás', async () => {
+    const arquivo = join(pasta, 'saida');
+    const modulo = fileURLToPath(new URL('../src/comando.ts', import.meta.url));
+    const plataforma = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+      import { executarEmGrupo } from ${JSON.stringify(modulo)};
+      void executarEmGrupo('sh', ['-c', ${JSON.stringify(COM_NETO)}, ${JSON.stringify(arquivo)}]);
+      process.stdin.once('data', () => process.exit());
+    `], { stdio: ['pipe', 'ignore', 'inherit'] });
+    const pid = await lerPid(arquivo);
+    expect(vivo(pid)).toBe(true);
+    plataforma.stdin.write('x');
+    await once(plataforma, 'exit');
+    await vi.waitFor(() => expect(vivo(pid)).toBe(false));
+  }, 20_000);
 });

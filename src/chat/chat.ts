@@ -10,6 +10,7 @@ export interface DependenciasDoChat {
   contas: Pick<Portao, 'conta' | 'fecharConta'>;
   usou?: (salaId: string) => void; // um pedido enviado daqui foi aceito, ou terminou
   aoMudarCodigo?: (salaId: string) => void; // uma publicação ou um "desfazer" acabou de chegar
+  aoPoderMudar?: (salaId: string) => void; // o código pode ter mudado sem que isso fosse dito
   limiteDoHistorico?: number; // por sala, em bytes
   esperaDaReposicaoMs?: number;
 }
@@ -176,6 +177,8 @@ export class Chat {
       this.conversas.set(sala.id, conversa);
     }
     conversa.parar = this.assinarOServico(sala.id, conversa);
+    // O último aviso pode ter se perdido numa queda. Com um pedido em andamento, o `fim` dele ainda vem.
+    if (conversa.recebido > 0 && !conversa.ocupada) protegido(() => this.d.aoPoderMudar?.(sala.id));
     return conversa;
   }
 
@@ -195,6 +198,8 @@ export class Chat {
           conversa.recebido = evento.n;
           this.anotarAndamento(salaId, conversa, evento);
           if (evento.tipo === 'publicada' || evento.tipo === 'desfeita') protegido(() => this.d.aoMudarCodigo?.(salaId));
+          // Uma publicação que não subiu, ou interrompida, pode ter ficado.
+          if (evento.tipo === 'fim') protegido(() => this.d.aoPoderMudar?.(salaId));
           return this.guardar(salaId, conversa, evento);
         }
         // O serviço só manda o que vem depois do último: ele perdeu os dados e recomeçou a contagem.
