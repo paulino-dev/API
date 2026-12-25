@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { executarProcesso, gravarSaida } from '../src/comando.js';
 
 const node = (codigo: string, ...argumentos: string[]) =>
@@ -73,6 +73,36 @@ describe('executarProcesso', () => {
     rmSync(join(destino, '..'), { recursive: true });
   });
 
+  it.each([0, -0.4, -3, 0.2])('com %s ms de limite, encerra logo, em vez de ficar sem limite', async (limiteMs) => {
+    const parado = 'setTimeout(() => {}, 5000)';
+    const inicio = performance.now();
+    expect((await executarProcesso(process.execPath, ['-e', parado], undefined, limiteMs)).erro).toContain('não terminou em 1 ms');
+    const pasta = mkdtempSync(join(tmpdir(), 'api-limite-'));
+    expect((await gravarSaida(process.execPath, ['-e', parado], join(pasta, 'saida'), { bytes: 10, ms: limiteMs })).erro).toContain('não terminou em 1 ms');
+    rmSync(pasta, { recursive: true });
+    expect(performance.now() - inicio).toBeLessThan(3000);
+  });
+
+  it('a mensagem do limite não mostra fração', async () => {
+    const { erro } = await executarProcesso(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], undefined, 1002.2451171875);
+    expect(erro).toContain('não terminou em 1 s e foi encerrado');
+  });
+
+  it('os segredos do .env não passam para o processo, a não ser quando pedidos', async () => {
+    const segredos = { API_BANCO: 'a', API_SENHA: 'b', API_BANCO_SENHA: 'c', GITHUB_TOKEN: 'd', ANTHROPIC_API_KEY: 'e' };
+    for (const [nome, valor] of Object.entries(segredos)) vi.stubEnv(nome, valor);
+    const codigo = `process.stdout.write(JSON.stringify([${JSON.stringify(Object.keys(segredos))}.map((n) => process.env[n] ?? null), process.env.PATH]))`;
+    const vazio = [[null, null, null, null, null], process.env.PATH];
+    expect(JSON.parse((await executarProcesso(process.execPath, ['-e', codigo])).saida)).toEqual(vazio);
+    const pasta = mkdtempSync(join(tmpdir(), 'api-limite-'));
+    await gravarSaida(process.execPath, ['-e', codigo], join(pasta, 'saida'), { bytes: 10_000, ms: 10_000 });
+    expect(JSON.parse(readFileSync(join(pasta, 'saida'), 'utf8'))).toEqual(vazio);
+    rmSync(pasta, { recursive: true });
+    const pedido = await executarProcesso(process.execPath, ['-e', codigo], { GITHUB_TOKEN: 'pedido' });
+    expect(JSON.parse(pedido.saida)[0]).toEqual([null, null, null, 'pedido', null]);
+    vi.unstubAllEnvs();
+  });
+
   it('aceita saídas maiores que o limite padrão do execFile', async () => {
     const resultado = await node('process.stdout.write("a".repeat(4 * 1024 * 1024))');
     expect(resultado.codigo).toBe(0);
@@ -108,7 +138,7 @@ describe('gravarSaida', () => {
   it('para no prazo', async () => {
     const { codigo, erro } = await gravar('process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)', novo(), { ms: 500 });
     expect(codigo).not.toBe(0);
-    expect(erro).toContain('não terminou em 0.5 s');
+    expect(erro).toContain('não terminou em 500 ms');
   });
 
   it('devolve a falha do processo, com o fim da saída de erro, e a de não existir', async () => {

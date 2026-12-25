@@ -2,7 +2,8 @@ import { execFile, spawn } from 'node:child_process';
 import { open } from 'node:fs/promises';
 
 export interface Resultado { codigo: number; saida: string; erro: string }
-// `ambiente` é somado ao da plataforma. Segredos vão por ele: os argumentos ficam visíveis no `ps`.
+// `ambiente` é somado ao da plataforma, sem os segredos dela: o que o programa precisar vai por ele, porque os argumentos
+// ficam visíveis no `ps`.
 // Passado `limiteMs`, o processo é encerrado, e o que ele já tinha escrito é devolvido.
 export type Executor = (
   programa: string,
@@ -13,6 +14,20 @@ export type Executor = (
 
 // A saída da instalação de pacotes é longa.
 const LIMITE_DA_SAIDA = 64 * 1024 * 1024;
+
+const SEGREDOS = /^(API_.*|GITHUB_TOKEN|ANTHROPIC_API_KEY)$/; // o que o `.env` tem
+
+function ambienteSemSegredos(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(process.env).filter(([nome]) => !SEGREDOS.test(nome)));
+}
+
+/** O que sobra de um prazo pode ter fração, que o Node recusa, e já ter acabado: para ele, 0 é não ter limite. */
+const limiteInteiro = (ms: number) => Math.max(1, Math.ceil(ms));
+
+function naoTerminou(programa: string, ms: number): string {
+  const inteiro = limiteInteiro(ms);
+  return `O processo "${programa}" não terminou em ${inteiro < 1000 ? `${inteiro} ms` : `${Math.round(inteiro / 1000)} s`} e foi encerrado`;
+}
 
 // Nunca rejeita: toda falha vira `codigo` diferente de 0.
 export const executarProcesso: Executor = (programa, argumentos, ambiente, limiteMs) =>
@@ -28,8 +43,8 @@ export const executarProcesso: Executor = (programa, argumentos, ambiente, limit
         argumentos,
         {
           maxBuffer: LIMITE_DA_SAIDA,
-          env: { ...process.env, ...ambiente },
-          timeout: limiteMs && Math.ceil(limiteMs), // o Node recusa fração, e o que sobra de um prazo costuma ter
+          env: { ...ambienteSemSegredos(), ...ambiente },
+          timeout: limiteMs === undefined ? undefined : limiteInteiro(limiteMs),
           // O `incus exec` repassa o SIGTERM ao comando da VM em vez de terminar.
           killSignal: 'SIGKILL',
         },
@@ -39,7 +54,7 @@ export const executarProcesso: Executor = (programa, argumentos, ambiente, limit
           if (falha.signal) {
             // `killed` diz que o sinal partiu daqui, e o único motivo é o limite de tempo.
             const descricao = falha.killed
-              ? `O processo "${programa}" não terminou em ${limiteMs! / 1000} s e foi encerrado`
+              ? naoTerminou(programa, limiteMs!)
               : `Processo "${programa}" encerrado pelo sinal ${falha.signal}`;
             return resolver({ codigo: 1, saida, erro: [erro, descricao].filter(Boolean).join('\n') });
           }
@@ -67,7 +82,9 @@ export const gravarSaida: Gravador = async (programa, argumentos, destino, { byt
     // 'wx' só cria: não escreve no que já existe, nem segue um link.
     const arquivo = await open(destino, 'wx', 0o600);
     try {
-      const filho = spawn(programa, argumentos, { stdio: ['ignore', 'pipe', 'pipe'], timeout: Math.ceil(ms), killSignal: 'SIGKILL' });
+      const filho = spawn(programa, argumentos, {
+        stdio: ['ignore', 'pipe', 'pipe'], env: ambienteSemSegredos(), timeout: limiteInteiro(ms), killSignal: 'SIGKILL',
+      });
       let erro = '';
       filho.stderr.setEncoding('utf8').on('data', (texto: string) => (erro = (erro + texto).slice(-FIM_DO_ERRO)));
       const fim = new Promise<{ codigo: number | null }>((resolver, rejeitar) => {
@@ -92,7 +109,7 @@ export const gravarSaida: Gravador = async (programa, argumentos, destino, { byt
       if (passou) erro = `A saída de "${programa}" passou de ${bytes} bytes`;
       else if (codigo === null) {
         const noPrazo = performance.now() - inicio < ms;
-        erro += `${erro && '\n'}O processo "${programa}" ${noPrazo ? 'foi encerrado por um sinal' : `não terminou em ${ms / 1000} s e foi encerrado`}`;
+        erro += (erro && '\n') + (noPrazo ? `O processo "${programa}" foi encerrado por um sinal` : naoTerminou(programa, ms));
       }
       return { codigo: passou ? 1 : codigo ?? 1, saida: '', erro };
     } finally {
