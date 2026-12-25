@@ -3,6 +3,7 @@ import type { Banco } from './banco/banco.js';
 import { comLimite } from './com-limite.js';
 import type { ConexoesDasSalas } from './portao/conexoes.js';
 import type { Portao } from './portao/portao.js';
+import { ocultarSegredos } from './seguranca/ocultar.js';
 
 export interface OQueEncerrar {
   pararPrazos: () => void;
@@ -14,17 +15,38 @@ export interface OQueEncerrar {
 }
 
 const PRAZO_MS = 4000;
+const FOLGA_MS = 1000;
 
-/** Num pedido para parar, o gasto das chamadas em andamento é gravado antes de sair. As salas continuam no ar. */
+/**
+ * Num pedido para parar, o gasto das chamadas em andamento é gravado antes de sair. As salas continuam no ar. Uma falha que
+ * ninguém tratou encerra do mesmo jeito, com código 1: depois dela, não se sabe em que estado a plataforma ficou.
+ */
 export function encerrarComSinal(d: OQueEncerrar): void {
   let encerrando = false;
-  for (const sinal of ['SIGTERM', 'SIGINT'] as const) {
-    process.on(sinal, () => {
-      if (encerrando) return; // com Ctrl+C, o terminal e o npm mandam cada um o seu
-      encerrando = true;
-      void encerrar(d).then(() => process.exit());
+  const sair = () => {
+    if (encerrando) return; // com Ctrl+C, o terminal e o npm mandam cada um o seu
+    encerrando = true;
+    setTimeout(() => process.exit(1), 2 * (d.prazoMs ?? PRAZO_MS) + FOLGA_MS); // o que não respeitar os prazos não segura a saída
+    encerrar(d).catch(naoParouComoDevia).finally(() => process.exit());
+  };
+  for (const sinal of ['SIGTERM', 'SIGINT'] as const) process.on(sinal, sair);
+  for (const falha of ['unhandledRejection', 'uncaughtException'] as const) {
+    process.on(falha, (erro: unknown) => {
+      process.exitCode = 1;
+      console.error('A plataforma vai parar por uma falha inesperada: %s', descrever(erro));
+      sair();
     });
   }
+}
+
+/** A mensagem e onde foi. Outras propriedades do erro, como os parâmetros de uma consulta, ficam de fora. */
+function descrever(erro: unknown): string {
+  return ocultarSegredos(erro instanceof Error ? erro.stack ?? `${erro.name}: ${erro.message}` : String(erro));
+}
+
+function naoParouComoDevia(erro: unknown): void {
+  console.error('A plataforma não parou como devia: %s', erro instanceof Error ? erro.message : String(erro));
+  process.exitCode = 1;
 }
 
 async function encerrar({ pararPrazos, servidor, conexoes, portao, banco, prazoMs = PRAZO_MS }: OQueEncerrar): Promise<void> {
@@ -37,7 +59,6 @@ async function encerrar({ pararPrazos, servidor, conexoes, portao, banco, prazoM
     await contas;
     await comLimite(prazoMs, () => banco.fechar(), () => { throw new Error('o banco não fechou a tempo'); });
   } catch (erro) {
-    console.error('A plataforma não parou como devia: %s', erro instanceof Error ? erro.message : String(erro));
-    process.exitCode = 1;
+    naoParouComoDevia(erro);
   }
 }
