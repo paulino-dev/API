@@ -1,10 +1,11 @@
 import http, { type IncomingMessage } from 'node:http';
 import net from 'node:net';
 import { setTimeout as esperar } from 'node:timers/promises';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { criarPortaLocal } from '../../agente/src/portao.ts';
 import { criarServidorDoAgente } from '../../agente/src/servidor.ts';
 import { ConexoesDasSalas, manterConexoes } from '../../src/portao/conexoes.js';
+import { ligarPortao } from '../../src/portao/ligacao.js';
 import { criarPortao } from '../../src/portao/portao.js';
 import type { Endereco } from '../../src/salas/gerente.js';
 import { ConversaFalsa, escutar, TOKEN } from '../apoio/servico-falso.js';
@@ -144,6 +145,58 @@ it('por sala: manter de novo no mesmo endereço não muda nada, noutro troca, e 
   conexoes.parar('b');
   conexoes.manter('b', em('2'));
   expect(acoes).toEqual(['abre a 1', 'abre b 2', 'para a 1', 'abre a 3', 'para b 2', 'abre b 2']);
+});
+
+describe('ligação com as salas', () => {
+  /** Duas salas de verdade na rede, e o fim delas avisado como `Salas` avisa. */
+  async function ligar() {
+    const [um, dois] = [await subirSala(), await subirSala()];
+    const avisos: ((id: string) => void)[] = [];
+    const recebidos: string[] = [];
+    const ligacao = ligarPortao({
+      salas: { aoEncerrar: (avisar) => void avisos.push(avisar) },
+      token: (id) => `token-${id}`,
+      receber: (socket, id) => { recebidos.push(id); socket.on('error', () => {}).resume(); },
+    });
+    encerramentos.push(() => ligacao.pararTodas());
+    return { um, dois, ligacao, recebidos, encerrar: (id: string) => { for (const avisar of avisos) avisar(id); } };
+  }
+
+  it('a sala encerrada perde as conexões, e a outra não', async () => {
+    const { um, dois, ligacao, recebidos, encerrar } = await ligar();
+    ligacao.manter('a', um.endereco);
+    ligacao.manter('b', dois.endereco);
+    await vi.waitFor(() => expect([...recebidos].sort().join('')).toBe('aaaabbbb'));
+    expect(um.pedidos[0]!.headers.authorization).toBe('Bearer token-a');
+    encerrar('a');
+    await vi.waitFor(() => expect(um.abertos()).toHaveLength(0));
+    await esperar(1200); // passa da espera antes de uma nova tentativa
+    expect(um.sockets).toHaveLength(4);
+    expect(dois.abertos()).toHaveLength(4);
+  });
+
+  it('quando o endereço passa a outra sala, as conexões da antiga param', async () => {
+    const { um, dois, ligacao, recebidos } = await ligar();
+    ligacao.manter('a', um.endereco);
+    ligacao.manter('b', dois.endereco);
+    await vi.waitFor(() => expect(recebidos).toHaveLength(8));
+    ligacao.ocupar('c', um.endereco); // ainda subindo
+    await vi.waitFor(() => expect(um.abertos()).toHaveLength(0));
+    ligacao.ocupar('b', dois.endereco); // já era dela
+    ligacao.manter('c', dois.endereco);
+    await vi.waitFor(() => expect(recebidos.filter((id) => id === 'c')).toHaveLength(4));
+    expect(dois.abertos()).toHaveLength(4);
+    expect(dois.pedidos.at(-1)!.headers.authorization).toBe('Bearer token-c');
+  });
+
+  it('parar todas', async () => {
+    const { um, dois, ligacao, recebidos } = await ligar();
+    ligacao.manter('a', um.endereco);
+    ligacao.manter('b', dois.endereco);
+    await vi.waitFor(() => expect(recebidos).toHaveLength(8));
+    ligacao.pararTodas();
+    await vi.waitFor(() => expect([...um.abertos(), ...dois.abertos()]).toHaveLength(0));
+  });
 });
 
 it('de ponta a ponta: o agente chama a porta local, e a plataforma reiniciada no meio não deixa nada preso', async () => {

@@ -34,6 +34,10 @@ export function custoUsd(modelo: string, uso: Uso): number {
 }
 
 /** Para o modelo que a tabela não conhece: cobrar a mais na conta da sala é melhor do que perder a conta. */
+export function custoOuMaiorUsd(modelo: string, uso: Uso): number {
+  return modeloTemPreco(modelo) ? custoUsd(modelo, uso) : maiorCustoUsd(uso);
+}
+
 export function maiorCustoUsd(uso: Uso): number {
   return Math.max(...[...TABELA.keys()].map((modelo) => custoUsd(modelo, uso)));
 }

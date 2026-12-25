@@ -1,189 +1,186 @@
-import { once } from 'node:events';
-import http, { type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from 'node:http';
-import https from 'node:https';
+import http, { type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
-import { buffer } from 'node:stream/consumers';
 import { comLimite } from '../com-limite.js';
-import { lerCorpo } from '../corpo-do-pedido.js';
-import { eObjeto } from '../json.js';
+import { Chamada, mensagemDe, recusar } from './chamada.js';
+import { Interprete } from './interprete.js';
 import { Livro } from './livro.js';
-import { motivoDaRecusa } from './regras.js';
-import { ContadorDeUso } from './uso.js';
+import { motivoNosCabecalhos } from './regras.js';
 
 export interface ContaDaSala { modelo: string; tetoUsd: number; gastoUsd: number; chave: string }
+
+const PRAZOS = {
+  corpoMs: 60_000, // para o pedido chegar inteiro
+  silencioMs: 15 * 60_000, // da Anthropic: sem streaming, a resposta longa só chega no fim
+  usoMs: 30_000, // da chamada abandonada, até a Anthropic dizer o que a entrada custou
+  pensamentoMs: 5 * 60_000, // da abandonada num pensamento sem estimativa, até o fim dizer quanto ele custou
+  leituraMs: 5000, // para a sala voltar a ler o que ficou parado
+  parcialMs: 5000, // entre uma gravação e outra do gasto da resposta que ainda está vindo
+};
+export type Prazos = typeof PRAZOS;
 
 export interface DependenciasDoPortao {
   sala: (id: string) => Promise<ContaDaSala | undefined>; // `undefined` se ela já foi encerrada
   registrarGasto: (salaId: string, usd: number) => Promise<void>;
   destino?: string;
   esperaParaRegravarMs?: number; // a inicial, quando o banco falha
+  prazos?: Partial<Prazos>;
+  limiteDosCorpos?: number; // em bytes, somando os de todas as salas
 }
 
 export interface SaldoDaSala { tetoUsd: number; gastoUsd: number }
 
 export interface Portao {
-  /** Passa a atender o que a sala mandar por esta conexão, que é quem diz de que sala é. */
+  /** Passa a atender o que a sala mandar por esta conexão, que é quem diz de que sala é. Serve para um pedido. */
   receber(socket: Socket, salaId: string): void;
   /** O gasto inclui o que ainda não pôde ser gravado. */
   conta(salaId: string): Promise<SaldoDaSala | undefined>;
   /** O mesmo, depois de esperar, por um prazo curto, as chamadas da sala que ainda estão terminando. */
   fecharConta(salaId: string, prazoMs?: number): Promise<SaldoDaSala | undefined>;
+  /** Para de atender, fecha as chamadas e grava as contas. Demora perto de `prazoMs`, no máximo. */
+  encerrar(prazoMs?: number): Promise<void>;
+  /** Derruba tudo, sem esperar. */
   fechar(): void;
 }
+
+/** O que uma sala ocupa agora. */
+interface Mesa {
+  chamadas: number; // também as abandonadas, até a conta delas fechar
+  reservas: Set<{ usd: number }>; // o máximo que as chamadas em andamento ainda podem somar ao gasto
+  corpo: Promise<void>; // termina quando o corpo da vez sai da memória
+}
+interface Conexao { salaId: string; pedidos: number }
 
 const DESTINO = 'https://api.anthropic.com';
 const MENSAGENS = '/v1/messages';
 const CAMINHOS = [MENSAGENS, `${MENSAGENS}/count_tokens`];
+const CHAMADAS_POR_SALA = 4;
 const LIMITE_DO_CORPO = 32 * 1024 * 1024; // o da própria Anthropic
-const PRAZO_DO_CORPO_MS = 60_000;
-const PRAZO_DO_SILENCIO_MS = 15 * 60_000; // sem streaming, a resposta longa só chega no fim
-const PRAZO_DO_USO_MS = 30_000; // da interrompida, até a Anthropic dizer o que a entrada custou
+const LIMITE_DOS_CORPOS = 4 * LIMITE_DO_CORPO;
+const MAXIMO_EM_SEQUENCIA = 1000; // pedidos a mais numa conexão, que são ignorados, antes de ela ser derrubada
 const PRAZO_DO_FECHAMENTO_MS = 5000;
-
-const DA_CONEXAO = [
-  'connection', 'keep-alive', 'proxy-connection', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer',
-  'transfer-encoding', 'upgrade', 'expect', 'host', 'content-length', 'content-encoding',
-];
-const CREDENCIAIS = ['authorization', 'x-api-key', 'accept-encoding'];
+const TENTE_DE_NOVO = { 'retry-after': '5', 'x-should-retry': 'true' };
 
 /**
  * Por onde o agente das salas fala com a Anthropic. A chave só entra aqui, e o gasto é contado aqui. Qualquer processo
  * da VM alcança o portão, inclusive a aplicação: nada do que chega é confiável, e o pior que se consegue é gastar o
- * teto da própria sala.
+ * teto da própria sala, mais uma chamada.
  */
 export function criarPortao(d: DependenciasDoPortao): Portao {
   const destino = d.destino ?? DESTINO;
-  const { request } = destino.startsWith('https:') ? https : http;
+  const prazos = { ...PRAZOS, ...d.prazos };
+  const limiteDosCorpos = d.limiteDosCorpos ?? LIMITE_DOS_CORPOS;
   const livro = new Livro(d.registrarGasto, d.esperaParaRegravarMs);
-  const salas = new Map<Socket, string>(); // as conexões abertas
+  const interprete = new Interprete();
+  const conexoes = new Map<Socket, Conexao>(); // as abertas
+  const mesas = new Map<string, Mesa>();
   const emAndamento = new Map<string, Set<Promise<void>>>();
+  const chamadas = new Set<Chamada>();
+  let bytesDosCorpos = 0;
+  let encerrando = false;
 
   const ler = (salaId: string) => livro.ler(salaId, () => d.sala(salaId));
 
+  /** O que dá para recusar sem ler o corpo é recusado antes: nem a memória nem o tempo da plataforma são gastos. */
   async function atender(req: IncomingMessage, res: ServerResponse, salaId: string): Promise<void> {
-    const prazo = setTimeout(() => req.destroy(), PRAZO_DO_CORPO_MS);
-    const corpo = await lerCorpo(req, LIMITE_DO_CORPO).finally(() => clearTimeout(prazo));
-    const caminho = req.url!.replace(/\?.*$/s, '');
-    if (req.method !== 'POST' || !CAMINHOS.includes(caminho)) return recusar(res, 404, 'not_found_error', 'Não encontrado.');
-    if (corpo === undefined) return recusar(res, 413, 'request_too_large', 'O pedido passa de 32 MB.');
-    const dados = lerObjeto(corpo);
-    if (!dados) return recusar(res, 400, 'invalid_request_error', 'O corpo não é um objeto JSON.');
-
-    const conta = await ler(salaId);
-    if (!conta) return recusar(res, 403, 'permission_error', 'Esta sala foi encerrada.');
-    const motivo = motivoDaRecusa(dados, req.headers, conta.modelo);
-    if (motivo) return recusar(res, 403, 'permission_error', motivo);
-    if (conta.gastoUsd >= conta.tetoUsd) {
-      return recusar(res, 402, 'billing_error', 'O limite de uso desta sala foi atingido.', { 'x-portao': 'teto', 'x-should-retry': 'false' });
-    }
-    if (res.destroyed) return;
-    await repassar(req, res, dados, salaId, conta.chave, caminho === MENSAGENS);
-  }
-
-  async function repassar(
-    req: IncomingMessage, res: ServerResponse, dados: Record<string, unknown>, salaId: string, chave: string, cobrada: boolean,
-  ): Promise<void> {
-    // Escrito de novo a partir do que foi conferido: uma chave repetida no JSON original poderia dizer outra coisa.
-    const corpo = JSON.stringify(dados);
-    const pedido = request(destino + req.url, {
-      method: 'POST',
-      timeout: PRAZO_DO_SILENCIO_MS,
-      headers: {
-        ...semOsDaConexao(req.headers, CREDENCIAIS),
-        'x-api-key': chave, 'accept-encoding': 'identity', 'content-length': Buffer.byteLength(corpo),
-      },
-    });
-    pedido.on('error', () => {}); // quem espera a resposta, ou a lê, recebe a falha
-    pedido.on('timeout', () => pedido.destroy(new Error('a Anthropic parou de responder')));
-    const contador = new ContadorDeUso(String(dados.model));
-    res.once('close', () => {
-      if (res.writableFinished) return;
-      if (!cobrada || contador.comecou) return void pedido.destroy();
-      // A entrada já foi enviada, e só a resposta diz o que ela custou. Sem streaming, isso vem no fim.
-      if (dados.stream === true) setTimeout(() => pedido.destroy(), PRAZO_DO_USO_MS).unref();
-    });
-    pedido.end(corpo);
-
-    let resposta: IncomingMessage;
-    try {
-      [resposta] = (await once(pedido, 'response')) as [IncomingMessage];
-    } catch (erro) {
-      if (res.destroyed) return;
-      console.error('Sala %s: não foi possível falar com a Anthropic: %s', salaId, limpar(mensagemDe(erro), chave));
-      return recusar(res, 502, 'api_error', 'Não foi possível falar com a Anthropic.');
-    }
-    const status = resposta.statusCode!;
-    const cabecalhos = { ...semOsDaConexao(resposta.headers, ['set-cookie'], chave), connection: 'close' };
-    const emFluxo = String(resposta.headers['content-type']).startsWith('text/event-stream');
-    if (status === 200 && cobrada && emFluxo) {
-      res.writeHead(status, cabecalhos).flushHeaders();
-      return repassarFluxo(resposta, res, contador, salaId);
-    }
-    const inteira = await buffer(resposta);
-    if (status === 200 && cobrada) {
-      contador.mensagem(lerObjeto(inteira.toString()) ?? {});
-      conferir(contador, salaId);
-      await livro.somar(salaId, contador.totalUsd());
-    }
-    if (res.destroyed) return;
-    const limpa = Buffer.from(limpar(inteira.toString(), chave));
-    res.writeHead(status, { ...cabecalhos, 'content-length': limpa.length }).end(limpa);
-  }
-
-  /** Entrega cada evento assim que ele chega inteiro, menos o último, que espera a conta ser gravada. */
-  async function repassarFluxo(resposta: IncomingMessage, res: ServerResponse, contador: ContadorDeUso, salaId: string): Promise<void> {
-    let somado = 0;
-    const acertar = async (usd: number) => {
-      const falta = usd - somado;
-      if (falta <= 0) return;
-      somado = usd;
-      await livro.somar(salaId, falta);
+    const negar = async (status: number, tipo: string, motivo: string, cabecalhos?: OutgoingHttpHeaders) => {
+      await descartarCorpo(req, prazos.corpoMs); // com o corpo por ler, a conexão cairia antes de a resposta chegar
+      recusar(res, status, tipo, motivo, cabecalhos);
     };
-    let resto = Buffer.alloc(0);
-    let caiu = false;
-    try {
-      for await (const pedaco of resposta as AsyncIterable<Buffer>) {
-        resto = Buffer.concat([resto, pedaco]);
-        for (let fim = fimDoEvento(resto); fim > 0; fim = fimDoEvento(resto)) {
-          const bloco = resto.subarray(0, fim);
-          resto = resto.subarray(fim);
-          const evento = lerEvento(bloco.toString());
-          if (evento) contador.evento(evento);
-          // Já no começo: se a plataforma cair durante a resposta, a parte maior da conta não se perde.
-          if (evento?.type === 'message_start') void acertar(contador.entradaUsd());
-          if (evento?.type === 'message_stop') await acertar(contador.totalUsd());
-          if (res.destroyed) {
-            if (contador.comecou) return; // sair do laço cancela a chamada; o `finally` acerta a conta
-          } else if (!res.write(bloco)) await escoar(res);
-        }
-      }
-    } catch {
-      caiu = true;
-    } finally {
-      conferir(contador, salaId);
-      await acertar(contador.totalUsd());
+    const caminho = req.url!.replace(/\?.*$/s, '');
+    if (req.method !== 'POST' || !CAMINHOS.includes(caminho)) return negar(404, 'not_found_error', 'Não encontrado.');
+    const motivo = motivoNosCabecalhos(req.headers);
+    if (motivo) return negar(403, 'permission_error', motivo);
+    const tamanho = Number(req.headers['content-length'] ?? LIMITE_DO_CORPO);
+    if (tamanho > LIMITE_DO_CORPO) return negar(413, 'request_too_large', 'O pedido passa de 32 MB.');
+
+    const mesa = mesas.get(salaId) ?? { chamadas: 0, reservas: new Set(), corpo: Promise.resolve() };
+    if (mesa.chamadas >= CHAMADAS_POR_SALA) {
+      return negar(429, 'rate_limit_error', 'Esta sala já tem o máximo de chamadas em andamento.', TENTE_DE_NOVO);
     }
-    if (caiu) res.destroy(); // a sala precisa perceber que a resposta não veio inteira
-    else res.end(resto);
+    mesas.set(salaId, mesa);
+    mesa.chamadas++;
+    try {
+      const conta = await ler(salaId);
+      const recusa = recusaDaConta(conta);
+      if (recusa) return await negar(...recusa);
+      const vez = mesa.corpo;
+      const enviado = Promise.withResolvers<void>();
+      mesa.corpo = vez.then(() => enviado.promise);
+      try {
+        await vez;
+        if (bytesDosCorpos + tamanho > limiteDosCorpos) {
+          return await negar(503, 'api_error', 'A plataforma está ocupada.', TENTE_DE_NOVO);
+        }
+        bytesDosCorpos += tamanho;
+        void enviado.promise.then(() => (bytesDosCorpos -= tamanho));
+        await chamar(req, res, salaId, conta!.modelo, mesa, caminho === MENSAGENS, enviado.resolve);
+      } finally {
+        enviado.resolve();
+      }
+    } finally {
+      if (--mesa.chamadas === 0) mesas.delete(salaId);
+    }
+  }
+
+  async function chamar(
+    req: IncomingMessage, res: ServerResponse, salaId: string, modelo: string, mesa: Mesa, cobrada: boolean,
+    aoEnviar: () => void,
+  ): Promise<void> {
+    const recebido = await lerCorpo(req, prazos.corpoMs);
+    if (!recebido) return recusar(res, 413, 'request_too_large', 'O pedido passa de 32 MB.');
+    const pronto = await interprete.preparar(recebido, modelo);
+    if ('motivo' in pronto) return recusar(res, pronto.status, pronto.tipo, pronto.motivo);
+    const { corpo, resume, ...custo } = pronto;
+    // Lida de novo: enquanto o corpo chegava, outra chamada pode ter gasto o saldo.
+    const conta = await ler(salaId);
+    const recusa = recusaDaConta(conta);
+    if (recusa) return recusar(res, ...recusa);
+    if (res.destroyed || encerrando) return void res.destroy();
+
+    // Daqui até a reserva não há espera: duas chamadas não contam com o mesmo saldo.
+    const { tetoUsd, gastoUsd, chave } = conta!;
+    const reserva = { usd: cobrada ? (custo.entradaUsd + custo.saidaUsd) * (resume ? 2 : 1) : 0 };
+    const reservado = [...mesa.reservas].reduce((soma, { usd }) => soma + usd, 0);
+    if (cobrada && mesa.reservas.size > 0 && reserva.usd > tetoUsd - gastoUsd - reservado) {
+      return recusar(res, 429, 'rate_limit_error', 'O saldo da sala não cobre outra chamada ao mesmo tempo.', TENTE_DE_NOVO);
+    }
+    if (cobrada) mesa.reservas.add(reserva);
+    const chamada = new Chamada({
+      ...custo, corpo, salaId, chave, cobrada, prazos, aoEnviar, url: destino + req.url, cabecalhos: req.headers,
+      gravar: (usd) => livro.somar(salaId, usd),
+      aoContarEntrada: () => { if (!resume) reserva.usd = custo.saidaUsd; }, // a entrada já está no gasto
+    }, res);
+    chamadas.add(chamada);
+    try {
+      await chamada.levar();
+    } finally {
+      chamadas.delete(chamada);
+      mesa.reservas.delete(reserva);
+    }
   }
 
   const servidor = http.createServer({
     // As conexões ficam abertas à espera de uma chamada, e o Node derrubaria as paradas.
     headersTimeout: 0, requestTimeout: 0,
   }, (req, res) => {
-    const salaId = salas.get(req.socket)!;
     res.on('error', () => {});
-    const chamada = atender(req, res, salaId).catch((erro: unknown) => {
+    const conexao = conexoes.get(req.socket);
+    // Sem resposta, o que veio em sequência some com a conexão, que fecha depois do primeiro.
+    if (!conexao || ++conexao.pedidos > 1) return void ((conexao?.pedidos ?? Infinity) > MAXIMO_EM_SEQUENCIA && req.socket.destroy());
+    const { salaId } = conexao;
+    if (encerrando) return recusar(res, 503, 'api_error', 'A plataforma está reiniciando.');
+    const chamada = atender(req, res, salaId).catch(async (erro: unknown) => {
       if (res.destroyed) return;
       console.error('Falha no portão da sala %s: %s', salaId, mensagemDe(erro));
-      if (res.headersSent) res.destroy();
-      else recusar(res, 503, 'api_error', 'A plataforma não pôde atender agora.');
+      if (res.headersSent) return void res.destroy();
+      await descartarCorpo(req, prazos.corpoMs);
+      recusar(res, 503, 'api_error', 'A plataforma não pôde atender agora.');
     });
-    const chamadas = emAndamento.get(salaId) ?? new Set();
-    emAndamento.set(salaId, chamadas.add(chamada));
+    const daSala = emAndamento.get(salaId) ?? new Set();
+    emAndamento.set(salaId, daSala.add(chamada));
     void chamada.then(() => {
-      chamadas.delete(chamada);
-      if (chamadas.size === 0) emAndamento.delete(salaId);
+      daSala.delete(chamada);
+      if (daSala.size === 0) emAndamento.delete(salaId);
     });
   });
 
@@ -192,10 +189,16 @@ export function criarPortao(d: DependenciasDoPortao): Portao {
     return lida && { tetoUsd: lida.tetoUsd, gastoUsd: lida.gastoUsd };
   }
 
+  function fechar(): void {
+    encerrando = true;
+    for (const socket of conexoes.keys()) socket.destroy();
+    interprete.fechar();
+  }
+
   return {
     receber(socket, salaId) {
-      salas.set(socket, salaId);
-      socket.on('error', () => {}).once('close', () => salas.delete(socket));
+      conexoes.set(socket, { salaId, pedidos: 0 });
+      socket.on('error', () => {}).once('close', () => conexoes.delete(socket));
       servidor.emit('connection', socket);
     },
     conta,
@@ -203,67 +206,61 @@ export function criarPortao(d: DependenciasDoPortao): Portao {
       await comLimite<unknown>(prazoMs, () => Promise.all(emAndamento.get(salaId) ?? []), () => undefined);
       return conta(salaId);
     },
-    fechar() {
-      for (const socket of salas.keys()) socket.destroy();
+    async encerrar(prazoMs = PRAZO_DO_FECHAMENTO_MS) {
+      const todas = () => Promise.all([...emAndamento.values()].flatMap((daSala) => [...daSala]));
+      fechar();
+      for (const chamada of chamadas) chamada.abandonar();
+      await comLimite<unknown>(prazoMs / 2, todas, () => undefined);
+      for (const chamada of chamadas) chamada.cancelar('a plataforma está parando');
+      await comLimite<unknown>(prazoMs / 2, async () => {
+        await todas();
+        await livro.esvaziar();
+      }, () => console.error('Nem todo o gasto das salas pôde ser gravado antes de parar.'));
     },
+    fechar,
   };
 }
 
-function conferir(contador: ContadorDeUso, salaId: string): void {
-  const semPreco = contador.modeloSemPreco();
-  if (semPreco) {
-    console.warn('Sala %s: o modelo "%s" não está na tabela de preços, e foi cobrado pelo mais caro dela.', salaId, semPreco);
-  }
-  if (!contador.comecou) console.warn('Sala %s: uma resposta da Anthropic veio sem o uso, e não foi cobrada.', salaId);
+type RecusaDaConta = [status: number, tipo: string, motivo: string, cabecalhos?: OutgoingHttpHeaders];
+
+function recusaDaConta(conta: ContaDaSala | undefined): RecusaDaConta | undefined {
+  if (!conta) return [403, 'permission_error', 'Esta sala foi encerrada.'];
+  if (conta.gastoUsd < conta.tetoUsd) return undefined;
+  return [402, 'billing_error', 'O limite de uso desta sala foi atingido.', { 'x-portao': 'teto', 'x-should-retry': 'false' }];
 }
 
-/** No formato de erro da Anthropic, que é o que o SDK entende. */
-function recusar(res: ServerResponse, status: number, type: string, message: string, cabecalhos: OutgoingHttpHeaders = {}): void {
-  res.writeHead(status, { 'content-type': 'application/json', connection: 'close', ...cabecalhos });
-  res.end(JSON.stringify({ type: 'error', error: { type, message } }));
-}
-
-function semOsDaConexao(cabecalhos: IncomingHttpHeaders, outros: string[], segredo = ''): OutgoingHttpHeaders {
-  const citados = String(cabecalhos.connection ?? '').toLowerCase().split(',').map((nome) => nome.trim());
-  const fora = new Set([...DA_CONEXAO, ...citados, ...outros]);
-  return Object.fromEntries(Object.entries(cabecalhos).flatMap(([nome, valor]) =>
-    fora.has(nome) || valor === undefined ? [] : [[nome, typeof valor === 'string' ? limpar(valor, segredo) : valor]]));
-}
-
-function limpar(texto: string, segredo: string): string {
-  return segredo ? texto.replaceAll(segredo, '[removido]') : texto;
-}
-
-/** Onde termina o primeiro evento inteiro, contando a linha vazia que o fecha, ou 0. */
-function fimDoEvento(dados: Buffer): number {
-  const fins = [['\n\n', 2], ['\n\r\n', 3]] as const;
-  const achados = fins.map(([marca, tamanho]) => dados.indexOf(marca) + tamanho).filter((fim, i) => fim >= fins[i]![1]);
-  return achados.length > 0 ? Math.min(...achados) : 0;
-}
-
-function lerEvento(bloco: string): Record<string, unknown> | undefined {
-  const dados = bloco.split(/\r?\n/).flatMap((linha) => (linha.startsWith('data:') ? [linha.slice(5)] : []));
-  return lerObjeto(dados.join('\n'));
-}
-
-function lerObjeto(texto: string): Record<string, unknown> | undefined {
+/** Lança se a conexão cair ou o prazo acabar. O resultado é dono da própria memória. */
+async function lerCorpo(req: IncomingMessage, prazoMs: number): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  const prazo = setTimeout(() => req.destroy(), prazoMs);
   try {
-    const dados: unknown = JSON.parse(texto);
-    return eObjeto(dados) ? dados : undefined;
-  } catch {
-    return undefined;
+    const partes: Buffer[] = [];
+    let tamanho = 0;
+    for await (const parte of req as AsyncIterable<Buffer>) {
+      tamanho += parte.length;
+      if (tamanho <= LIMITE_DO_CORPO) partes.push(parte);
+    }
+    if (tamanho > LIMITE_DO_CORPO) return undefined;
+    const corpo = new Uint8Array(tamanho);
+    let inicio = 0;
+    for (const parte of partes) {
+      corpo.set(parte, inicio);
+      inicio += parte.length;
+    }
+    return corpo;
+  } finally {
+    clearTimeout(prazo);
   }
 }
 
-/** Espera a sala ler o que já foi escrito, ou desistir. */
-function escoar(res: ServerResponse): Promise<void> {
+/** Lê o que falta sem guardar. */
+function descartarCorpo(req: IncomingMessage, prazoMs: number): Promise<void> {
+  if (req.readableEnded || req.destroyed) return Promise.resolve();
   return new Promise((resolver) => {
-    const seguir = () => {
-      res.off('drain', seguir).off('close', seguir);
+    const prazo = setTimeout(() => req.destroy(), prazoMs);
+    const terminar = () => {
+      clearTimeout(prazo);
       resolver();
     };
-    res.on('drain', seguir).on('close', seguir);
+    req.on('error', () => {}).once('end', terminar).once('close', terminar).resume();
   });
 }
-
-const mensagemDe = (erro: unknown) => (erro instanceof Error ? erro.message : String(erro));

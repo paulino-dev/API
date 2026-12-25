@@ -93,9 +93,19 @@ export class ConexoesDasSalas {
 
   manter(salaId: string, endereco: Endereco): void {
     const atual = this.mantidas.get(salaId);
-    if (atual?.endereco.host === endereco.host && atual.endereco.porta === endereco.porta) return;
+    if (atual && mesmoEndereco(atual.endereco, endereco)) return;
     this.parar(salaId);
+    this.ocupar(salaId, endereco);
     this.mantidas.set(salaId, { endereco, parar: this.abrir(salaId, endereco) });
+  }
+
+  /** O endereço agora é da VM desta sala: o de uma sala apagada por fora pode ser entregue a outra. */
+  ocupar(salaId: string, endereco: Endereco): void {
+    for (const [id, mantida] of this.mantidas) if (id !== salaId && mesmoEndereco(mantida.endereco, endereco)) this.parar(id);
+  }
+
+  pararTodas(): void {
+    for (const salaId of [...this.mantidas.keys()]) this.parar(salaId);
   }
 
   parar(salaId: string): void {
@@ -103,3 +113,5 @@ export class ConexoesDasSalas {
     this.mantidas.delete(salaId);
   }
 }
+
+const mesmoEndereco = (um: Endereco, outro: Endereco) => um.host === outro.host && um.porta === outro.porta;

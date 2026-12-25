@@ -7,7 +7,8 @@ import { ClienteDoAgente, tokenDoAgente } from './chat/cliente-do-agente.js';
 import { executarProcesso } from './comando.js';
 import { carregarConfiguracao } from './config.js';
 import { lerDemonstracao } from './demonstracao.js';
-import { ConexoesDasSalas, manterConexoes } from './portao/conexoes.js';
+import { encerrarComSinal } from './encerramento.js';
+import { ligarPortao } from './portao/ligacao.js';
 import { criarPortao } from './portao/portao.js';
 import { Projetos } from './projetos/projetos.js';
 import { verificarProntidao } from './prontidao.js';
@@ -51,9 +52,6 @@ try {
     },
     registrarGasto: (salaId, usd) => salas.registrarGasto(salaId, usd),
   });
-  const conexoesDoPortao = new ConexoesDasSalas((salaId, endereco) => manterConexoes({
-    endereco, token: tokenDoAgente(segredo, salaId), receber: (socket) => portao.receber(socket, salaId),
-  }));
   const chat = new Chat({
     pastaDeDados,
     contas: portao,
@@ -77,15 +75,21 @@ try {
       responde: (host, salaId) => clienteDoAgente(host, salaId).responde(),
     },
     aoObterCodigo: (salaId, commit) => salas.registrarCommit(salaId, commit),
-    aoConhecerEndereco: (salaId, endereco) => salas.ocuparEndereco(salaId, endereco),
+    aoConhecerEndereco: (salaId, endereco) => {
+      salas.ocuparEndereco(salaId, endereco);
+      conexoesDoPortao.ocupar(salaId, { host: endereco.host, porta: PORTA_DO_AGENTE });
+    },
     aoFicarPronta: (sala, endereco) => chat.acompanhar(sala, endereco),
   });
   const salas = new Salas({ banco, projetos, gerente, limites: configuracao.limites });
-  salas.aoEncerrar((id) => conexoesDoPortao.parar(id));
+  const conexoesDoPortao = ligarPortao({
+    salas, token: (salaId) => tokenDoAgente(segredo, salaId), receber: (socket, salaId) => portao.receber(socket, salaId),
+  });
   const servidor = criarServidor({
     salas, projetos, chat, usuarios, sessoes, verificarProntidao, lerDemonstracao, pastaPublica: PASTA_PUBLICA,
   });
 
+  encerrarComSinal({ servidor, conexoes: conexoesDoPortao, portao, banco });
   await escutar(servidor, porta);
   console.log(`plataforma ouvindo na porta ${porta}`);
   if ((await projetos.listar()).length === 0) {

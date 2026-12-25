@@ -13,9 +13,9 @@ export class Livro {
 
   constructor(private readonly registrar: Registrar, private readonly esperaInicialMs = ESPERA_INICIAL_MS) {}
 
-  /** Termina com a tentativa de gravar, e nunca rejeita. */
+  /** Termina com a tentativa de gravar, e nunca rejeita. O valor é negativo quando corrige uma estimativa. */
   async somar(salaId: string, usd: number): Promise<void> {
-    if (!(usd > 0)) return;
+    if (!Number.isFinite(usd) || usd === 0) return;
     const pagina = this.pagina(salaId);
     pagina.pendenteUsd += usd;
     await this.naFila(pagina, () => this.gravar(salaId, pagina));
@@ -28,6 +28,11 @@ export class Livro {
       const conta = await consultar();
       return conta && { ...conta, gastoUsd: conta.gastoUsd + pagina.pendenteUsd };
     });
+  }
+
+  /** Mais uma tentativa de gravar tudo o que falta, sem esperar a próxima. */
+  async esvaziar(): Promise<void> {
+    await Promise.all([...this.paginas].map(([salaId, pagina]) => this.naFila(pagina, () => this.gravar(salaId, pagina))));
   }
 
   private async gravar(salaId: string, pagina: Pagina): Promise<void> {

@@ -183,7 +183,7 @@ export class Salas {
 
   /** Também depois do fim da sala: a última chamada pode terminar depois dela. */
   async registrarGasto(id: string, usd: number): Promise<void> {
-    const gravadas = await this.d.banco.consultar('UPDATE salas SET gasto_usd = gasto_usd + $2 WHERE id = $1 RETURNING id', [id, usd]);
+    const gravadas = await this.d.banco.consultar('UPDATE salas SET gasto_usd = greatest(0, gasto_usd + $2) WHERE id = $1 RETURNING id', [id, usd]);
     if (gravadas.length === 0) console.error('Gasto de US$ %s numa sala que o banco não conhece: %s', usd.toFixed(6), id);
   }
 
