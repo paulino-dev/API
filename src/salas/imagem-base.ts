@@ -51,7 +51,8 @@ const REGISTRO_EM_MEMORIA =
   "printf '%s\\n' '[Journal]' 'Storage=volatile' 'RuntimeMaxUse=64M' 'RateLimitIntervalSec=0' " +
   '> /etc/systemd/journald.conf.d/sala.conf';
 
-// Por padrão, o git não espera os objetos chegarem ao disco: numa queda da VM logo depois de um commit, ele ficaria vazio.
+// Por padrão, o git não espera os objetos chegarem ao disco, e numa queda da VM um deles pode ficar vazio. Isto não salva o
+// commit dos últimos segundos: nas medições, ele se perdeu do mesmo jeito (docs/medicoes/fatia-3.md).
 const COMMIT_NO_DISCO = 'git config --system core.fsync committed';
 
 const PREFIXO_DA_IMAGEM = 'api-base-';
