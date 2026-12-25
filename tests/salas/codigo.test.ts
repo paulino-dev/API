@@ -99,6 +99,14 @@ describe('obterCodigo', () => {
     expect(await git('status', '--porcelain')).toBe('');
   });
 
+  it('o pacote só traz o que a branch alcança', async () => {
+    const deOutraBranch = await gravarCommit('so-na-main.txt', 'x');
+    const { arquivoTar, commit } = await obterCodigo(executarProcesso, projeto, TOKEN, dados);
+    const copia = join(await extrair(arquivoTar), 'projeto');
+    expect(await rodar('git', '-C', copia, 'cat-file', '-t', commit)).toBe('commit');
+    await expect(rodar('git', '-C', copia, 'cat-file', '-t', deOutraBranch)).rejects.toThrow();
+  });
+
   it('o .git/config do pacote não tem nenhum [remote', async () => {
     const { arquivoTar } = await obterCodigo(executarProcesso, projeto, TOKEN, dados);
     const configuracao = readFileSync(join(await extrair(arquivoTar), 'projeto/.git/config'), 'utf8');

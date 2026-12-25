@@ -1,9 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { executarProcesso, type Executor } from '../../src/comando.js';
 import { BUNDLE, enviarBranch, ErroDeEnvio, type Envio } from '../../src/github/branch-da-sala.js';
+import { Quarentena } from '../../src/github/quarentena.js';
+import { recusarSegredos } from '../../src/github/segredos.js';
 import type { Projeto } from '../../src/projetos/projetos.js';
 import { obterCodigo } from '../../src/salas/codigo.js';
 
@@ -212,7 +214,7 @@ describe('enviarBranch', () => {
     writeFileSync(bundle, '# v2 git bundle\n');
     await rodar('truncate', '-s', String(50 * 1024 * 1024 + 1), bundle);
     const { executor, chamadas } = comGithubLocal();
-    expect(await falhar({ bundle }, executor)).toMatchObject({ definitivo: true, message: expect.stringContaining('50 MB') });
+    expect(await falhar({ bundle }, executor)).toMatchObject({ definitivo: true, message: expect.stringContaining('grandes demais') });
     expect(chamadas).toEqual([]);
   });
 
@@ -220,7 +222,7 @@ describe('enviarBranch', () => {
     await publicar('zeros.bin', Buffer.alloc(51 * 1024 * 1024));
     const bundle = await tirarBundle();
     expect(readFileSync(bundle).length).toBeLessThan(1024 * 1024);
-    expect(await falhar({ bundle })).toMatchObject({ definitivo: true, message: expect.stringContaining('50 MB') });
+    expect(await falhar({ bundle })).toMatchObject({ definitivo: true, message: expect.stringContaining('grandes demais') });
     await semBranch();
   });
 
@@ -244,7 +246,7 @@ describe('enviarBranch', () => {
     });
 
     it('recusa no nome do arquivo', async () => {
-      await publicar(`${SEGREDO}.txt`, 'a');
+      await publicar(`${SEGREDO}.txt`, 'a', 'x');
       await recusar();
     });
 
@@ -264,13 +266,177 @@ describe('enviarBranch', () => {
       await recusar('INÍCIO\nabc123\nFIM\n');
     });
 
-    it('aceita a alteração que só o tira do código', async () => {
-      origem = await publicar('config.txt', `um\n${SEGREDO}\n`);
-      await naVm('push', '-q', github, 'HEAD:refs/heads/main');
-      await naVm('update-ref', 'refs/sala/origem', origem);
-      await atualizarCache();
-      const commit = await publicar('config.txt', 'um\n');
-      expect(await enviar({ bundle: await tirarBundle(), segredos: [SEGREDO] })).toEqual({ commit });
+    it.each(['INI\nabc\nFIM', 'abc\nFIM\nleia'])('recusa o completado em dois commits: %j', async (segredo) => {
+      await publicar('a.pem', segredo.startsWith('INI') ? 'INI\nabc\n' : 'abc\nleia\n');
+      await publicar('a.pem', segredo.startsWith('INI') ? 'INI\nabc\nFIM\n' : 'abc\nFIM\nleia\n');
+      await recusar(segredo);
+    });
+
+    it('recusa no nome de um arquivo vazio', async () => {
+      await publicar(SEGREDO, '', 'x');
+      await recusar();
+    });
+
+    it('recusa no nome de uma pasta vazia', async () => {
+      const vazia = join(raiz, 'vazia');
+      writeFileSync(vazia, '');
+      const arvore = join(raiz, 'arvore');
+      const vaziaId = await naVm('hash-object', '-w', '-t', 'tree', vazia);
+      const [leia, config] = [await naVm('rev-parse', 'HEAD:leia.txt'), await naVm('rev-parse', 'HEAD:config.txt')];
+      const item = (modo: string, nome: string, id: string) => Buffer.concat([Buffer.from(`${modo} ${nome}\0`), Buffer.from(id, 'hex')]);
+      writeFileSync(arvore, Buffer.concat([
+        item('100644', 'config.txt', config), item('100644', 'leia.txt', leia), item('40000', SEGREDO, vaziaId),
+      ]));
+      const nova = await naVm('hash-object', '-w', '-t', 'tree', arvore);
+      await naVm('update-ref', 'HEAD', await naVm('commit-tree', nova, '-p', origem, '-m', 'x'));
+      await recusar();
+    });
+
+    it('recusa depois de um zero na mensagem, que o `git log` não mostraria', async () => {
+      const arvore = await naVm('rev-parse', 'HEAD^{tree}');
+      const pessoa = 'sala <sala@sala.invalid> 1766600000 +0000';
+      const arquivo = join(raiz, 'commit');
+      writeFileSync(arquivo, `tree ${arvore}\nparent ${origem}\nauthor ${pessoa}\ncommitter ${pessoa}\n\nmuda\0${SEGREDO}\n`);
+      const commit = await naVm('hash-object', '-w', '-t', 'commit', '--literally', arquivo);
+      // Hoje a conferência do git já o recusa antes, mas a dos segredos não depende dela.
+      const pasta = mkdtempSync(join(raiz, 'quarentena-'));
+      const quarentena = new Quarentena(executarProcesso, pasta);
+      await quarentena.criar(join(vm, '.git/objects'));
+      await expect(recusarSegredos(quarentena, origem, [commit], [SEGREDO])).rejects.toThrow('segredo de teste');
+      await naVm('update-ref', 'HEAD', commit);
+      expect((await falhar({ bundle: await tirarBundle(), segredos: [SEGREDO] })).definitivo).toBe(true);
+      await semBranch();
+    });
+
+    it('recusa no nome e no e-mail de quem assina o commit', async () => {
+      writeFileSync(join(vm, 'a.txt'), 'a');
+      await naVm('add', '-A');
+      await naVm('commit', '-qm', 'a', `--author=x <${SEGREDO}@sala.invalid>`);
+      await recusar();
+    });
+
+    it('recusa no destino de um link', async () => {
+      symlinkSync(`/run/${SEGREDO}`, join(vm, 'link'));
+      await naVm('add', '-A');
+      await naVm('commit', '-qm', 'link');
+      await recusar();
+    });
+
+    it('um segredo curto não é confundido com hash, data ou fuso do commit', async () => {
+      const commit = await publicar('a.txt', 'x');
+      const [data] = (await naVm('log', '-1', '--format=%at')).split('\n');
+      const segredos = [commit.slice(0, 4), origem.slice(0, 5), data!.slice(0, 6), '+0000', '-0300'];
+      expect(await enviar({ bundle: await tirarBundle(), segredos })).toEqual({ commit });
+    });
+
+    describe('que já estava no repositório', () => {
+      const LINHAS = Array.from({ length: 40 }, (_, i) => `linha ${i}`).join('\n');
+
+      beforeEach(async () => {
+        mkdirSync(join(vm, 'pasta'));
+        await publicar('pasta/antigo.txt', `${LINHAS}\n${SEGREDO}\n`);
+        origem = await publicar(`${SEGREDO}.txt`, `outro\n`);
+        await naVm('push', '-q', github, 'HEAD:refs/heads/main');
+        await naVm('update-ref', 'refs/sala/origem', origem);
+        await atualizarCache();
+      });
+      const aceitar = async (commit: string) =>
+        expect(await enviar({ bundle: await tirarBundle(), segredos: [SEGREDO] })).toEqual({ commit });
+
+      it('aceita tirá-lo e, depois, voltar o arquivo como era', async () => {
+        await publicar('pasta/antigo.txt', LINHAS);
+        await aceitar(await publicar('pasta/antigo.txt', `${LINHAS}\n${SEGREDO}\n`));
+      });
+
+      it('aceita mudar o resto do arquivo', async () => {
+        await aceitar(await publicar('pasta/antigo.txt', `novo\n${LINHAS}\nsenha=${SEGREDO}\n`));
+      });
+
+      it('aceita mover ou copiar o arquivo, mesmo mudando algo nele', async () => {
+        await publicar('copia.txt', `${LINHAS}\n${SEGREDO}\n`);
+        await publicar('outra.txt', `${LINHAS}\n${SEGREDO}\nmais\n`);
+        rmSync(join(vm, 'pasta/antigo.txt'));
+        await aceitar(await publicar('novo.txt', `${LINHAS}\n${SEGREDO}\nfim\n`));
+      });
+
+      it('recusa levá-lo a um arquivo que não o tinha', async () => {
+        await publicar('leia.txt', `use ${SEGREDO}\n`);
+        await recusar();
+      });
+    });
+  });
+
+  it('aceita uma sala que só apaga muito conteúdo', async () => {
+    // Mais do que o executor aceita ler de uma vez.
+    for (const nome of ['a', 'b']) writeFileSync(join(vm, `${nome}.bin`), Buffer.alloc(35 * 1024 * 1024, `${nome}\n`));
+    origem = await publicar('c.txt', 'c');
+    await naVm('push', '-q', github, 'HEAD:refs/heads/main');
+    await naVm('update-ref', 'refs/sala/origem', origem);
+    await atualizarCache();
+    for (const nome of ['a', 'b']) rmSync(join(vm, `${nome}.bin`));
+    const commit = await publicar('c.txt', 'd');
+    expect(await enviar({ bundle: await tirarBundle(), segredos: [SEGREDO] })).toEqual({ commit });
+  }, 30_000);
+
+  describe('quando o git local falha', () => {
+    const noFetch = (resposta: string) => comGithubLocal((linha) => (linha.includes(' fetch ') ? resposta : undefined)).executor;
+
+    it('guarda na causa o que ele disse, curto e sem a chave nem os segredos', async () => {
+      await publicar('a.txt', 'a');
+      const conteudo = `fatal: ${CHAVE} ${CHAVE_CODIFICADA} ${encodeURIComponent(CHAVE)} ${SEGREDO} INI abc\n`;
+      const executor = noFetch(`fatal: começo\n${conteudo.repeat(500)}`);
+      const erro = await falhar({ bundle: await tirarBundle(), segredos: ['', SEGREDO, 'INI\nabc'] }, executor);
+      expect(erro).toMatchObject({ definitivo: true, message: expect.stringContaining('corrompidas') });
+      expect(erro.cause).toContain('fatal: ');
+      expect((erro.cause as string).length).toBeLessThan(5000);
+      for (const valor of [CHAVE, CHAVE_CODIFICADA, SEGREDO]) expect(tudoDe(erro)).not.toContain(valor);
+      expect(tudoDe(erro)).not.toMatch(/INI|abc/);
+    });
+
+    it('a causa de um bundle corrompido de verdade é a do git', async () => {
+      const bundle = join(raiz, 'ruim.bundle');
+      writeFileSync(bundle, `# v2 git bundle\n${'a'.repeat(40)} HEAD\n\nPACKlixo`);
+      expect((await falhar({ bundle })).cause).toMatch(/pack|index/i);
+    });
+
+    it.each([
+      'fatal: Out of memory, malloc failed (tried to allocate 3000000000 bytes)',
+      'fatal: mmap failed: Cannot allocate memory',
+      'error: index-pack died of signal 24',
+      'error: index-pack died of signal 25',
+      'Não foi possível executar "prlimit": stdout maxBuffer length exceeded',
+    ])('passar dos nossos limites é definitivo, e não é corrupção: %s', async (resposta) => {
+      await publicar('a.txt', 'a');
+      const erro = await falhar({ bundle: await tirarBundle() }, noFetch(resposta));
+      expect(erro).toMatchObject({ definitivo: true, message: expect.stringContaining('grandes demais'), cause: resposta });
+    });
+
+    it.each([
+      'fatal: unable to open x: Too many open files',
+      'fatal: write error: No space left on device',
+      'error: cannot fork() for index-pack: Resource temporarily unavailable',
+      'O processo "prlimit" não terminou em 60 s e foi encerrado',
+      'error: index-pack died of signal 9',
+    ])('falta de recurso da máquina é passageira: %s', async (resposta) => {
+      await publicar('a.txt', 'a');
+      const erro = await falhar({ bundle: await tirarBundle() }, noFetch(resposta));
+      expect(erro).toMatchObject({ definitivo: false, cause: resposta });
+    });
+
+    it('saída grande demais ao conferir o histórico é definitiva', async () => {
+      await publicar('a.txt', 'a');
+      const { executor } = comGithubLocal((linha) =>
+        linha.includes(' rev-list ') ? 'Não foi possível executar "prlimit": stdout maxBuffer length exceeded' : undefined);
+      expect((await falhar({ bundle: await tirarBundle() }, executor)).definitivo).toBe(true);
+    });
+
+    it('só o arquivo que não existe é dado como não encontrado', async () => {
+      expect(await falhar({ bundle: join(raiz, 'nenhum') })).toMatchObject({
+        definitivo: true, message: expect.stringContaining('não foram encontradas'),
+      });
+      const fechado = join(raiz, 'fechado.bundle');
+      writeFileSync(fechado, '# v2 git bundle\n', { mode: 0 });
+      expect(await falhar({ bundle: fechado })).toMatchObject({ definitivo: false, cause: expect.stringContaining('EACCES') });
     });
   });
 

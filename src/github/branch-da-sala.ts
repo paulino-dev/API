@@ -1,13 +1,20 @@
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, open, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import type { Executor, Resultado } from '../comando.js';
+import type { Executor } from '../comando.js';
 import type { Projeto } from '../projetos/projetos.js';
 import { eIdDeSala } from '../salas/configuracao-da-sala.js';
+import { ErroDeEnvio, grandeDemais, LIMITE_EM_BYTES } from './erro-de-envio.js';
 import { criarGit } from './git.js';
+import { CONFIGURACAO, conter, eDoConteudo, exigir, Quarentena } from './quarentena.js';
+import { limparCausa, recusarSegredos } from './segredos.js';
+
+export { ErroDeEnvio };
 
 /** Roda na VM, na pasta do projeto: o que foi publicado desde que a sala abriu. */
 export const BUNDLE = 'git -c core.fsmonitor=false bundle create - HEAD ^refs/sala/origem';
+/** Do nome das pastas em `<dados>/tmp`. Uma queda da plataforma pode deixá-las: na subida, todas podem ser apagadas. */
+export const PREFIXO_DO_ENVIO = 'envio-';
 
 export interface Envio {
   projeto: Projeto;
@@ -17,33 +24,9 @@ export interface Envio {
   segredos: string[];
 }
 
-/** `definitivo`: tentar de novo não adianta enquanto o conteúdo ou a configuração não mudar. */
-export class ErroDeEnvio extends Error {
-  constructor(mensagem: string, readonly definitivo: boolean) {
-    super(mensagem);
-    this.name = 'ErroDeEnvio';
-  }
-}
-
-const LIMITE_EM_BYTES = 50 * 1024 * 1024; // do bundle e de cada arquivo que sai dele
-const LIMITE_LOCAL_MS = 60_000;
-const LIMITE_DO_PUSH_MS = 120_000;
-// Um bundle pequeno pode se abrir em muito mais. Valem também para os processos que o git cria.
-const CONTENCAO = ['--as=2147483648', '--fsize=536870912', '--cpu=60', '--core=0'];
+const PRAZO_DO_PUSH_MS = 120_000;
 const INICIO_DO_BUNDLE = '# v2 git bundle\n';
 const RECEBIDA = 'refs/heads/recebida';
-const PASSAGEIRA = /Não foi possível executar|não terminou em|No space left on device|Disk quota exceeded/;
-
-const CONFIGURACAO: [string, string][] = [
-  ['core.hooksPath', '/dev/null'],
-  ['transfer.fsckObjects', 'true'],
-  ['fetch.unpackLimit', '1'], // guarda o pacote como veio, em vez de abrir cada objeto no disco
-  ['maintenance.auto', 'false'],
-  // Cabem no limite de memória mesmo com um cache grande.
-  ['core.packedGitWindowSize', '32m'],
-  ['core.packedGitLimit', '256m'],
-  ['pack.threads', '1'],
-];
 
 /**
  * Faz a branch `sala/<id>` ser igual ao código publicado na sala. O bundle vem da VM: é conferido num repositório à
@@ -59,54 +42,44 @@ export async function enviarBranch(
   if (!eIdDeSala(salaId)) throw new ErroDeEnvio('O id de sala é inválido.', true);
   if (!/^[0-9a-f]{40}$/.test(origem)) throw new ErroDeEnvio('O commit em que a sala abriu é inválido.', true);
   const temporarios = resolve(pastaDeDados, 'tmp');
-  let quarentena: string | undefined;
+  const { gitNaRede, ocultarChave } = criarGit(conter(executor, PRAZO_DO_PUSH_MS), chave, CONFIGURACAO);
+  let pasta: string | undefined;
   try {
     if (bundle) await conferirArquivo(bundle);
     const cache = resolve(pastaDeDados, 'repos', `${projeto.id}.git`);
     if (!existsSync(cache)) throw semOrigem();
     await mkdir(temporarios, { recursive: true });
-    quarentena = await mkdtemp(join(temporarios, 'envio-'));
+    pasta = await mkdtemp(join(temporarios, PREFIXO_DO_ENVIO));
+    const quarentena = new Quarentena(executor, pasta);
+    await quarentena.criar(join(cache, 'objects'));
+    if (!(await quarentena.tem(origem))) throw semOrigem();
 
-    const { git, gitNaRede, ocultarChave } = criarGit(conter(executor), chave, CONFIGURACAO);
-    exigir(await git('init', '-q', '--bare', '--template=', quarentena));
-    await mkdir(join(quarentena, 'objects', 'info'), { recursive: true });
-    await writeFile(join(quarentena, 'objects', 'info', 'alternates'), `${join(cache, 'objects')}\n`);
-    const naQuarentena = (...argumentos: string[]) => git('-C', quarentena!, ...argumentos);
-    if ((await naQuarentena('cat-file', '-e', `${origem}^{commit}`)).codigo !== 0) throw semOrigem();
-
-    const commit = bundle ? await receber(naQuarentena, resolve(bundle), origem) : origem;
-    if (commit !== origem) await procurarSegredos(naQuarentena, `${origem}..${commit}`, segredos);
-
-    const destino = `+${commit}:refs/heads/sala/${salaId}`;
-    const envio = await gitNaRede('-C', quarentena, 'push', '--porcelain', projeto.repositorio, destino);
-    if (envio.codigo !== 0) throw traduzirRecusa(ocultarChave(`${envio.erro}\n${envio.saida}`.trim()));
+    const commits = bundle ? await receber(quarentena, resolve(bundle), origem) : [];
+    await recusarSegredos(quarentena, origem, commits, segredos);
+    const commit = commits[0] ?? origem;
+    const envio = await gitNaRede(
+      '-C', pasta, 'push', '--porcelain', projeto.repositorio, `+${commit}:refs/heads/sala/${salaId}`,
+    );
+    if (envio.codigo !== 0) throw traduzirRecusa(`${envio.erro}\n${envio.saida}`.trim());
     return { commit };
-  } catch (erro) {
-    if (erro instanceof ErroDeEnvio) throw erro;
-    throw comCausa(new ErroDeEnvio('Não foi possível preparar o envio. A plataforma tenta de novo.', false), String(erro));
+  } catch (motivo) {
+    const erro = motivo instanceof ErroDeEnvio
+      ? motivo
+      : new ErroDeEnvio('Não foi possível preparar o envio. A plataforma tenta de novo.', false, (motivo as Error).message);
+    if (erro.cause) erro.cause = limparCausa(ocultarChave(String(erro.cause)), chave, segredos);
+    throw erro;
   } finally {
     // Um git encerrado pelo prazo pode deixar outro terminando de escrever.
-    if (quarentena) {
-      await rm(quarentena, { recursive: true, force: true, maxRetries: 3 }).catch((erro) =>
+    if (pasta) {
+      await rm(pasta, { recursive: true, force: true, maxRetries: 3 }).catch((erro) =>
         console.error('Uma pasta temporária de envio não pôde ser removida:', erro));
     }
   }
 }
 
-type Git = (...argumentos: string[]) => Promise<Resultado>;
-
-function conter(executor: Executor): Executor {
-  return (programa, argumentos, ambiente) =>
-    executor('prlimit', [...CONTENCAO, programa, ...argumentos], {
-      ...ambiente,
-      GIT_CONFIG_GLOBAL: '/dev/null', // a configuração pessoal poderia trazer ganchos ou outro destino
-      GIT_CONFIG_NOSYSTEM: '1',
-      LC_ALL: 'C', // as recusas são reconhecidas pelo texto
-    }, argumentos.includes('push') ? LIMITE_DO_PUSH_MS : LIMITE_LOCAL_MS);
-}
-
 async function conferirArquivo(bundle: string): Promise<void> {
-  const arquivo = await open(bundle).catch(() => {
+  const arquivo = await open(bundle).catch((erro: NodeJS.ErrnoException) => {
+    if (erro.code !== 'ENOENT') throw erro;
     throw new ErroDeEnvio('As alterações copiadas da sala não foram encontradas na plataforma.', true);
   });
   try {
@@ -121,69 +94,37 @@ async function conferirArquivo(bundle: string): Promise<void> {
   }
 }
 
-/** Traz o HEAD do bundle, e só ele. Devolve o commit, depois de conferir que o histórico é uma linha a partir da origem. */
-async function receber(git: Git, bundle: string, origem: string): Promise<string> {
-  const recebido = await git('fetch', '-q', '--no-tags', '--no-write-fetch-head', bundle, `+HEAD:${RECEBIDA}`);
-  if (recebido.codigo !== 0 && !PASSAGEIRA.test(recebido.erro)) throw invalido();
+/** Traz o HEAD do bundle, e só ele. Devolve os commits novos, do último ao primeiro, conferindo que formam uma linha. */
+async function receber(quarentena: Quarentena, bundle: string, origem: string): Promise<string[]> {
+  const recebido = await quarentena.git('fetch', '-q', '--no-tags', '--no-write-fetch-head', bundle, `+HEAD:${RECEBIDA}`);
+  if (recebido.codigo !== 0 && eDoConteudo(recebido)) throw invalido(recebido.erro.trim());
   exigir(recebido);
-  const commit = exigir(await git('rev-parse', '--verify', `${RECEBIDA}^{commit}`)).trim();
-  if (commit === origem) return commit;
+  const commit = (await quarentena.exigir('rev-parse', '--verify', `${RECEBIDA}^{commit}`)).trim();
+  if (commit === origem) return [];
 
   // Cada linha traz um commit e os pais dele, do mais novo ao mais antigo.
-  const linhas = exigir(await git('rev-list', '--topo-order', '--parents', `${origem}..${commit}`)).trim().split('\n');
+  const linhas = (await quarentena.exigir('rev-list', '--topo-order', '--parents', `${origem}..${commit}`)).trim().split('\n');
+  const commits: string[] = [];
   let esperado = commit;
   for (const linha of linhas) {
     const [atual, pai, ...outros] = linha.split(' ');
     if (atual !== esperado || !pai || outros.length > 0) throw foraDaLinha();
+    commits.push(atual);
     esperado = pai;
   }
   if (esperado !== origem) throw foraDaLinha();
 
-  const objetos = exigir(await git(
+  const objetos = await quarentena.exigir(
     'rev-list', '--objects', `--filter=blob:limit=${LIMITE_EM_BYTES + 1}`, '--filter-print-omitted', `${origem}..${commit}`,
-  ));
-  if (/^~/m.test(objetos)) throw grandeDemais();
-  return commit;
-}
-
-/** Olha o que cada commit acrescenta, e não só o resultado: o que um tirou continua no histórico do outro. */
-async function procurarSegredos(git: Git, intervalo: string, segredos: string[]): Promise<void> {
-  const procurados = segredos.map((segredo) => normalizar(segredo).trim()).filter(Boolean);
-  if (procurados.length === 0) return;
-  const commits = await lerRegistro(git, '--format=raw', '--no-patch', intervalo);
-  const mudancas = await lerRegistro(
-    git, '--format=', '--patch', '--text', '--no-ext-diff', '--no-textconv', '--no-renames', '--unified=0', intervalo,
   );
-  const textos = [
-    commits.replace(/^ {4}/gm, ''), // o recuo que o git põe na mensagem
-    // Inclui a linha `+++`, que traz o nome do arquivo.
-    mudancas.split('\n').filter((linha) => linha.startsWith('+')).map((linha) => linha.slice(1)).join('\n'),
-  ].map(normalizar);
-  if (procurados.some((segredo) => textos.some((texto) => texto.includes(segredo)))) {
-    throw new ErroDeEnvio('Uma alteração da sala traz o valor de um segredo de teste do projeto, por isso não foi enviada.', true);
-  }
-}
-
-async function lerRegistro(git: Git, ...opcoes: string[]): Promise<string> {
-  const resultado = await git('-c', 'core.quotePath=false', 'log', '--no-color', ...opcoes);
-  if (resultado.erro.includes('maxBuffer')) throw grandeDemais(); // passou do que o executor lê
-  return exigir(resultado);
-}
-
-/** Sem o que muda com o fim de linha, e sem os zeros entre as letras de um arquivo UTF-16. */
-function normalizar(texto: string): string {
-  return texto.replace(/[\r\0]/g, '');
-}
-
-function exigir({ codigo, saida, erro }: Resultado): string {
-  if (codigo !== 0) throw new Error(erro.trim() || `código ${codigo}`);
-  return saida;
+  if (/^~/m.test(objetos)) throw grandeDemais();
+  return commits;
 }
 
 const semOrigem = () => new ErroDeEnvio('A plataforma não tem o commit em que a sala abriu. Ela tenta de novo.', false);
-const invalido = () => new ErroDeEnvio('As alterações copiadas da sala estão corrompidas ou não têm o formato esperado.', true);
+const invalido = (causa?: string) =>
+  new ErroDeEnvio('As alterações copiadas da sala estão corrompidas ou não têm o formato esperado.', true, causa);
 const foraDaLinha = () => new ErroDeEnvio('O histórico da sala não parte, em linha reta, do commit em que ela abriu.', true);
-const grandeDemais = () => new ErroDeEnvio('As alterações da sala passam de 50 MB, o máximo que a plataforma envia.', true);
 
 const RECUSAS: [RegExp, string][] = [
   [/refusing to allow .*workflow/i,
@@ -199,14 +140,6 @@ const RECUSAS: [RegExp, string][] = [
 
 function traduzirRecusa(resposta: string): ErroDeEnvio {
   const mensagem = RECUSAS.find(([forma]) => forma.test(resposta))?.[1];
-  const erro = mensagem
-    ? new ErroDeEnvio(mensagem, true)
-    : new ErroDeEnvio('Não foi possível enviar ao GitHub agora. A plataforma tenta de novo.', false);
-  return comCausa(erro, resposta);
-}
-
-/** A causa é para o registro; a mensagem, para a tela. */
-function comCausa(erro: ErroDeEnvio, causa: string): ErroDeEnvio {
-  erro.cause = causa;
-  return erro;
+  if (mensagem) return new ErroDeEnvio(mensagem, true, resposta);
+  return new ErroDeEnvio('Não foi possível enviar ao GitHub agora. A plataforma tenta de novo.', false, resposta);
 }

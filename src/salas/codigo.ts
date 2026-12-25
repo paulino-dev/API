@@ -49,7 +49,8 @@ export async function obterCodigo(
     }
 
     const copia = join(trabalho, PASTA_DO_PROJETO);
-    await git('clone', `--branch=${projeto.branch}`, '--single-branch', cache, copia);
+    // `--no-local`: copiando a pasta, o git levaria à VM tudo o que o cache tem, até o que já saiu do GitHub.
+    await git('clone', '--no-local', `--branch=${projeto.branch}`, '--single-branch', cache, copia);
     await git('-C', copia, 'remote', 'remove', 'origin');
     const commit = (await git('-C', copia, 'rev-parse', 'HEAD')).trim();
 
