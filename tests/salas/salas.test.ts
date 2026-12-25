@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { abrirBanco, type Banco } from '../../src/banco/banco.js';
@@ -530,6 +530,21 @@ describe('com o gerente de verdade, num Incus falso', () => {
     expect(await depois.salas.obter(ana, id)).toMatchObject({ estado: 'falhou', donoNome: 'Ana' });
     await depois.salas.encerrar(ana, id);
     expect([...incus.instancias.keys()]).toEqual(['api-base-demo']);
+  });
+
+  it.each(['Running', 'Frozen', 'Stopped'])('a da fatia 2, %s, sem dono nem portão: o administrador a vê, encerra, e as alterações ficam guardadas', async (status) => {
+    const incus = incusFalso();
+    incus.instancias.set('sala-demo-0000000f', { status, config: {
+      'user.api.projeto': 'demo', 'user.api.branch': 'main', 'user.api.estado': 'pronta', 'user.api.criada-em': '2026-12-24T10:00:00.000Z',
+      'user.api.aplicacao': '{"porta":5000,"caminho":"/","status":200}',
+    } });
+    const { gerente } = subir(incus);
+    const salas = new Salas({ banco, projetos, gerente, limites: { ativas: 3, total: 8 }, pastaDeDados: raiz });
+    expect((await salas.abertas()).salas).toMatchObject([{ id: '0000000f', donoNome: 'sem dono' }]);
+    expect(await salas.encerrar(dono, '0000000f')).toEqual({ alteracoes: 'guardadas' });
+    expect(readFileSync(join(raiz, 'salas/0000000f/alteracoes.patch'), 'utf8')).toBe(incus.patch);
+    expect(incus.instancias.size).toBe(0);
+    rmSync(join(raiz, 'salas'), { recursive: true });
   });
 
   it('o endereço da sala apagada por fora, entregue à VM de outra, deixa de servir a antiga', async () => {
