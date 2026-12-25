@@ -13,14 +13,16 @@ const AUTORIZACAO = { authorization: `Bearer ${TOKEN}` };
 
 class ConversaFalsa implements ConversaDoServico {
   pedidos: string[] = [];
+  saldos: number[] = [];
   interrupcoes = 0;
   resposta: 'aceito' | 'ocupado' | 'teto' = 'aceito';
   guardados: EventoGuardado[] = [];
   desdes: number[] = [];
   assinantes = new Set<(evento: Evento) => void>();
 
-  pedir(texto: string) {
+  pedir(texto: string, saldoUsd: number) {
     this.pedidos.push(texto);
+    this.saldos.push(saldoUsd);
     return this.resposta;
   }
   interromper() { this.interrupcoes++; }
@@ -129,20 +131,23 @@ describe('serviço do agente', () => {
     ] as const)('quando a conversa diz %s, responde %i', async (dito, status) => {
       const { enviar, conversa } = await subir();
       conversa.resposta = dito;
-      const res = await enviar(JSON.stringify({ texto: 'mude o título' }));
+      const res = await enviar(JSON.stringify({ texto: 'mude o título', saldoUsd: 1.5 }));
       expect(res.status).toBe(status);
       if (status !== 202) expect(await res.json()).toEqual({ erro: expect.any(String) });
-      expect(conversa.pedidos).toEqual(['mude o título']);
+      expect(conversa).toMatchObject({ pedidos: ['mude o título'], saldos: [1.5] });
     });
 
     it.each([
       ['corpo que não é JSON', 'oi'],
       ['corpo nulo', 'null'],
-      ['sem texto', '{}'],
-      ['texto que não é cadeia', '{"texto": 1}'],
-      ['texto vazio', '{"texto": ""}'],
-      ['texto só com espaços', '{"texto": "  \\n "}'],
-      ['texto com mais de 8.000 caracteres', JSON.stringify({ texto: 'a'.repeat(8001) })],
+      ['sem texto', '{"saldoUsd": 1}'],
+      ['texto que não é cadeia', '{"texto": 1, "saldoUsd": 1}'],
+      ['texto vazio', '{"texto": "", "saldoUsd": 1}'],
+      ['texto só com espaços', '{"texto": "  \\n ", "saldoUsd": 1}'],
+      ['texto com mais de 8.000 caracteres', JSON.stringify({ texto: 'a'.repeat(8001), saldoUsd: 1 })],
+      ['sem saldo', '{"texto": "oi"}'],
+      ['saldo que não é número', '{"texto": "oi", "saldoUsd": "1"}'],
+      ['saldo infinito', '{"texto": "oi", "saldoUsd": 1e999}'],
     ])('recusa com 400: %s', async (_caso, corpo) => {
       const { enviar, conversa } = await subir();
       const res = await enviar(corpo);
@@ -153,13 +158,13 @@ describe('serviço do agente', () => {
 
     it('aceita texto de 8.000 caracteres', async () => {
       const { enviar, conversa } = await subir();
-      expect((await enviar(JSON.stringify({ texto: 'ç'.repeat(8000) }))).status).toBe(202);
+      expect((await enviar(JSON.stringify({ texto: 'ç'.repeat(8000), saldoUsd: 1 }))).status).toBe(202);
       expect(conversa.pedidos).toEqual(['ç'.repeat(8000)]);
     });
 
     it('recusa com 413 corpo acima de 64 KB', async () => {
       const { enviar, conversa } = await subir();
-      const res = await enviar(JSON.stringify({ texto: 'oi', sobra: 'a'.repeat(64 * 1024) }));
+      const res = await enviar(JSON.stringify({ texto: 'oi', saldoUsd: 1, sobra: 'a'.repeat(64 * 1024) }));
       expect(res.status).toBe(413);
       expect(await res.json()).toEqual({ erro: expect.any(String) });
       expect(conversa.pedidos).toEqual([]);
@@ -184,7 +189,7 @@ describe('serviço do agente', () => {
       const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
       const { enviar, conversa } = await subir();
       conversa.pedir = () => { throw new Error('detalhe interno'); };
-      const res = await enviar('{"texto": "oi"}');
+      const res = await enviar('{"texto": "oi", "saldoUsd": 1}');
       expect(res.status).toBe(500);
       expect(await res.json()).toEqual({ erro: 'Falha no serviço do agente.' });
       expect(registro).toHaveBeenCalled();

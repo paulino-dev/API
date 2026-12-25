@@ -1,14 +1,13 @@
 // Ponto de entrada do serviço do agente, que roda na VM da sala como o usuário `sala`.
 //
 // Variáveis, em /etc/api-agente.env:
-//   ANTHROPIC_API_KEY     chave da API; sai do ambiente e só o processo do SDK a recebe
-//   API_AGENTE_TOKEN      token que a plataforma apresenta em cada chamada; também sai do ambiente
+//   API_AGENTE_TOKEN      token que a plataforma apresenta em cada chamada; sai do ambiente
 //   API_AGENTE_MODELO     modelo, como `claude-opus-5-6`
-//   API_AGENTE_TETO_USD   teto de gasto da sala, em dólares
 //   API_AGENTE_RECEITA    JSON num objeto só: compilar, reiniciarQuando, desfazerBanco, instrucoes e sinais (a
 //                         parte `agente` da receita), mais porta e prontidao { caminho, status } da aplicação
 //   API_AGENTE_DADOS      opcional; pasta do estado e do demonstracao.json (padrão: /srv/agente-dados)
 // PLAYWRIGHT_BROWSERS_PATH, lida pelo playwright, diz onde está o Chromium.
+// A chave da Anthropic e o teto da sala não vêm para cá: ficam na plataforma, que atende as chamadas do agente.
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { setTimeout as esperar } from 'node:timers/promises';
@@ -19,13 +18,14 @@ import { lerConfiguracao } from './configuracao.ts';
 import { Conversa } from './conversa.ts';
 import { criarFerramentas } from './ferramentas.ts';
 import { montarInstrucoes } from './instrucoes.ts';
+import { ambienteDoSdk, criarPortaLocal } from './portao.ts';
 import { Publicador } from './publicacao.ts';
 import { criarServidorDoAgente, PORTA_DO_AGENTE } from './servidor.ts';
 
 const PRAZO_PARA_ENCERRAR_MS = 8000;
 
 try {
-  const { chave, token, modelo, tetoUsd, pastaDeDados, receita, ambienteDoAgente } = lerConfiguracao(process.env);
+  const { token, modelo, pastaDeDados, receita, ambienteDoAgente } = lerConfiguracao(process.env);
 
   const publicador = new Publicador({
     projeto: '/srv/projeto',
@@ -37,19 +37,20 @@ try {
   const demonstracao = join(pastaDeDados, 'demonstracao.json');
   const captura = new CapturaDoNavegador({ porta: receita.porta, demonstracao });
   const perfis = () => lerDemonstracao(demonstracao)?.usuarios.map(({ perfil }) => perfil) ?? [];
+  const portao = await criarPortaLocal();
   const conversa: Conversa = await Conversa.abrir({
     consultar: query,
     publicador,
     ferramentas: criarFerramentas(publicador, captura, perfis, (aviso) => conversa.avisar(aviso)),
     modelo,
-    tetoUsd,
+    tetoAtingido: portao.tetoAtingido,
     pastaDeEstado: pastaDeDados,
     instrucoes: montarInstrucoes(receita.instrucoes),
-    ambiente: ambienteDoAgente,
-    segredos: [chave, token],
+    ambiente: ambienteDoSdk(ambienteDoAgente, portao.porta),
+    segredos: [token],
   });
 
-  const servidor = criarServidorDoAgente(conversa, token);
+  const servidor = criarServidorDoAgente(conversa, token, { aceitarPortao: portao.aceitar });
   servidor.listen(PORTA_DO_AGENTE, '0.0.0.0');
   await once(servidor, 'listening');
   servidor.on('error', (erro) => console.error('Falha no servidor:', erro));

@@ -15,6 +15,7 @@ import type { CodigoObtido } from './codigo.js';
 import {
   configuracaoDaAplicacao,
   lerInstancia,
+  MARCA_DO_PORTAO,
   nomeDaInstancia,
   paraConfiguracao,
   resumirFalha,
@@ -58,7 +59,7 @@ const PRAZO_DOS_DADOS_MS = 120_000;
 
 export interface ServicoDoAgente {
   empacotar: (destino: string) => Promise<void>;
-  montarAmbiente: (salaId: string, projeto: Projeto, receita: Receita) => Promise<string>; // conteúdo do EnvironmentFile, com a chave e o token
+  montarAmbiente: (salaId: string, projeto: Projeto, receita: Receita) => Promise<string>; // conteúdo do EnvironmentFile, com o token
   responde: (host: string, salaId: string) => Promise<boolean>;
 }
 
@@ -214,7 +215,13 @@ export class GerenteIncus implements GerenteDeSalas {
     const instancias = await this.lerInstancias();
     this.faltaRecuperar = false;
     const emMontagem = new Set([...antes, ...this.montagens.keys()]); // também a que começou durante a listagem
-    for (const { id, nome, sala } of instancias) {
+    for (const { id, nome, sala, comPortao } of instancias) {
+      if (!comPortao && (sala?.estado === 'pronta' || sala?.estado === 'pausada')) {
+        console.warn(
+          'Aviso: a sala %s foi aberta por uma versão anterior da plataforma, com a chave da Anthropic dentro dela, e não ' +
+            'será usada. Encerre-a como administrador ou com: incus delete %s --force', id, nome,
+        );
+      }
       if (sala?.estado !== 'criando' || emMontagem.has(id)) continue;
       try {
         await this.gravarNaInstancia(nome, { estado: 'falhou', motivoDaFalha: 'A plataforma reiniciou durante a criação.' });
@@ -263,6 +270,7 @@ export class GerenteIncus implements GerenteDeSalas {
     await montagem.copia;
     montagem.instanciaCriada = true;
     await this.passo(montagem, () => this.incus.definirConfig(nome, ...configuracaoDaAplicacao(receita)));
+    await this.passo(montagem, () => this.incus.definirConfig(nome, ...MARCA_DO_PORTAO));
     await this.gravar(montagem, montagem.sala);
     await this.passo(montagem, () => this.incus.iniciar(nome));
     await this.passo(montagem, () => this.incus.aguardarAgente(nome, LIMITE_DO_AGENTE_MS));
@@ -397,7 +405,7 @@ export class GerenteIncus implements GerenteDeSalas {
     }
   }
 
-  // A chave e o token só existem em arquivos: os argumentos ficam visíveis no `ps` e nas mensagens de erro.
+  // O token só existe em arquivos: os argumentos ficam visíveis no `ps` e nas mensagens de erro.
   private async instalarAgente(montagem: Montagem, receita: Receita): Promise<void> {
     const { nome, projeto, sala: { id } } = montagem;
     await this.passo(montagem, () => this.incus.executarComSucesso(nome, PREPARO_DO_ENVIO));
@@ -569,8 +577,8 @@ export class GerenteIncus implements GerenteDeSalas {
   }
 }
 
-function comEndereco({ ipv4, aplicacao }: InstanciaDeSala, sala: Sala): SalaComEndereco {
-  if (sala.estado !== 'pronta' || !ipv4 || !aplicacao) return { sala };
+function comEndereco({ ipv4, aplicacao, comPortao }: InstanciaDeSala, sala: Sala): SalaComEndereco {
+  if (sala.estado !== 'pronta' || !comPortao || !ipv4 || !aplicacao) return { sala };
   return { sala, endereco: { host: ipv4, porta: aplicacao.porta }, prontidao: aplicacao.prontidao };
 }
 

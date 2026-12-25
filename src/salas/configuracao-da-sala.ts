@@ -9,6 +9,10 @@ const ETAPAS: readonly EtapaDaCriacao[] = ['vm', 'codigo', 'servicos', 'aplicaca
 const FORMATO_DO_ID = /^[0-9a-f]{8}$/;
 const FORMATO_DO_NOME = /^sala-[a-z0-9-]{1,20}-([0-9a-f]{8})$/;
 const CHAVE_DA_APLICACAO = 'user.api.aplicacao';
+const CHAVE_DO_PORTAO = 'user.api.portao';
+
+/** O agente desta sala fala com a Anthropic pela plataforma. Nas de antes, a chave ficava na VM. */
+export const MARCA_DO_PORTAO: [chave: string, valor: string] = [CHAVE_DO_PORTAO, '1'];
 
 const LINHAS_DO_MOTIVO = 40;
 // O motivo é gravado por um argumento de linha de comando, que tem limite de tamanho.
@@ -47,7 +51,7 @@ export function configuracaoDaAplicacao({ porta, prontidao: { caminho, status } 
 }
 
 /** `sala` falta na instância que o Incus ainda cria ou remove: não há como mostrá-la, mas ela ocupa a máquina. */
-export interface InstanciaDeSala { id: string; nome: string; ipv4?: string; sala?: Sala; aplicacao?: AplicacaoDaSala }
+export interface InstanciaDeSala { id: string; nome: string; ipv4?: string; sala?: Sala; aplicacao?: AplicacaoDaSala; comPortao?: boolean }
 
 /** Devolve undefined quando a instância não é uma sala. */
 export function lerInstancia({ nome, config, ipv4 }: InstanciaIncus): InstanciaDeSala | undefined {
@@ -58,7 +62,8 @@ export function lerInstancia({ nome, config, ipv4 }: InstanciaIncus): InstanciaD
   const projetoId = config['user.api.projeto'] ?? '';
   if (projetoId && nome !== nomeDaInstancia(projetoId, id)) return undefined;
   const aplicacao = lerAplicacao(config[CHAVE_DA_APLICACAO]);
-  return { id, nome, sala: lerSala(id, projetoId, config), ...(ipv4 && { ipv4 }), ...(aplicacao && { aplicacao }) };
+  const comPortao = config[CHAVE_DO_PORTAO] === MARCA_DO_PORTAO[1];
+  return { id, nome, sala: lerSala(id, projetoId, config), comPortao, ...(ipv4 && { ipv4 }), ...(aplicacao && { aplicacao }) };
 }
 
 function lerSala(id: string, projetoId: string, config: Record<string, string>): Sala {

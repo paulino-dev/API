@@ -46,7 +46,6 @@ const SUBIR =
   "systemd-run --unit api-app --uid sala --property TimeoutStopSec=3 --setenv HOME=/home/sala --setenv AMBIENTE=Development " +
   "--setenv DOTNET_NOLOGO=1 --setenv 'FRASE=d'\\''água $HOME' /bin/bash -l /srv/iniciar-aplicacao.sh";
 
-const CHAVE = 'sk-ant-segredo';
 const TOKEN_DO_AGENTE = 'token-secreto-da-sala';
 const PASTA_DE_ENVIO = 'rm -rf /srv/envio-do-agente && install -d -m 700 -o root -g root /srv/envio-do-agente';
 const INICIAR_AGENTE =
@@ -137,7 +136,7 @@ function montar(opcoes: Opcoes = {}) {
     agente: {
       empacotar: async (destino) => writeFileSync(destino, 'pacote do agente'),
       montarAmbiente: opcoes.montarAmbiente ??
-        (async () => montarAmbienteDoAgente({ chave: CHAVE, token: TOKEN_DO_AGENTE, projeto, receita })),
+        (async () => montarAmbienteDoAgente({ token: TOKEN_DO_AGENTE, projeto, receita })),
       responde: opcoes.agenteResponde ?? (async () => true),
     },
     aoFicarPronta: opcoes.aoFicarPronta,
@@ -163,6 +162,7 @@ const configPronta = {
   'user.api.criada-em': '2026-12-24T10:00:00.000Z',
   'user.api.tempos': '{"vm":1000,"codigo":2000}',
   'user.api.aplicacao': '{"porta":5133,"caminho":"/entrar","status":200}',
+  'user.api.portao': '1',
 };
 const ID = '1a2b3c4d';
 const NOME = `sala-x-${ID}`;
@@ -233,7 +233,8 @@ describe('GerenteIncus: criar', () => {
     const operacoes = chamadas.map(([operacao]) => operacao);
     const iniciais = chamadas.slice(operacoes.indexOf('copy') + 1, operacoes.indexOf('start'));
     expect(iniciais.map((c) => c[3]!.split('=')[0]).filter((c) => c!.startsWith('user.api.')).sort()).toEqual([
-      'user.api.aplicacao', 'user.api.branch', 'user.api.criada-em', 'user.api.estado', 'user.api.etapa', 'user.api.projeto', 'user.api.tempos',
+      'user.api.aplicacao', 'user.api.branch', 'user.api.criada-em', 'user.api.estado', 'user.api.etapa', 'user.api.portao',
+      'user.api.projeto', 'user.api.tempos',
     ]);
     expect(instancias.get(nome)?.config).toMatchObject({ 'user.api.estado': 'pronta', 'user.api.commit': COMMIT });
 
@@ -338,7 +339,7 @@ describe('GerenteIncus: agente', () => {
   beforeEach(() => { registro = vi.spyOn(console, 'error').mockImplementation(() => {}); });
   afterEach(() => vi.restoreAllMocks());
 
-  it('a chave e o token vão só num arquivo 600, em pasta 700, e em nenhum argumento', async () => {
+  it('o token vai só num arquivo 600, em pasta 700, e em nenhum argumento', async () => {
     const modos: number[] = [];
     const { criar, terminar, chamadas, enviados } = montar({
       interceptar: (a) => {
@@ -348,9 +349,8 @@ describe('GerenteIncus: agente', () => {
     });
     expect((await terminar((await criar()).id)).estado).toBe('pronta');
     expect(modos).toEqual([0o600, 0o700]);
-    expect(enviados.at(-1)!.conteudo).toContain(CHAVE);
     expect(enviados.at(-1)!.conteudo).toContain(TOKEN_DO_AGENTE);
-    for (const segredo of [CHAVE, TOKEN_DO_AGENTE]) expect(JSON.stringify(chamadas)).not.toContain(segredo);
+    expect(JSON.stringify(chamadas)).not.toContain(TOKEN_DO_AGENTE);
     expect(registro).not.toHaveBeenCalled();
   });
 
@@ -373,7 +373,7 @@ describe('GerenteIncus: agente', () => {
     const mensagem = JSON.stringify(registro.mock.calls);
     expect(mensagem).toContain(id);
     expect(mensagem).toContain('quebrou');
-    for (const segredo of [CHAVE, TOKEN_DO_AGENTE]) expect(mensagem).not.toContain(segredo);
+    expect(mensagem).not.toContain(TOKEN_DO_AGENTE);
     expect(origens.filter((origem) => existsSync(origem))).toEqual([]);
   });
 
@@ -1167,6 +1167,24 @@ describe('GerenteIncus: salas existentes', () => {
     await expect(gerente.retomar(ID)).rejects.toThrow('pronta');
     instalar(NOME, { ...configPronta, 'user.api.estado': 'falhou' });
     await expect(gerente.pausar(ID)).rejects.toThrow('falhou');
+  });
+
+  it('a sala montada antes do portão não é usada: a subida avisa, e ela aparece sem endereço e pode ser encerrada', async () => {
+    const aviso = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { gerente, instalar, instancias } = montar();
+    const { 'user.api.portao': _marca, ...antiga } = configPronta;
+    instalar('sala-x-00000001', antiga, '10.77.0.5');
+    instalar('sala-x-00000002', { ...antiga, 'user.api.estado': 'falhou' }, '10.77.0.6');
+    instalar('sala-x-00000003', configPronta, '10.77.0.7');
+    await gerente.recuperar();
+    expect(aviso).toHaveBeenCalledOnce();
+    expect(format(...aviso.mock.calls[0]!)).toMatch(/00000001.*versão anterior.*[Ee]ncerre/);
+    expect((await gerente.consultar()).salas.map(({ sala, endereco }) => [sala.id, sala.estado, endereco?.host])).toEqual([
+      ['00000001', 'pronta', undefined], ['00000002', 'falhou', undefined], ['00000003', 'pronta', '10.77.0.7'],
+    ]);
+    await gerente.destruir('00000001');
+    expect(instancias.has('sala-x-00000001')).toBe(false);
+    aviso.mockRestore();
   });
 
   it('recuperar segue com as outras salas quando uma não pode ser gravada', async () => {

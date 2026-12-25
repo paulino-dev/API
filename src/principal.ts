@@ -7,6 +7,8 @@ import { ClienteDoAgente, tokenDoAgente } from './chat/cliente-do-agente.js';
 import { executarProcesso } from './comando.js';
 import { carregarConfiguracao } from './config.js';
 import { lerDemonstracao } from './demonstracao.js';
+import { ConexoesDasSalas, manterConexoes } from './portao/conexoes.js';
+import { criarPortao } from './portao/portao.js';
 import { Projetos } from './projetos/projetos.js';
 import { verificarProntidao } from './prontidao.js';
 import { lerReceita } from './receita.js';
@@ -41,7 +43,26 @@ try {
   const projetos = new Projetos(banco, cifra);
   const clienteDoAgente = (host: string, salaId: string) =>
     new ClienteDoAgente({ host, porta: PORTA_DO_AGENTE }, tokenDoAgente(segredo, salaId));
-  const chat = new Chat({ pastaDeDados, conectar: (sala, { host }) => clienteDoAgente(host, sala.id) });
+  const portao = criarPortao({
+    sala: async (id) => {
+      const conta = await salas.conta(id);
+      // Lida a cada chamada: a chave trocada no cadastro vale na hora, também nas salas abertas.
+      return conta && { ...conta, chave: (await projetos.chaves(conta.projetoId)).anthropic };
+    },
+    registrarGasto: (salaId, usd) => salas.registrarGasto(salaId, usd),
+  });
+  const conexoesDoPortao = new ConexoesDasSalas((salaId, endereco) => manterConexoes({
+    endereco, token: tokenDoAgente(segredo, salaId), receber: (socket) => portao.receber(socket, salaId),
+  }));
+  const chat = new Chat({
+    pastaDeDados,
+    contas: portao,
+    // Chamado também quando a VM muda de endereço: o portão acompanha a sala junto com a conversa.
+    conectar: (sala, { host }) => {
+      conexoesDoPortao.manter(sala.id, { host, porta: PORTA_DO_AGENTE });
+      return clienteDoAgente(host, sala.id);
+    },
+  });
   const gerente = new GerenteIncus({
     incus: new ClienteIncus(executarProcesso),
     lerReceita: ({ receita }) => lerReceita(receita),
@@ -51,10 +72,8 @@ try {
     verificarProntidao,
     agente: {
       empacotar: (destino) => empacotarAgente(executarProcesso, destino),
-      montarAmbiente: async (salaId, projeto, receita) => {
-        const { anthropic: chave } = await projetos.chaves(projeto.id);
-        return montarAmbienteDoAgente({ chave, token: tokenDoAgente(segredo, salaId), projeto, receita });
-      },
+      montarAmbiente: async (salaId, projeto, receita) =>
+        montarAmbienteDoAgente({ token: tokenDoAgente(segredo, salaId), projeto, receita }),
       responde: (host, salaId) => clienteDoAgente(host, salaId).responde(),
     },
     aoObterCodigo: (salaId, commit) => salas.registrarCommit(salaId, commit),
@@ -62,6 +81,7 @@ try {
     aoFicarPronta: (sala, endereco) => chat.acompanhar(sala, endereco),
   });
   const salas = new Salas({ banco, projetos, gerente, limites: configuracao.limites });
+  salas.aoEncerrar((id) => conexoesDoPortao.parar(id));
   const servidor = criarServidor({
     salas, projetos, chat, usuarios, sessoes, verificarProntidao, lerDemonstracao, pastaPublica: PASTA_PUBLICA,
   });

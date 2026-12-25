@@ -301,6 +301,37 @@ describe('acesso', () => {
   });
 });
 
+describe('a conta', () => {
+  it('traz o projeto, o teto, o gasto e o modelo com que a sala abriu, e some quando ela é encerrada', async () => {
+    const { salas } = montar();
+    const { id } = await salas.abrir(ana, 'demo');
+    const { modelo } = (await projetos.obter('demo'))!;
+    await projetos.alterar('demo', { modelo: 'claude-haiku-5-5' });
+    await inserirSala('0000000b', ana); // de antes da coluna do modelo
+    await banco.consultar('UPDATE salas SET teto_usd = 3 WHERE id = $1', [id]);
+    expect(await salas.conta(id)).toEqual({ projetoId: 'demo', modelo, tetoUsd: 3, gastoUsd: 0 });
+    expect(await salas.conta('0000000b')).toMatchObject({ modelo: 'claude-haiku-5-5' });
+    await projetos.alterar('demo', { modelo });
+    await salas.encerrar(ana, id);
+    for (const outra of [id, 'ffffffff', '']) expect(await salas.conta(outra)).toBeUndefined();
+  });
+
+  it('gravações simultâneas somam, até na sala que acabou de ser encerrada; a que não existe é avisada', async () => {
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { salas } = montar();
+    await inserirSala('0a1b2c3d', ana);
+    await Promise.all(Array.from({ length: 10 }, () => salas.registrarGasto('0a1b2c3d', 0.0000125)));
+    expect((await salas.conta('0a1b2c3d'))?.gastoUsd).toBeCloseTo(0.000125, 12);
+    await banco.consultar('UPDATE salas SET encerrada_em = now()');
+    await salas.registrarGasto('0a1b2c3d', 1);
+    const [{ gasto_usd: gasto }] = await banco.consultar<{ gasto_usd: string }>('SELECT gasto_usd FROM salas') as [{ gasto_usd: string }];
+    expect(Number(gasto)).toBeCloseTo(1.000125, 12);
+    expect(registro).not.toHaveBeenCalled();
+    await salas.registrarGasto('ffffffff', 0.5);
+    expect(registro).toHaveBeenCalledOnce();
+  });
+});
+
 describe('o que o Incus diz', () => {
   const ID = novaSala().id;
 

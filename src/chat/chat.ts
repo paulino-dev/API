@@ -1,4 +1,5 @@
-import type { Evento, EventoPassageiro } from '../../agente/src/protocolo.ts';
+import type { Evento, EventoGuardado, EventoPassageiro } from '../../agente/src/protocolo.ts';
+import type { Portao } from '../portao/portao.js';
 import type { Endereco, Sala } from '../salas/gerente.js';
 import type { ClienteDoAgente, RespostaDoPedido } from './cliente-do-agente.js';
 import { Historico } from './historico.js';
@@ -6,9 +7,11 @@ import { Historico } from './historico.js';
 export interface DependenciasDoChat {
   pastaDeDados: string;
   conectar: (sala: Sala, endereco: Endereco) => ClienteDoAgente;
+  contas: Pick<Portao, 'conta' | 'fecharConta'>;
   limiteDoHistorico?: number; // por sala, em bytes
 }
 
+const MENOR_SALDO_USD = 0.01; // o mesmo do agente: com menos, nenhum pedido chega ao fim
 const PRAZO_DA_GRAVACAO_MS = 2000; // depois dele, a entrega não espera mais o disco
 
 /** O que a tela precisa saber além dos eventos. */
@@ -36,6 +39,9 @@ interface Conversa {
   historico: Historico;
   fila: Entrega[]; // o que chegou e ainda não foi entregue, na ordem
   telas: Set<Tela>;
+  recebido: number; // o `n` do último evento que chegou, gravado ou não
+  gastoUsd: number; // da sala, no último `fim`
+  acerto?: Promise<void>; // o `fim` que espera a conta; o que chega depois é gravado depois dele
   conectado: boolean;
   atividade?: EventoPassageiro;
   parcial?: EventoPassageiro;
@@ -55,7 +61,11 @@ export class Chat {
   }
 
   async pedir(sala: Sala, endereco: Endereco, texto: string): Promise<RespostaDoPedido> {
-    return (await this.abrir(sala, endereco)?.cliente.pedir(texto)) ?? 'indisponivel';
+    const conversa = this.abrir(sala, endereco);
+    const conta = conversa && (await this.d.contas.conta(sala.id));
+    if (!conta) return 'indisponivel';
+    const saldoUsd = conta.tetoUsd - conta.gastoUsd;
+    return saldoUsd < MENOR_SALDO_USD ? 'teto' : conversa.cliente.pedir(texto, saldoUsd);
   }
 
   /** Lança se o serviço não confirmar. */
@@ -109,10 +119,11 @@ export class Chat {
       this.mudarConexao(conversa, false);
       Object.assign(conversa, { cliente, endereco });
     } else {
+      const historico = new Historico(this.d.pastaDeDados, sala.id, this.d.limiteDoHistorico);
       conversa = {
-        endereco, cliente, parar: () => {}, fila: [],
-        historico: new Historico(this.d.pastaDeDados, sala.id, this.d.limiteDoHistorico),
-        telas: new Set(), conectado: false,
+        endereco, cliente, parar: () => {}, fila: [], historico, telas: new Set(), conectado: false,
+        recebido: historico.ultimo,
+        gastoUsd: historico.eventos.findLast((evento) => evento.tipo === 'fim')?.custoDaSalaUsd ?? 0,
       };
       this.conversas.set(sala.id, conversa);
     }
@@ -121,10 +132,9 @@ export class Chat {
   }
 
   private assinarOServico(salaId: string, conversa: Conversa): () => void {
-    const { historico } = conversa;
     let avisou = false;
     return conversa.cliente.acompanhar({
-      ultimo: () => historico.ultimo,
+      ultimo: () => conversa.recebido,
       aoMudarConexao: (conectado) => {
         avisou = false;
         // Ao conectar, o serviço manda de novo o que estiver em andamento.
@@ -133,28 +143,66 @@ export class Chat {
       },
       receber: (evento) => {
         if (!('n' in evento)) return this.enfileirar(conversa, evento);
-        if (evento.n > historico.ultimo) return this.enfileirar(conversa, evento, historico.gravar(evento));
+        if (evento.n > conversa.recebido) {
+          conversa.recebido = evento.n;
+          return this.guardar(salaId, conversa, evento);
+        }
         // O serviço só manda o que vem depois do último: ele perdeu os dados e recomeçou a contagem.
         if (!avisou) {
-          console.error('Sala %s: o agente repetiu o evento %d, e o último é o %d. Ignorado.', salaId, evento.n, historico.ultimo);
+          console.error('Sala %s: o agente repetiu o evento %d, e o último é o %d. Ignorado.', salaId, evento.n, conversa.recebido);
         }
         avisou = true;
       },
     });
   }
 
+  /** Os valores de custo do agente vêm de dentro da VM: valem os do portão, que é quem conta o gasto. */
+  private async acertar(salaId: string, conversa: Conversa, fim: EventoGuardado): Promise<EventoGuardado> {
+    let total = conversa.gastoUsd;
+    try {
+      total = (await this.d.contas.fecharConta(salaId))?.gastoUsd ?? total;
+    } catch (erro) {
+      console.error('Sala %s: o custo do pedido não pôde ser lido, e entra no do próximo: %s', salaId, (erro as Error).message);
+    }
+    const custoUsd = total - conversa.gastoUsd;
+    conversa.gastoUsd = total;
+    return { ...fim, custoUsd, custoDaSalaUsd: total } as EventoGuardado;
+  }
+
+  private enfileirar(conversa: Conversa, evento: EventoPassageiro): void {
+    conversa.fila.push({ evento, pronta: true, guardar: false });
+    this.entregarProntas(conversa);
+  }
+
   /** Entrega depois da gravação, sem passar à frente do que chegou antes. */
-  private enfileirar(conversa: Conversa, evento: Evento, gravacao?: Promise<void>): void {
-    const entrega: Entrega = { evento, pronta: !gravacao, guardar: gravacao !== undefined };
+  private guardar(salaId: string, conversa: Conversa, evento: EventoGuardado): void {
+    const entrega: Entrega = { evento, pronta: false, guardar: true };
     conversa.fila.push(entrega);
-    if (!gravacao) return this.entregarProntas(conversa);
+    if (evento.tipo === 'fim') {
+      conversa.acerto = (conversa.acerto ?? Promise.resolve()).then(async () => {
+        entrega.evento = await this.acertar(salaId, conversa, evento);
+      });
+    }
+    const { acerto } = conversa;
+    if (!acerto) return this.gravar(conversa, entrega);
+    void acerto.then(() => {
+      if (conversa.acerto === acerto) conversa.acerto = undefined;
+      this.gravar(conversa, entrega);
+    });
+  }
+
+  private gravar(conversa: Conversa, entrega: Entrega): void {
+    const gravacao = conversa.historico.gravar(entrega.evento as EventoGuardado);
+    entrega.guardar = gravacao !== undefined;
+    let prazo: NodeJS.Timeout | undefined;
     const liberar = () => {
       clearTimeout(prazo);
       entrega.pronta = true;
       this.entregarProntas(conversa);
     };
+    if (!gravacao) return liberar();
     // Conta da chegada: com o disco parado, as esperas de vários eventos não se somam.
-    const prazo = setTimeout(liberar, PRAZO_DA_GRAVACAO_MS).unref();
+    prazo = setTimeout(liberar, PRAZO_DA_GRAVACAO_MS).unref();
     void gravacao.then(liberar);
   }
 

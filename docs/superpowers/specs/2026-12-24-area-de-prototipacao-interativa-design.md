@@ -196,7 +196,7 @@ Além das ferramentas do SDK, o agente tem ferramentas próprias, que falam com 
 
 O modelo é `claude-opus-5-6`, configurável por projeto. **[proposta]** Esse modelo exige que a conta da chave tenha retenção de dados de 30 dias; contas com retenção zero precisam de outro modelo.
 
-A chave da Anthropic não entra na VM. O agente fala com um **portão da LLM** na plataforma, usando um token que só vale para aquela sala; o portão acrescenta a chave do projeto, repassa o pedido e soma o gasto da sala. **[proposta]** Falta confirmar na documentação do Agent SDK que ele aceita um endereço de API alternativo; o Claude Code aceita. Até o ponto de validação (seção 8) a chave pode ir direto para a VM por configuração; o portão entra junto com o teto de gasto.
+A chave da Anthropic não entra na VM. O agente fala com um **portão da LLM** na plataforma, por conexões que a própria plataforma abre até a sala, porque a VM não alcança a workstation; o portão acrescenta a chave do projeto, repassa o pedido e soma o gasto da sala. **[proposta]** O Agent SDK aceita um endereço de API alternativo (`ANTHROPIC_BASE_URL`), confirmado com uma sala real em 25/12/2026. A sala é reconhecida pela conexão, aberta com o token dela, e não por um token em cada chamada. Até a fatia 2 a chave ia para a VM; o portão entrou na fatia 3, junto com o teto de gasto.
 
 O teto de gasto é **por sala**: o projeto define um valor, e ele vale para cada sala do projeto. Quando a sala chega ao teto, para de aceitar pedidos e avisa o cliente; o administrador pode aumentar o teto daquela sala para liberá-la. **[proposta]**
 

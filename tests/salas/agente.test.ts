@@ -55,7 +55,7 @@ describe('escaparParaEnvironmentFile', () => {
 
 describe('montarAmbienteDoAgente', () => {
   it('o serviço lê o que a plataforma escreveu', async () => {
-    const projeto = { modelo: 'claude-opus-5-6', tetoPorSalaUsd: 10 } as Projeto;
+    const projeto = { modelo: 'claude-opus-5-6' } as Projeto;
     const receita = {
       variaveis: { DOTNET_NOLOGO: '1', ASPNETCORE_URLS: 'http://0.0.0.0:5133' },
       porta: 5133,
@@ -65,12 +65,13 @@ describe('montarAmbienteDoAgente', () => {
         sinais: { percebida: 'p', aplicada: 'a', caiu: 'c' },
       },
     } as unknown as Receita;
-    const ambiente = await lerComoShell(montarAmbienteDoAgente({ chave: 'sk$1', token: 'abc', projeto, receita }));
+    const ambiente = await lerComoShell(montarAmbienteDoAgente({ token: 'ab$1', projeto, receita }));
     expect(ambiente).toMatchObject({ PLAYWRIGHT_BROWSERS_PATH: '/srv/navegadores', HOME: '/home/sala', LANG: 'C.UTF-8' });
     expect(ambiente.PATH!.split(':')).toContain('/usr/local/bin');
-    expect(ambiente).not.toHaveProperty('ASPNETCORE_URLS');
+    // A chave da Anthropic e o teto ficam na plataforma.
+    for (const nome of ['ASPNETCORE_URLS', 'ANTHROPIC_API_KEY', 'API_AGENTE_TETO_USD']) expect(ambiente).not.toHaveProperty(nome);
     expect(lerConfiguracao(ambiente)).toMatchObject({
-      chave: 'sk$1', token: 'abc', modelo: 'claude-opus-5-6', tetoUsd: 10, pastaDeDados: '/srv/agente-dados',
+      token: 'ab$1', modelo: 'claude-opus-5-6', pastaDeDados: '/srv/agente-dados',
       receita: { ...receita.agente, porta: 5133, prontidao: { caminho: '/entrar', status: 200 } },
       ambienteDoAgente: { DOTNET_NOLOGO: '1', HOME: '/home/sala', LANG: 'C.UTF-8' },
     });

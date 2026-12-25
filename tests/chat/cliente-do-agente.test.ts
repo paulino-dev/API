@@ -59,9 +59,9 @@ describe('ClienteDoAgente: pedidos', () => {
     const cliente = new ClienteDoAgente(endereco, TOKEN);
     for (const resposta of ['aceito', 'ocupado', 'teto'] as const) {
       conversa.resposta = resposta;
-      expect(await cliente.pedir('mude a cor — já')).toBe(resposta);
+      expect(await cliente.pedir('mude a cor — já', 1.25)).toBe(resposta);
     }
-    expect(conversa.pedidos).toEqual(Array(3).fill('mude a cor — já'));
+    expect(conversa).toMatchObject({ pedidos: Array(3).fill('mude a cor — já'), saldos: [1.25, 1.25, 1.25] });
     await cliente.interromper();
     expect(conversa.interrupcoes).toBe(1);
     expect(await cliente.responde()).toBe(true);
@@ -77,7 +77,7 @@ describe('ClienteDoAgente: pedidos', () => {
       new ClienteDoAgente(mudo, TOKEN, { respostaMs: 50 }),
       new ClienteDoAgente(comOutroToken, 'outro'),
     ]) {
-      expect(await cliente.pedir('oi')).toBe('indisponivel');
+      expect(await cliente.pedir('oi', 1)).toBe('indisponivel');
       expect(await cliente.responde()).toBe(false);
       const erro: unknown = await cliente.interromper().catch((motivo: unknown) => motivo);
       expect(erro).toBeInstanceOf(Error);

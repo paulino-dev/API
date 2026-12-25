@@ -94,7 +94,7 @@ npm ci --prefix agente --ignore-scripts
 
 ## 4. Subir a plataforma e o túnel
 
-**Vindo da fatia 2, encerre todas as salas antes de atualizar**, ainda com a versão antiga no ar. As salas antigas não têm dono nem o que a plataforma agora precisa para mostrar a aplicação: depois da atualização, só o administrador as vê, como "sem dono", e a única coisa a fazer com elas é encerrá-las. A tela ainda não tem essa lista; se alguma ficou, pare a plataforma e use `incus delete <sala> --force`.
+**Vindo de uma versão anterior, encerre todas as salas antes de atualizar**, ainda com a versão antiga no ar. As salas antigas têm a chave da Anthropic dentro delas e um agente que não fala com esta versão: a plataforma não as usa, avisa de cada uma no console ao subir, e a única coisa a fazer com elas é encerrá-las. As da fatia 2 também não têm dono, e só o administrador as vê. A tela ainda não tem essa lista; se alguma ficou, use `incus delete <sala> --force`. Encerradas todas, troque a chave no painel da Anthropic: a antiga esteve dentro das salas.
 
 Com o banco no ar:
 
@@ -137,7 +137,7 @@ O registro da sala (`journalctl`) fica só em memória, até 64 MB, e não sobre
 
 **Sala parada em "Subindo a aplicação".** Veja o log da aplicação. Se ela caiu ao iniciar, o `dotnet watch` fica esperando um arquivo mudar e a sala só falha ao fim do prazo da receita (10 minutos). Corrigida a causa antes desse prazo, `systemctl restart api-app` retoma: a plataforma reconhece a aplicação assim que ela responde. Depois que a sala falhou, reiniciar a aplicação não a recupera: use "Tentar de novo" na tela, que apaga a sala e cria outra.
 
-**Imagem base.** Refaça com `npm run imagem-base -- <id>` quando a receita mudar em `preparo` ou em `aquecimento`, quando o log da plataforma avisar que as dependências do agente mudaram, ou quando o projeto tiver andado muito desde a última vez: a sala recebe o código atual, mas recompila e baixa tudo o que mudou. Uma imagem criada antes desta versão da plataforma também precisa ser refeita. Mudanças em `servicos`, `variaveis` e `comando` valem para as próximas salas, sem reiniciar a plataforma. O mesmo vale para as chaves do projeto.
+**Imagem base.** Refaça com `npm run imagem-base -- <id>` quando a receita mudar em `preparo` ou em `aquecimento`, quando o log da plataforma avisar que as dependências do agente mudaram, ou quando o projeto tiver andado muito desde a última vez: a sala recebe o código atual, mas recompila e baixa tudo o que mudou. Uma imagem criada antes desta versão da plataforma também precisa ser refeita. Mudanças em `servicos`, `variaveis` e `comando` valem para as próximas salas, sem reiniciar a plataforma. A chave do GitHub também vale para as próximas salas; a da Anthropic, na hora.
 
 ### O agente da sala
 
@@ -150,12 +150,18 @@ incus exec <sala> -- systemctl restart api-agente             # reiniciar; um pe
 
 **Conversas.** A plataforma guarda a de cada sala em `dados/salas/<id>/eventos.jsonl` (ou na pasta de `API_DADOS`), e ela continua lá depois que a sala é encerrada. Para apagar uma, apague a pasta `<id>`.
 
-**Chave da Anthropic.** Nesta fatia, ela fica dentro da sala, em `/etc/api-agente.env`. O arquivo é do root, mas o agente consegue lê-la: o usuário `sala` usa o Docker, o que equivale a ser root na VM. A proteção é o **limite de gasto no painel da Anthropic**: use uma chave só para as salas, num workspace com limite próprio. O `tetoPorSalaUsd` conta o uso normal, mas não segura quem tiver a chave.
+**Chave da Anthropic.** Ela não entra na sala. O agente chama uma porta local da VM, e quem leva a chamada à Anthropic é a plataforma, por conexões que ela mesma abre até a sala (a porta 5190, a do serviço do agente): a VM continua sem alcançar a workstation. A chave só é posta na saída, e uma trocada no cadastro vale na chamada seguinte, também nas salas abertas. Qualquer programa da sala alcança essa porta, inclusive a aplicação; por isso a plataforma confere cada chamada: só o modelo com que a sala foi aberta e o Haiku que o SDK usa em tarefas pequenas, sem ferramentas que a Anthropic executa e sem opções que mudam o preço. Mantenha, mesmo assim, o **limite de gasto no painel da Anthropic**, com uma chave só para as salas.
 
-**Gasto.** Cada pedido custou de US$ 0,03 a US$ 1,00 nas medições (`docs/medicoes/fatia-2.md`). Quando a sala chega ao `tetoPorSalaUsd`, o chat recusa novos pedidos, e a aplicação continua no ar. Para liberar, aumente o valor e abra outra sala. Enquanto não há tela de administração, o valor é mudado direto no banco:
+**Gasto.** Quem conta é a plataforma, pelo uso que cada resposta informa e pela tabela de `src/portao/precos.ts`: se a Anthropic mudar os preços, atualize-a. Cada pedido custou de US$ 0,03 a US$ 1,00 nas medições (`docs/medicoes/fatia-2.md`).
+
+O teto é conferido antes de cada chamada, e a que já começou vai até o fim: **a sala pode passar um pouco do teto**, no máximo o custo das chamadas em andamento, que são até quatro por vez. Uma resposta interrompida não diz quanto gerou, e essa parte é estimada pelo texto recebido. Se o banco falhar, o valor fica na memória, conta no teto e é gravado depois; ele só se perde se a plataforma cair antes disso, e o log mostra quanto faltava. A entrada de cada chamada é gravada assim que a resposta começa: se a plataforma cair no meio de uma, só a saída gerada até ali fica sem conta.
+
+Quando a sala chega ao teto, o chat explica e recusa novos pedidos, e a aplicação continua no ar. Aumentar o teto da sala libera a mesma sala no pedido seguinte. Enquanto não há tela de administração, os valores são mudados direto no banco; o do projeto só vale para as próximas salas:
 
 ```bash
-docker exec api-banco psql -U plataforma -c "UPDATE projetos SET teto_por_sala_usd = 20 WHERE id = '<id>'"
+docker exec api-banco psql -U plataforma -c "SELECT id, gasto_usd, teto_usd FROM salas WHERE encerrada_em IS NULL"
+docker exec api-banco psql -U plataforma -c "UPDATE salas SET teto_usd = 20 WHERE id = '<id da sala>'"
+docker exec api-banco psql -U plataforma -c "UPDATE projetos SET teto_por_sala_usd = 20 WHERE id = '<id do projeto>'"
 ```
 
 **Login.** Cada pessoa entra com o e-mail e a senha dela, e a sessão vale por 7 dias desde o último uso; reiniciar a plataforma não a derruba. Depois de 10 senhas erradas em 5 minutos, a origem fica bloqueada até as falhas saírem dessa janela, e o e-mail também, venham de onde vierem. Reiniciar a plataforma libera os dois. Com o banco fora do ar, a plataforma responde que está sem acesso a ele e volta sozinha quando ele voltar.

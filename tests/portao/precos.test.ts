@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { custoUsd, modeloTemPreco, type Uso } from '../../src/portao/precos.js';
+import { custoUsd, maiorCustoUsd, modeloTemPreco, type Uso } from '../../src/portao/precos.js';
 
 const nada: Uso = { entrada: 0, saida: 0, leituraDeCache: 0, escrita5m: 0, escrita1h: 0 };
 const MILHAO = 1_000_000;
@@ -44,6 +44,12 @@ describe('custoUsd', () => {
       for (const modelo of ['claude-opus-5-6', 'claude-haiku-5-5']) expect(() => custoUsd(modelo, uso)).toThrow(`"${campo}"`);
       expect(() => custoUsd('claude-x', uso)).toThrow('"claude-x"'); // o modelo é conferido primeiro
     }
+  });
+
+  it('o maior custo é o do modelo mais caro da tabela para aquele uso', () => {
+    const uso = { ...nada, entrada: 1000, saida: 1000 };
+    expect(maiorCustoUsd(uso)).toBe(custoUsd('claude-opus-5-6', uso));
+    expect(() => maiorCustoUsd({ ...nada, saida: NaN })).toThrow('"saida"');
   });
 
   it('conhece os dois modelos da plataforma', () => {

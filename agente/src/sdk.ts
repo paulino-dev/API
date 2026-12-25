@@ -55,8 +55,9 @@ export function perdeuASessao(resultado: SDKResultMessage | undefined): boolean 
   );
 }
 
-export function classificarFalha(resultado: SDKResultMessage | undefined, erroDaApi: string | undefined): Desfecho {
-  if (resultado?.subtype === 'error_max_budget_usd') return { situacao: 'teto', aviso: AVISO_DO_TETO };
+export function classificarFalha(resultado: SDKResultMessage | undefined, erroDaApi: string | undefined, tetoAtingido: boolean): Desfecho {
+  const recusada = erroDaApi !== undefined && tetoAtingido; // pela plataforma, no meio do pedido
+  if (recusada || resultado?.subtype === 'error_max_budget_usd') return { situacao: 'teto', aviso: AVISO_DO_TETO };
   const deConfiguracao = erroDaApi !== undefined && ERROS_DE_CONFIGURACAO.has(erroDaApi);
   return { situacao: 'falhou', aviso: deConfiguracao ? AVISO_DE_CONFIGURACAO : AVISO_DE_FALHA };
 }

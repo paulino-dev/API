@@ -16,7 +16,7 @@ export interface OpcoesDaConversa {
   publicador: Publicador;
   ferramentas: McpSdkServerConfigWithInstance;
   modelo: string;
-  tetoUsd: number;
+  tetoAtingido: () => boolean; // a última chamada foi recusada por isso
   pastaDeEstado: string;
   instrucoes: string;
   ambiente: Record<string, string>; // o processo do SDK só recebe isto
@@ -24,6 +24,8 @@ export interface OpcoesDaConversa {
 }
 
 interface Pedido {
+  saldoUsd: number; // o que a sala ainda podia gastar quando ele chegou
+  custoAntesUsd: number;
   interrompido: boolean;
   parciais: TextoParcial;
   consulta?: Query;
@@ -44,7 +46,7 @@ const AVISO_AO_MODELO =
   '[Aviso do sistema: o pedido anterior não terminou. O que não foi publicado foi descartado do rascunho. ' +
   'Confira os arquivos antes de continuar.]';
 
-const MENOR_ORCAMENTO_USD = 0.01; // abaixo disto, o teto conta como atingido
+const MENOR_ORCAMENTO_USD = 0.01; // o mesmo da plataforma: abaixo disto, o teto conta como atingido
 const PRAZO_DA_INTERRUPCAO_MS = 10_000;
 
 /** Um pedido por vez. Tudo o que acontece vira evento, e o que fica no histórico sobrevive a uma queda. */
@@ -70,12 +72,14 @@ export class Conversa implements ConversaDoServico {
     return conversa;
   }
 
-  pedir(texto: string): 'aceito' | 'ocupado' | 'teto' {
+  pedir(texto: string, saldoUsd: number): 'aceito' | 'ocupado' | 'teto' {
     if (this.atual || this.encerrando) return 'ocupado';
-    if (this.saldo() < MENOR_ORCAMENTO_USD) return 'teto';
+    if (saldoUsd < MENOR_ORCAMENTO_USD) return 'teto';
     // Sem conseguir gravar, lança: melhor recusar agora do que perder o pedido numa queda.
     this.emitir(this.registro.acrescentar({ tipo: 'pedido', texto: this.limpar(texto) }, { obrigatorio: true }));
     const pedido: Pedido = {
+      saldoUsd,
+      custoAntesUsd: this.registro.estado.custoDaSalaUsd,
       interrompido: false,
       parciais: new TextoParcial((parcial) => {
         pedido.parcial = this.limpar(parcial);
@@ -136,7 +140,6 @@ export class Conversa implements ConversaDoServico {
 
   private async atender(pedido: Pedido, texto: string): Promise<void> {
     const inicio = performance.now();
-    const custoAntes = this.registro.estado.custoDaSalaUsd;
     this.mudarAtividade('pensando');
 
     // Sobre o rascunho de um pedido que não terminou, o modelo publicaria o que foi interrompido.
@@ -156,7 +159,7 @@ export class Conversa implements ConversaDoServico {
       tipo: 'fim',
       situacao: desfecho.situacao,
       ...(desfecho.aviso && { aviso: desfecho.aviso }),
-      custoUsd: custoDaSalaUsd - custoAntes,
+      custoUsd: custoDaSalaUsd - pedido.custoAntesUsd,
       custoDaSalaUsd,
       duracaoMs: Math.round(performance.now() - inicio),
     });
@@ -166,7 +169,7 @@ export class Conversa implements ConversaDoServico {
   private async consultarEPublicar(pedido: Pedido, texto: string): Promise<Desfecho> {
     let desfecho = await this.consultar(pedido, texto);
     let sobrou = desfecho.situacao === 'concluido' && (await this.haMudancaNaoPublicada());
-    if (sobrou && !pedido.interrompido && this.saldo() >= MENOR_ORCAMENTO_USD) {
+    if (sobrou && !pedido.interrompido && this.saldo(pedido) >= MENOR_ORCAMENTO_USD) {
       desfecho = await this.consultar(pedido, PEDIDO_DE_PUBLICACAO);
       sobrou = desfecho.situacao === 'concluido' && (await this.haMudancaNaoPublicada());
     }
@@ -195,7 +198,7 @@ export class Conversa implements ConversaDoServico {
       const options = {
         ...montarOpcoesDoSdk(this.opcoes),
         resume: sessao,
-        maxBudgetUsd: this.saldo(),
+        maxBudgetUsd: this.saldo(pedido),
         stderr: (dados: string) => this.registrarFalha('Agente', dados),
       };
       pedido.consulta = this.opcoes.consultar({ prompt: texto, options });
@@ -229,7 +232,7 @@ export class Conversa implements ConversaDoServico {
     if (sessao && perdeuASessao(resultado)) return 'sessao-perdida';
     if (pedido.interrompido) return { situacao: 'interrompido' };
     this.registrarFalha('O pedido falhou', falha ?? resultado ?? erroDaApi ?? 'o agente terminou sem resultado');
-    return classificarFalha(resultado, erroDaApi);
+    return classificarFalha(resultado, erroDaApi, this.opcoes.tetoAtingido());
   }
 
   private acompanhar(pedido: Pedido, evento: Extract<SDKMessage, { type: 'stream_event' }>['event']): void {
@@ -253,8 +256,8 @@ export class Conversa implements ConversaDoServico {
     this.registro.salvar({ totalDaSessaoUsd: totalUsd, custoDaSalaUsd: custoDaSalaUsd + gasto });
   }
 
-  private saldo(): number {
-    return this.opcoes.tetoUsd - this.registro.estado.custoDaSalaUsd;
+  private saldo({ saldoUsd, custoAntesUsd }: Pedido): number {
+    return saldoUsd - (this.registro.estado.custoDaSalaUsd - custoAntesUsd);
   }
 
   /** Na dúvida, há: é melhor avisar de um descarte a mais do que perder uma mudança em silêncio. */

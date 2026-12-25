@@ -32,3 +32,8 @@ export function custoUsd(modelo: string, uso: Uso): number {
   const { precos } = faixas.find(({ ateTokens }) => enviados <= ateTokens)!; // a última não tem limite
   return CAMPOS.reduce((total, campo) => total + uso[campo] * precos[campo], 0) / 1_000_000;
 }
+
+/** Para o modelo que a tabela não conhece: cobrar a mais na conta da sala é melhor do que perder a conta. */
+export function maiorCustoUsd(uso: Uso): number {
+  return Math.max(...[...TABELA.keys()].map((modelo) => custoUsd(modelo, uso)));
+}

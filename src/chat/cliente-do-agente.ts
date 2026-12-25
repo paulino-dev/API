@@ -62,8 +62,8 @@ export class ClienteDoAgente {
     this.prazos = { ...PRAZOS, ...prazos };
   }
 
-  async pedir(texto: string): Promise<RespostaDoPedido> {
-    const status = await this.solicitar('POST', '/pedidos', this.prazos.respostaMs, JSON.stringify({ texto }));
+  async pedir(texto: string, saldoUsd: number): Promise<RespostaDoPedido> {
+    const status = await this.solicitar('POST', '/pedidos', this.prazos.respostaMs, JSON.stringify({ texto, saldoUsd }));
     if (status === 202) return 'aceito';
     if (status === 409) return 'ocupado';
     return status === 402 ? 'teto' : 'indisponivel';

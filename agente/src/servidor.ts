@@ -1,15 +1,17 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { Socket } from 'node:net';
 import type { Evento } from './protocolo.ts';
 
 export interface ConversaDoServico {
-  pedir(texto: string): 'aceito' | 'ocupado' | 'teto';
+  pedir(texto: string, saldoUsd: number): 'aceito' | 'ocupado' | 'teto';
   interromper(): void;
   assinar(desde: number, receber: (evento: Evento) => void): () => void; // entrega antes os guardados com n > desde
 }
 
 export interface OpcoesDoServidor {
   intervaloDaLinhaVaziaMs?: number;
+  aceitarPortao?: (socket: Socket) => void; // cada conexão aberta para levar as chamadas do agente à plataforma
 }
 
 export const PORTA_DO_AGENTE = 5190;
@@ -44,8 +46,10 @@ export function criarServidorDoAgente(conversa: ConversaDoServico, token: string
     },
   };
 
+  const autorizado = (req: IncomingMessage) => timingSafeEqual(resumir(req.headers.authorization ?? ''), esperado);
+
   async function atender(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (!timingSafeEqual(resumir(req.headers.authorization ?? ''), esperado)) {
+    if (!autorizado(req)) {
       return recusar(res, 401, 'Não autorizado.', { 'www-authenticate': 'Bearer' });
     }
     const [caminho = '', ...consulta] = (req.url ?? '').split('?');
@@ -58,11 +62,12 @@ export function criarServidorDoAgente(conversa: ConversaDoServico, token: string
   async function receberPedido(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const corpo = await lerCorpo(req);
     if (corpo === undefined) return recusar(res, 413, 'O pedido é grande demais.');
-    const texto = lerTexto(corpo);
-    if (texto === undefined || !texto.trim() || texto.length > LIMITE_DO_TEXTO) {
+    const { texto, saldoUsd } = lerCampos(corpo);
+    if (typeof texto !== 'string' || !texto.trim() || texto.length > LIMITE_DO_TEXTO) {
       return recusar(res, 400, 'Envie um texto de 1 a 8.000 caracteres.');
     }
-    const resultado = conversa.pedir(texto);
+    if (typeof saldoUsd !== 'number' || !Number.isFinite(saldoUsd)) return recusar(res, 400, 'Envie o saldo da sala.');
+    const resultado = conversa.pedir(texto, saldoUsd);
     if (resultado !== 'aceito') {
       const [status, erro] = RECUSAS[resultado];
       return recusar(res, status, erro);
@@ -101,7 +106,7 @@ export function criarServidorDoAgente(conversa: ConversaDoServico, token: string
     });
   }
 
-  return createServer((req, res) => {
+  const servidor = createServer((req, res) => {
     atender(req, res).catch((erro: unknown) => {
       // Cliente que desistiu no meio do envio não é falha do serviço.
       if (req.destroyed && !req.complete) return;
@@ -110,6 +115,15 @@ export function criarServidorDoAgente(conversa: ConversaDoServico, token: string
       else recusar(res, 500, 'Falha no serviço do agente.');
     });
   });
+  servidor.on('upgrade', (req, socket: Socket) => {
+    socket.on('error', () => {});
+    const fechar = (status: string) => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    if (!autorizado(req)) return fechar('401 Unauthorized');
+    if (req.url !== '/portao' || req.headers.upgrade !== 'portao' || !opcoes.aceitarPortao) return fechar('404 Not Found');
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: portao\r\n\r\n');
+    opcoes.aceitarPortao(socket);
+  });
+  return servidor;
 }
 
 function recusar(res: ServerResponse, status: number, erro: string, cabecalhos: Record<string, string> = {}): void {
@@ -128,11 +142,10 @@ async function lerCorpo(req: IncomingMessage): Promise<string | undefined> {
   return tamanho > LIMITE_DO_CORPO ? undefined : Buffer.concat(partes).toString();
 }
 
-function lerTexto(corpo: string): string | undefined {
+function lerCampos(corpo: string): { texto?: unknown; saldoUsd?: unknown } {
   try {
-    const texto = (JSON.parse(corpo) as { texto?: unknown } | null)?.texto;
-    return typeof texto === 'string' ? texto : undefined;
+    return (JSON.parse(corpo) as object | null) ?? {};
   } catch {
-    return undefined;
+    return {};
   }
 }

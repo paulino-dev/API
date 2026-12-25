@@ -75,8 +75,8 @@ const abrir = (opcoes: Partial<OpcoesDaConversa> = {}) =>
     consultar,
     publicador: publicador as unknown as OpcoesDaConversa['publicador'],
     ferramentas: { type: 'sdk', name: 'sala' } as OpcoesDaConversa['ferramentas'],
-    modelo: 'modelo-x', tetoUsd: 1, pastaDeEstado: pasta, instrucoes: 'INSTRUÇÕES',
-    ambiente: { ANTHROPIC_API_KEY: CHAVE, PATH: '/bin' }, segredos: [CHAVE, TOKEN],
+    modelo: 'modelo-x', tetoAtingido: () => false, pastaDeEstado: pasta, instrucoes: 'INSTRUÇÕES',
+    ambiente: { ANTHROPIC_AUTH_TOKEN: 'sala', PATH: '/bin' }, segredos: [CHAVE, TOKEN],
     ...opcoes,
   });
 
@@ -111,9 +111,9 @@ const guardados = (eventos: Evento[]) => eventos.filter((e): e is EventoGuardado
 const historico = (conversa: Conversa) => guardados(acompanhar(conversa).eventos);
 
 /** Faz o pedido e devolve o `fim` dele. */
-async function pedir(conversa: Conversa, texto = 'mude o título') {
+async function pedir(conversa: Conversa, texto = 'mude o título', saldoUsd = 1) {
   const antes = doTipo(historico(conversa), 'fim').length;
-  expect(conversa.pedir(texto)).toBe('aceito');
+  expect(conversa.pedir(texto, saldoUsd)).toBe('aceito');
   return terminar(conversa, antes);
 }
 async function terminar(conversa: Conversa, antes = 0) {
@@ -160,7 +160,7 @@ describe('pedido', () => {
       settingSources: [], strictMcpConfig: true, includePartialMessages: true, verbatimPrompts: true, maxBudgetUsd: 1,
       systemPrompt: { type: 'preset', preset: 'claude_code', append: 'INSTRUÇÕES' },
       tools: ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash'],
-      env: { ANTHROPIC_API_KEY: CHAVE, PATH: '/bin' }, mcpServers: { sala: { name: 'sala' } },
+      env: { ANTHROPIC_AUTH_TOKEN: 'sala', PATH: '/bin' }, mcpServers: { sala: { name: 'sala' } },
     });
     expect(consultas[0]!.options?.resume).toBeUndefined();
   });
@@ -168,8 +168,8 @@ describe('pedido', () => {
   it('recusa o segundo pedido durante o primeiro', async () => {
     roteiros = [ateInterromper(0.1)];
     const conversa = await abrir();
-    expect(conversa.pedir('um')).toBe('aceito');
-    expect(conversa.pedir('dois')).toBe('ocupado');
+    expect(conversa.pedir('um', 1)).toBe('aceito');
+    expect(conversa.pedir('dois', 1)).toBe('ocupado');
     conversa.interromper();
     await terminar(conversa);
     expect(doTipo(historico(conversa), 'pedido').map((e) => e.texto)).toEqual(['um']);
@@ -177,13 +177,13 @@ describe('pedido', () => {
 
   it('retoma a sessão e cobra só a diferença do total', async () => {
     roteiros = [simples(0.25), simples(0.75), simples(0.5)];
-    const conversa = await abrir({ tetoUsd: 10 });
+    const conversa = await abrir();
     expect(await pedir(conversa)).toMatchObject({ custoUsd: 0.25, custoDaSalaUsd: 0.25 });
     expect(await pedir(conversa)).toMatchObject({ custoUsd: 0.5, custoDaSalaUsd: 0.75 });
     // Total menor que o anterior: a contagem recomeçou.
     expect(await pedir(conversa)).toMatchObject({ custoUsd: 0.5, custoDaSalaUsd: 1.25 });
     expect(consultas.map((c) => c.options?.resume)).toEqual([undefined, 's1', 's1']);
-    expect(consultas.map((c) => c.options?.maxBudgetUsd)).toEqual([10, 9.75, 9.25]);
+    expect(consultas.map((c) => c.options?.maxBudgetUsd)).toEqual([1, 1, 1]);
   });
 
   it('o total zerado de uma falha não faz cobrar a sessão inteira de novo', async () => {
@@ -213,7 +213,7 @@ describe('interrupção', () => {
     '%s: termina como interrompido, descarta o rascunho e o próximo pedido retoma', async (_caso, total) => {
       roteiros = [ateInterromper(total), simples(0.3)];
       const conversa = await abrir();
-      conversa.pedir('um');
+      conversa.pedir('um', 1);
       publicador.sobra = true;
       await esperar(5);
       conversa.interromper();
@@ -234,7 +234,7 @@ describe('interrupção', () => {
     roteiros = [simples(0.1), async function* ({ interrompida }) { await interrompida; throw new Error('x'); }, simples(0.2)];
     const conversa = await abrir();
     await pedir(conversa);
-    conversa.pedir('dois');
+    conversa.pedir('dois', 1);
     conversa.interromper();
     await terminar(conversa, 1);
     await pedir(conversa);
@@ -245,14 +245,14 @@ describe('interrupção', () => {
     roteiros = [ateInterromper(0.1)];
     const conversa = await abrir();
     const { eventos } = acompanhar(conversa);
-    conversa.pedir('um');
+    conversa.pedir('um', 1);
     const publicacao = Promise.withResolvers<void>();
     void publicador.emFila(() => publicacao.promise).then(() => conversa.avisar('publicada'));
     conversa.interromper();
     await esperar(30);
     expect(doTipo(eventos, 'fim')).toEqual([]);
     expect(publicador.descartes).toBe(0);
-    expect(conversa.pedir('dois')).toBe('ocupado');
+    expect(conversa.pedir('dois', 1)).toBe('ocupado');
     publicacao.resolve();
     await terminar(conversa);
     expect(guardados(eventos).map((e) => e.tipo)).toEqual(['pedido', 'publicada', 'fim']);
@@ -263,7 +263,7 @@ describe('interrupção', () => {
     aoInterromper = () => Promise.reject(new Error('sem conexão'));
     roteiros = [ateInterromper()];
     const conversa = await abrir();
-    conversa.pedir('um');
+    conversa.pedir('um', 1);
     conversa.interromper();
     expect(await terminar(conversa)).toMatchObject({ situacao: 'interrompido' });
     expect(fechamentos).toBe(1);
@@ -275,7 +275,7 @@ describe('interrupção', () => {
       aoInterromper = async () => {}; // responde, mas não para
       roteiros = [ateInterromper()];
       const conversa = await abrir();
-      conversa.pedir('um');
+      conversa.pedir('um', 1);
       conversa.interromper();
       await vi.advanceTimersByTimeAsync(9_999);
       expect(fechamentos).toBe(0);
@@ -298,21 +298,43 @@ describe('interrupção', () => {
   it('encerrar interrompe o pedido, espera por ele e não aceita outros', async () => {
     roteiros = [ateInterromper(0.1)];
     const conversa = await abrir();
-    conversa.pedir('um');
+    conversa.pedir('um', 1);
     await conversa.encerrar();
     expect(doTipo(historico(conversa), 'fim')[0]).toMatchObject({ situacao: 'interrompido' });
-    expect(conversa.pedir('dois')).toBe('ocupado');
+    expect(conversa.pedir('dois', 1)).toBe('ocupado');
   });
 });
 
 describe('teto e falhas', () => {
-  it('com o teto atingido, recusa sem chamar o SDK', async () => {
-    roteiros = [simples(1)];
+  it('sem saldo, recusa sem chamar o SDK; com ele de volta, atende na mesma sala', async () => {
+    roteiros = [simples(1), simples(1.5)];
     const conversa = await abrir();
     await pedir(conversa);
-    expect(conversa.pedir('mais um')).toBe('teto');
+    expect(conversa.pedir('mais um', 0.009)).toBe('teto');
     expect(consultas).toHaveLength(1);
     expect(historico(conversa)).toHaveLength(3);
+    expect(await pedir(conversa, 'mais um', 2.5)).toMatchObject({ situacao: 'concluido' });
+    expect(consultas[1]!.options?.maxBudgetUsd).toBe(2.5);
+  });
+
+  it.each([[true, 'teto', AVISO_DO_TETO], [false, 'falhou', AVISO_DE_FALHA]] as const)(
+    'chamada recusada pela plataforma, por causa do teto: %s', async (atingido, situacao, aviso) => {
+      roteiros = [async function* () {
+        yield inicio();
+        yield { type: 'assistant', parent_tool_use_id: null, error: 'unknown', message: { content: [{ type: 'text', text: 'API Error: 402' }] } };
+        yield { ...sucesso(0.4, 'API Error: 402'), is_error: true };
+        throw new Error('API Error: 402');
+      }];
+      const conversa = await abrir({ tetoAtingido: () => atingido });
+      expect(await pedir(conversa)).toMatchObject({ situacao, aviso });
+      expect(publicador.descartes).toBe(1);
+    });
+
+  it('o teto anotado numa chamada à parte não muda o fim de quem terminou, nem de quem falhou por outro motivo', async () => {
+    roteiros = [simples(0.1), async function* () { yield inicio(); throw new Error('o processo morreu'); }];
+    const conversa = await abrir({ tetoAtingido: () => true });
+    expect(await pedir(conversa)).toMatchObject({ situacao: 'concluido' });
+    expect(await pedir(conversa)).toMatchObject({ situacao: 'falhou' });
   });
 
   it('teto atingido no meio do pedido termina com o aviso e descarta', async () => {
@@ -392,9 +414,10 @@ describe('falha de gravação', () => {
     expect(guardados(eventos).map((e) => e.tipo)).toEqual(['pedido', 'publicada', 'resposta', 'fim']);
     expect(registro).toHaveBeenCalled();
 
-    const reaberta = await abrir({ tetoUsd: 0.75 });
+    const reaberta = await abrir();
     expect(historico(reaberta).map((e) => e.n)).toEqual([1, 2, 3, 4, 5, 6, 7]);
-    expect(reaberta.pedir('mais')).toBe('teto'); // o custo mais novo está nos eventos
+    roteiros = [simples(1)];
+    expect(await pedir(reaberta)).toMatchObject({ custoDaSalaUsd: 1.5 }); // soma a 0,75, que só está nos eventos
   });
 
   it('em eventos.jsonl durante o pedido: tudo é emitido, e o que faltou é gravado depois, na ordem', async () => {
@@ -423,7 +446,7 @@ describe('falha de gravação', () => {
     await pedir(conversa);
     const { eventos } = acompanhar(conversa, 3);
     impedirEventos();
-    expect(() => conversa.pedir('perdido')).toThrow();
+    expect(() => conversa.pedir('perdido', 1)).toThrow();
     expect(eventos).toEqual([]);
     expect(historico(conversa)).toHaveLength(3);
     expect(consultas).toHaveLength(1);
@@ -438,7 +461,7 @@ it('volta a gravar mesmo se nem criar eventos.jsonl tinha sido possível', async
   roteiros = [simples(0.25)];
   const conversa = await abrir();
   chmodSync(pasta, 0o555);
-  expect(() => conversa.pedir('perdido')).toThrow();
+  expect(() => conversa.pedir('perdido', 1)).toThrow();
   chmodSync(pasta, 0o755);
   expect(await pedir(conversa)).toMatchObject({ n: 3 });
   expect(historico(await abrir())).toHaveLength(3);
@@ -464,7 +487,7 @@ describe('mudança sem publicar', () => {
     expect(fim).toMatchObject({ situacao: 'concluido', custoUsd: 0.2 });
     expect(fim).not.toHaveProperty('aviso');
     expect(consultas[1]!.prompt).toMatch(/publi/i);
-    expect(consultas[1]!.options?.resume).toBe('s1');
+    expect(consultas[1]!.options).toMatchObject({ resume: 's1', maxBudgetUsd: 0.9 }); // o que sobrou do saldo
     expect(historico(conversa).map((e) => e.tipo)).toEqual(['pedido', 'resposta', 'fim']);
     expect(doTipo(historico(conversa), 'resposta')[0]!.texto).toBe('Mudei e publiquei.');
     expect(publicador.descartes).toBe(0);
@@ -489,7 +512,7 @@ describe('mudança sem publicar', () => {
     roteiros = [ateInterromper(0.1)];
     publicador.descartarRascunho = () => Promise.reject(new Error('git'));
     const conversa = await abrir();
-    conversa.pedir('um');
+    conversa.pedir('um', 1);
     conversa.interromper();
     expect(await terminar(conversa)).toMatchObject({ situacao: 'interrompido' });
   });
@@ -503,7 +526,7 @@ describe('aviso ao modelo depois de um descarte', () => {
   it('vai uma vez no pedido seguinte, e nunca no evento que a pessoa vê', async () => {
     roteiros = [ateInterromper(0.1), simples(0.2), simples(0.3)];
     const conversa = await abrir();
-    conversa.pedir('um');
+    conversa.pedir('um', 1);
     await esperar(5);
     conversa.interromper();
     await terminar(conversa);
@@ -528,7 +551,7 @@ describe('aviso ao modelo depois de um descarte', () => {
     roteiros = [semComecar, async function* ({ interrompida }) { await interrompida; throw new Error('x'); }, simples(0.1)];
     const conversa = await abrir();
     await pedir(conversa, 'um');
-    conversa.pedir('dois');
+    conversa.pedir('dois', 1);
     conversa.interromper();
     await terminar(conversa, 1);
     await pedir(conversa, 'três');
@@ -548,7 +571,7 @@ describe('aviso ao modelo depois de um descarte', () => {
     roteiros = [async function* () { yield inicio(); publicador.sobra = true; yield sucesso(0.9999); }, simples(1)];
     const conversa = await abrir();
     expect(await pedir(conversa, 'um')).toMatchObject({ situacao: 'concluido', aviso: AVISO_DE_DESCARTE });
-    const outra = await abrir({ tetoUsd: 2 });
+    const outra = await abrir();
     await pedir(outra, 'dois');
     expect(prompts()).toEqual(['um', avisado('dois')]);
   });
@@ -647,7 +670,7 @@ describe('assinatura', () => {
     }];
     const conversa = await abrir();
     await pedir(conversa);
-    conversa.pedir('dois');
+    conversa.pedir('dois', 1);
     await esperar(20);
 
     const { eventos, cancelar } = acompanhar(conversa, 2);
@@ -688,7 +711,7 @@ describe('reabertura', () => {
     const conversa = await abrir();
     expect(historico(conversa).map((e) => e.n)).toEqual([1, 2, 3]);
     expect(await pedir(conversa)).toMatchObject({ n: 6, custoUsd: 0.5, custoDaSalaUsd: 0.75 });
-    expect(consultas[1]!.options).toMatchObject({ resume: 's1', maxBudgetUsd: 0.75 });
+    expect(consultas[1]!.options).toMatchObject({ resume: 's1', maxBudgetUsd: 1 });
     expect(existsSync(join(pasta, 'estado.json.tmp'))).toBe(false);
   });
 
@@ -714,9 +737,9 @@ describe('reabertura', () => {
   });
 
   it('sem um estado legível, conta o custo pelos eventos', async () => {
-    roteiros = [simples(1)];
+    roteiros = [simples(1), simples(1.5, undefined, 's2')];
     await pedir(await abrir());
     writeFileSync(join(pasta, 'estado.json'), '{');
-    expect((await abrir()).pedir('mais')).toBe('teto');
+    expect(await pedir(await abrir())).toMatchObject({ custoDaSalaUsd: 2.5 });
   });
 });

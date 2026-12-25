@@ -24,7 +24,7 @@ import { Usuarios, type Usuario } from '../src/usuarios/usuarios.js';
 import { abrirSessao, criarEsquemaDeTeste, type EsquemaDeTeste } from './apoio/banco-de-teste.js';
 import { GerenteFalso, novaSala } from './apoio/gerente-falso.js';
 import { criarRaizDeTeste, DADOS } from './apoio/projeto-de-teste.js';
-import { ConversaFalsa, pedido as eventoDePedido, subirServico, TOKEN } from './apoio/servico-falso.js';
+import { ContasFalsas, ConversaFalsa, pedido as eventoDePedido, subirServico, TOKEN } from './apoio/servico-falso.js';
 
 const ANA = { nome: 'Ana', email: 'ana@exemplo.com', senha: 'senha da ana ção' };
 
@@ -132,7 +132,7 @@ async function novoCliente(nome: string, projetoId = 'demo'): Promise<Usuario> {
 
 type Verificar = (endereco: Endereco, caminho: string) => Promise<number | undefined>;
 
-const semAgente = () => new Chat({ pastaDeDados: join(raiz, 'dados'), conectar: () => { throw new Error('sem agente'); } });
+const semAgente = () => new Chat({ pastaDeDados: join(raiz, 'dados'), contas: new ContasFalsas(), conectar: () => { throw new Error('sem agente'); } });
 
 type Outras = Partial<DependenciasDoServidor> & { limites?: Partial<Limites> };
 
@@ -1032,7 +1032,9 @@ describe('chat', () => {
   async function montar(outras: Partial<DependenciasDoServidor> = {}) {
     const conversa = new ConversaFalsa();
     const servico = await subirServico(conversa);
+    const contas = new ContasFalsas();
     const chat = new Chat({
+      contas,
       pastaDeDados: mkdtempSync(join(raiz, 'dados-')),
       conectar: () => new ClienteDoAgente(servico.endereco, TOKEN, { esperaInicialMs: 10, esperaMaximaMs: 40 }),
     });
@@ -1041,7 +1043,7 @@ describe('chat', () => {
       void servico.parar().catch(() => {});
     });
     const gerente = new GerenteFalso([novaSala()], { host: '10.77.0.5', porta: 5133 });
-    return { conversa, servico, gerente, chat, servidor: await subir(gerente, undefined, undefined, { chat, ...outras }) };
+    return { conversa, servico, gerente, chat, contas, servidor: await subir(gerente, undefined, undefined, { chat, ...outras }) };
   }
 
   /** Abre o SSE e junta o que chegar. */
@@ -1210,7 +1212,7 @@ describe('chat', () => {
   });
 
   it('POST: 202, 409, 402 e 503, conforme o serviço', async () => {
-    const { conversa, servico, servidor } = await montar();
+    const { conversa, servico, contas, servidor } = await montar();
     for (const [resposta, status] of [['aceito', 202], ['ocupado', 409], ['teto', 402]] as const) {
       conversa.resposta = resposta;
       const { status: recebido, texto } = await postar(servidor, JSON.stringify({ texto: 'mude — já' }));
@@ -1218,6 +1220,10 @@ describe('chat', () => {
       if (status !== 202) expect(JSON.parse(texto)).toEqual({ erro: expect.any(String) });
     }
     expect(conversa.pedidos).toEqual(Array(3).fill('mude — já'));
+    contas.gastoUsd = 10;
+    expect(JSON.parse((await postar(servidor, '{"texto":"oi"}')).texto)).toEqual({ erro: 'O limite de uso desta sala foi atingido.' });
+    expect(conversa.pedidos).toHaveLength(3);
+    contas.gastoUsd = 0;
     expect(await pedir(servidor, INTERROMPER, { method: 'POST' })).toMatchObject({ status: 204, texto: '' });
     expect(conversa.interrupcoes).toBe(1);
     await servico.parar();
@@ -1315,13 +1321,14 @@ describe('chat', () => {
   });
 
   it('o gasto de cada pedido só vai para o administrador', async () => {
-    const { conversa, servidor } = await montar();
+    const { conversa, contas, servidor } = await montar();
     const bento = await novoCliente('bento');
     await registrar([novaSala()], bento.id);
     const [dele, daAna] = [await abrir(servidor, EVENTOS, { cookie: await novoCookie(bento.id) }), await abrir(servidor)];
-    conversa.emitir(eventoDePedido(1), { ...fim, custoUsd: 0.5, custoDaSalaUsd: 1.5 });
+    contas.gastoUsd = 1.5;
+    conversa.emitir(eventoDePedido(1), fim);
     await vi.waitFor(() => { for (const tela of [dele, daAna]) expect(tela.texto).toContain('id: 2\n'); });
-    expect(daAna.texto).toContain('"custoUsd":0.5,"custoDaSalaUsd":1.5');
+    expect(daAna.texto).toContain('"custoUsd":1.5,"custoDaSalaUsd":1.5');
     expect(dele.texto).toContain('"situacao":"concluido"');
     expect(dele.texto).not.toMatch(/custo|Usd/);
   });

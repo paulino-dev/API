@@ -17,7 +17,7 @@ export const PACOTE_DO_AGENTE = 'agente.tar.gz';
 const AMBIENTE = '/etc/api-agente.env';
 const NOME_DO_AMBIENTE = 'api-agente.env';
 const NOME_DA_DEMONSTRACAO = 'demonstracao.json';
-// Só o root entra: o arquivo com a chave não fica legível para `sala` em nenhum momento.
+// Só o root entra: o arquivo com o token não fica legível para `sala` em nenhum momento.
 const PASTA_DE_ENVIO = '/srv/envio-do-agente';
 
 export const DEPENDENCIAS_DIFERENTES = 'dependencias-diferentes';
@@ -59,14 +59,13 @@ export async function empacotarAgente(executor: Executor, destino: string): Prom
 }
 
 export interface DadosDoAmbiente {
-  chave: string;
   token: string;
-  projeto: Pick<Projeto, 'modelo' | 'tetoPorSalaUsd'>;
+  projeto: Pick<Projeto, 'modelo'>;
   receita: Receita;
 }
 
 /** O conteúdo do EnvironmentFile. As variáveis estão descritas em agente/src/principal.ts. */
-export function montarAmbienteDoAgente({ chave, token, projeto, receita }: DadosDoAmbiente): string {
+export function montarAmbienteDoAgente({ token, projeto, receita }: DadosDoAmbiente): string {
   const { caminho, status } = receita.prontidao;
   const variaveis = {
     ...Object.fromEntries(Object.entries(receita.variaveis).filter(([nome]) => nome.startsWith('DOTNET_'))),
@@ -74,10 +73,8 @@ export function montarAmbienteDoAgente({ chave, token, projeto, receita }: Dados
     HOME: `/home/${USUARIO_DA_SALA.nome}`,
     LANG: 'C.UTF-8',
     PLAYWRIGHT_BROWSERS_PATH: PASTA_DOS_NAVEGADORES,
-    ANTHROPIC_API_KEY: chave,
     API_AGENTE_TOKEN: token,
     API_AGENTE_MODELO: projeto.modelo,
-    API_AGENTE_TETO_USD: String(projeto.tetoPorSalaUsd),
     API_AGENTE_DADOS: PASTA_DE_DADOS_DO_AGENTE,
     API_AGENTE_RECEITA: JSON.stringify({ ...receita.agente, porta: receita.porta, prontidao: { caminho, status } }),
   };

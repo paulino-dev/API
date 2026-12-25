@@ -14,12 +14,14 @@ export class ConversaFalsa implements ConversaDoServico {
   passageiros: Evento[] = []; // os atuais, que vão depois dos guardados
   desdes: number[] = [];
   pedidos: string[] = [];
+  saldos: number[] = [];
   interrupcoes = 0;
   resposta: 'aceito' | 'ocupado' | 'teto' = 'aceito';
   readonly assinantes = new Set<(evento: Evento) => void>();
 
-  pedir(texto: string) {
+  pedir(texto: string, saldoUsd: number) {
     this.pedidos.push(texto);
+    this.saldos.push(saldoUsd);
     return this.resposta;
   }
   interromper() { this.interrupcoes++; }
@@ -37,6 +39,18 @@ export class ConversaFalsa implements ConversaDoServico {
       for (const receber of this.assinantes) receber(evento);
     }
   }
+}
+
+/** A conta das salas, sem portão: `fecharConta` espera `fechando`. */
+export class ContasFalsas {
+  tetoUsd = 10;
+  gastoUsd = 0;
+  fechando: Promise<unknown> = Promise.resolve();
+  conta = async (_salaId: string) => ({ tetoUsd: this.tetoUsd, gastoUsd: this.gastoUsd });
+  fecharConta = async (salaId: string) => {
+    await this.fechando;
+    return this.conta(salaId);
+  };
 }
 
 /** Escuta numa porta livre, ou na indicada, e sabe cair com as conexões abertas. */

@@ -24,6 +24,8 @@ export interface Limites {
   total: number;                      // tudo o que ocupa a máquina: a pausada mantém a memória
 }
 
+export interface Conta { projetoId: string; modelo: string; tetoUsd: number; gastoUsd: number }
+
 export const SALA_NAO_ENCONTRADA = 'Sala não encontrada.';
 
 /** A mensagem de cada um pode ir para a tela. */
@@ -170,6 +172,21 @@ export class Salas {
     await this.d.banco.consultar('UPDATE salas SET commit = $2 WHERE id = $1', [id, commit]);
   }
 
+  /** O que o portão precisa saber para atender o agente da sala; `undefined` se ela já foi encerrada. */
+  async conta(id: string): Promise<Conta | undefined> {
+    const [linha] = await this.d.banco.consultar<Omit<Conta, 'tetoUsd' | 'gastoUsd'> & { tetoUsd: string; gastoUsd: string }>(
+      `SELECT projeto_id AS "projetoId", coalesce(salas.modelo, projetos.modelo) AS modelo, teto_usd AS "tetoUsd", gasto_usd AS "gastoUsd"
+       FROM salas JOIN projetos ON projetos.id = projeto_id WHERE salas.id = $1 AND encerrada_em IS NULL`, [id],
+    );
+    return linha && { ...linha, tetoUsd: Number(linha.tetoUsd), gastoUsd: Number(linha.gastoUsd) };
+  }
+
+  /** Também depois do fim da sala: a última chamada pode terminar depois dela. */
+  async registrarGasto(id: string, usd: number): Promise<void> {
+    const gravadas = await this.d.banco.consultar('UPDATE salas SET gasto_usd = gasto_usd + $2 WHERE id = $1 RETURNING id', [id, usd]);
+    if (gravadas.length === 0) console.error('Gasto de US$ %s numa sala que o banco não conhece: %s', usd.toFixed(6), id);
+  }
+
   /** Avisa de cada sala que acabou, também das apagadas por fora da plataforma. */
   aoEncerrar(avisar: (salaId: string) => void): void {
     this.avisos.push(avisar);
@@ -215,8 +232,8 @@ export class Salas {
       const emUso = ocupam.filter((ocupa) => ['criando', 'pronta', undefined].includes(comEstado.get(ocupa)));
       if (emUso.length >= ativas || ocupam.length >= total) throw new ErroDeCapacidade();
       await banco.consultar(
-        'INSERT INTO salas (id, projeto_id, usuario_id, branch, teto_usd) VALUES ($1, $2, $3, $4, $5)',
-        [id, projeto.id, usuario.id, projeto.branch, projeto.tetoPorSalaUsd],
+        'INSERT INTO salas (id, projeto_id, usuario_id, branch, teto_usd, modelo) VALUES ($1, $2, $3, $4, $5, $6)',
+        [id, projeto.id, usuario.id, projeto.branch, projeto.tetoPorSalaUsd, projeto.modelo],
       );
     });
   }

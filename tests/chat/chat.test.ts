@@ -6,7 +6,7 @@ import type { Evento, EventoGuardado } from '../../agente/src/protocolo.ts';
 import { Chat } from '../../src/chat/chat.js';
 import { ClienteDoAgente } from '../../src/chat/cliente-do-agente.js';
 import type { Endereco, Sala } from '../../src/salas/gerente.js';
-import { ConversaFalsa, pedido, subirServico, TOKEN } from '../apoio/servico-falso.js';
+import { ContasFalsas, ConversaFalsa, pedido, subirServico, TOKEN } from '../apoio/servico-falso.js';
 
 // O disco: cada gravação espera `disco.livre`.
 const disco = vi.hoisted(() => ({ livre: Promise.resolve() }));
@@ -32,6 +32,7 @@ let dados: string;
 let conversa: ConversaFalsa;
 let servico: Awaited<ReturnType<typeof subirServico>>;
 let chats: Chat[];
+let contas: ContasFalsas;
 let registro: ReturnType<typeof vi.spyOn>;
 
 beforeEach(async () => {
@@ -39,6 +40,7 @@ beforeEach(async () => {
   conversa = new ConversaFalsa();
   servico = await subirServico(conversa);
   chats = [];
+  contas = new ContasFalsas();
   disco.livre = Promise.resolve();
   registro = vi.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -52,7 +54,7 @@ afterEach(async () => {
 function novoChat(limiteDoHistorico?: number) {
   const enderecos: Endereco[] = [];
   const chat = new Chat({
-    pastaDeDados: dados,
+    pastaDeDados: dados, contas,
     limiteDoHistorico,
     conectar: (_sala, endereco) => {
       enderecos.push(endereco);
@@ -190,6 +192,72 @@ describe('Chat', () => {
     expect(conversa).toMatchObject({ pedidos: ['mude'], interrupcoes: 1 });
     await servico.parar();
     expect(await chat.pedir(sala, servico.endereco, 'mude')).toBe('indisponivel');
+  });
+
+  it('o pedido leva o saldo da sala; no teto, é recusado sem chamar o serviço, e aumentá-lo libera a mesma sala', async () => {
+    const { chat } = novoChat();
+    Object.assign(contas, { tetoUsd: 2, gastoUsd: 0.5 });
+    expect(await chat.pedir(sala, servico.endereco, 'um')).toBe('aceito');
+    contas.gastoUsd = 1.991;
+    expect(await chat.pedir(sala, servico.endereco, 'dois')).toBe('teto');
+    contas.tetoUsd = 3;
+    expect(await chat.pedir(sala, servico.endereco, 'três')).toBe('aceito');
+    expect(conversa.pedidos).toEqual(['um', 'três']);
+    expect(conversa.saldos).toEqual([1.5, expect.closeTo(1.009, 10)]);
+  });
+
+  describe('custo do pedido', () => {
+    const doAgente = (n: number): EventoGuardado => ({ ...fim(n), custoUsd: 99, custoDaSalaUsd: 999 } as EventoGuardado);
+    const comCusto = (n: number, custoUsd: number, custoDaSalaUsd: number) => ({ ...fim(n), custoUsd, custoDaSalaUsd });
+
+    it('o que se guarda e se entrega é a conta da plataforma, com a diferença para o fim anterior, até depois de reiniciar', async () => {
+      const { chat } = novoChat();
+      const tela = abrirTela(chat);
+      await vi.waitFor(() => expect(conversa.assinantes.size).toBe(1));
+      contas.gastoUsd = 0.5;
+      conversa.emitir(pedido(1), doAgente(2));
+      await vi.waitFor(() => expect(tela.eventos).toEqual([pedido(1), comCusto(2, 0.5, 0.5)]));
+      chat.encerrar(sala.id);
+      const outra = abrirTela(novoChat().chat, 2);
+      await vi.waitFor(() => expect(conversa.assinantes.size).toBe(1));
+      contas.gastoUsd = 0.75;
+      conversa.emitir(pedido(3), doAgente(4));
+      await vi.waitFor(() => expect(outra.eventos).toEqual([pedido(3), comCusto(4, 0.25, 0.75)]));
+      expect(gravados()).toEqual([pedido(1), comCusto(2, 0.5, 0.5), pedido(3), comCusto(4, 0.25, 0.75)]);
+    });
+
+    it('espera as chamadas que ainda estão fechando, e o que chega depois não passa à frente nem é pedido de novo', async () => {
+      const { chat } = novoChat();
+      const tela = abrirTela(chat);
+      await vi.waitFor(() => expect(conversa.assinantes.size).toBe(1));
+      const fechou = Promise.withResolvers<void>();
+      contas.fechando = fechou.promise;
+      conversa.emitir(pedido(1), doAgente(2), pedido(3), pensando);
+      await vi.waitFor(() => expect(tela.eventos).toEqual([pedido(1)]));
+      await servico.parar();
+      servico = await subirServico(conversa, servico.endereco.porta);
+      await vi.waitFor(() => expect(conversa.desdes).toEqual([0, 3]));
+      expect(gravados()).toEqual([pedido(1)]);
+      contas.gastoUsd = 0.25;
+      fechou.resolve();
+      await vi.waitFor(() => expect(tela.eventos).toEqual([pedido(1), comCusto(2, 0.25, 0.25), pedido(3), pensando]));
+      expect(gravados()).toEqual([pedido(1), comCusto(2, 0.25, 0.25), pedido(3)]);
+    });
+
+    it('sem conseguir ler a conta, o custo entra no pedido seguinte', async () => {
+      const { chat } = novoChat();
+      const tela = abrirTela(chat);
+      await vi.waitFor(() => expect(conversa.assinantes.size).toBe(1));
+      const { fecharConta } = contas;
+      contas.fecharConta = async () => { throw new Error('banco fora'); };
+      conversa.emitir(doAgente(1));
+      await vi.waitFor(() => expect(tela.eventos).toEqual([comCusto(1, 0, 0)]));
+      expect(registro).toHaveBeenCalledOnce();
+      contas.fecharConta = fecharConta;
+      contas.gastoUsd = 0.5;
+      conversa.emitir(doAgente(2));
+      await vi.waitFor(() => expect(tela.eventos.at(-1)).toEqual(comCusto(2, 0.5, 0.5)));
+    });
   });
 
   it('endereço novo da mesma sala troca a conexão e mantém as telas', async () => {
