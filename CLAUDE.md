@@ -8,11 +8,13 @@ Uma plataforma em que o cliente abre uma **sala**: a aplicação dele rodando nu
 - Plano da fatia 1, já executado: `docs/superpowers/plans/2026-12-24-fatia-1-sala-sem-agente.md`
 - Plano da fatia 2, já executado: `docs/superpowers/plans/2026-12-24-fatia-2-chat-e-agente.md`
 - Plano da fatia 3, já executado: `docs/superpowers/plans/2026-12-25-fatia-3-plataforma.md`
+- Desenho da fatia 4: `docs/superpowers/specs/2026-12-25-fatia-4-conhecimento-e-preparo-design.md`
+- Plano da fatia 4, ainda não executado: `docs/superpowers/plans/2026-12-25-fatia-4-conhecimento-e-preparo.md`
 - Melhorias futuras: issues deste repositório, com o label `enhancement`
 
 ## Estado
 
-O MVP serve para validar que a solução é viável e é entregue em fatias. As fatias 1 (sala sem agente), 2 (chat e agente) e 3 (plataforma) estão implementadas e medidas (`docs/medicoes/`); a operação está em `infra/README.md`. O dono do produto testou e aprovou as três: a fatia 1 em 24/12/2026, e as fatias 2 e 3 em 25/12/2026. Em 25/12/2026 ele decidiu que a solução é viável, o que libera as fatias 3 a 6. O próximo passo é a **fatia 4 (observações)**, com o desenho em `docs/superpowers/specs/2026-12-25-fatia-4-conhecimento-e-preparo-design.md`, aprovado em 25/12/2026; falta o plano.
+O MVP serve para validar que a solução é viável e é entregue em fatias. As fatias 1 (sala sem agente), 2 (chat e agente) e 3 (plataforma) estão implementadas e medidas (`docs/medicoes/`); a operação está em `infra/README.md`. O dono do produto testou e aprovou as três: a fatia 1 em 24/12/2026, e as fatias 2 e 3 em 25/12/2026. Em 25/12/2026 ele decidiu que a solução é viável, o que libera as fatias 3 a 6. O próximo passo é a **fatia 4 (observações)**, com o desenho em `docs/superpowers/specs/2026-12-25-fatia-4-conhecimento-e-preparo-design.md`, aprovado em 25/12/2026, e o plano à espera da revisão dele.
 
 ## Regras deste repositório
 
