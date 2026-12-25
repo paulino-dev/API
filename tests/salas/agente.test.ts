@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { lerConfiguracao } from '../../agente/src/configuracao.ts';
 import { executarProcesso } from '../../src/comando.js';
-import type { Projeto } from '../../src/config.js';
+import type { Projeto } from '../../src/projetos/projetos.js';
 import type { Receita } from '../../src/receita.js';
 import {
   empacotarAgente, escaparParaEnvironmentFile, INSTALACAO_DO_AGENTE, montarAmbienteDoAgente,

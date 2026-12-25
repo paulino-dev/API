@@ -1,0 +1,363 @@
+import { realpathSync, statSync } from 'node:fs';
+import { join, posix, sep } from 'node:path';
+import type { Banco } from '../banco/banco.js';
+import { lerDemonstracao } from '../demonstracao.js';
+import { modeloTemPreco } from '../portao/precos.js';
+import { lerReceita, type Receita } from '../receita.js';
+import type { Cifra } from '../seguranca/cifra.js';
+import type { Usuario } from '../usuarios/usuarios.js';
+
+export interface Projeto {
+  id: string;
+  nome: string;
+  repositorio: string;
+  branch: string;
+  receita: string;
+  modelo: string;
+  tetoPorSalaUsd: number;
+  dadosFicticios?: string;            // caminho do .sql aplicado em toda sala nova
+  demonstracao?: string;              // caminho do demonstracao.json
+  ativo: boolean;
+}
+
+/** De cada chave, só o final, como "…ab12": o bastante para saber qual está cadastrada. */
+export interface ProjetoParaAdmin extends Projeto { chaves: { github?: string; anthropic?: string } }
+
+export interface DadosDoProjeto extends Omit<Projeto, 'ativo' | 'dadosFicticios' | 'demonstracao'> {
+  ativo?: boolean;                    // ao criar, verdadeiro
+  dadosFicticios?: string | null;     // ao alterar, `null` ou vazio retira
+  demonstracao?: string | null;
+  github?: string;                    // chave vazia conta como omitida: nunca apaga a que existe
+  anthropic?: string;
+}
+
+/** Dados que quem cadastra precisa corrigir. A mensagem pode ir para a tela, ao lado do `campo`, quando há um. */
+export class ErroDeProjeto extends Error {
+  constructor(mensagem: string, readonly campo?: keyof DadosDoProjeto) {
+    super(mensagem);
+  }
+}
+
+type Linha = Omit<Projeto, 'dadosFicticios' | 'demonstracao' | 'tetoPorSalaUsd'> & {
+  dadosFicticios: string | null;
+  demonstracao: string | null;
+  tetoPorSalaUsd: string;             // o `pg` devolve numeric como texto
+};
+type LinhaComChaves = Linha & { github: string | null; anthropic: string | null };
+
+const COLUNAS = `projetos.id, projetos.nome, projetos.repositorio, projetos.branch, projetos.receita, projetos.modelo,
+  projetos.teto_por_sala_usd AS "tetoPorSalaUsd", projetos.dados_ficticios AS "dadosFicticios", projetos.demonstracao,
+  projetos.ativo`;
+const COLUNAS_DAS_CHAVES = 'projetos.chave_do_github AS github, projetos.chave_da_anthropic AS anthropic';
+const ORDEM = 'ORDER BY lower(projetos.nome), projetos.id';
+
+const OBRIGATORIOS = ['id', 'nome', 'repositorio', 'branch', 'receita', 'modelo', 'tetoPorSalaUsd'] as const;
+const FORMATO_DO_ID = /^[a-z0-9-]{1,20}$/; // entra no nome da instância Incus
+const LIMITE_DO_NOME = 100;
+// Só o GitHub, e com https: o token do projeto é enviado a este endereço.
+const FORMATO_DO_REPOSITORIO = /^https:\/\/github\.com\/[A-Za-z0-9][\w-]*\/(?!\.{1,2}$)[\w.-]+$/;
+// O que o git recusa num nome de branch (git-check-ref-format), e o `-` inicial, que ele leria como opção.
+const BRANCH_INVALIDA = /^[-/]|^@$|[\x00-\x20\x7f~^:?*[\\]|\.\.|@\{|\/\/|(^|\/)\.|\.lock(\/|$)|[/.]$/;
+const FORMATO_DA_CHAVE = /^[\x21-\x7e]+$/; // vai num cabeçalho HTTP
+const FINAL_DA_CHAVE = 4;
+const MINIMO_PARA_MOSTRAR_O_FINAL = 16; // no máximo um quarto da chave aparece
+const JA_EXISTE = '23505'; // unique_violation
+const SEM_ESTE_USUARIO = ['23503', '22P02', '22021']; // foreign_key_violation, ou um id que nem é um uuid
+
+export class Projetos {
+  /** `raiz` é a pasta de onde partem os caminhos da receita e dos arquivos de cada projeto. */
+  constructor(private readonly banco: Banco, private readonly cifra: Cifra, private readonly raiz = '.') {}
+
+  async criar(d: DadosDoProjeto): Promise<Projeto> {
+    for (const campo of OBRIGATORIOS) if (d[campo] === undefined) throw new ErroDeProjeto('Preencha este campo.', campo);
+    const valores = { id: exigirId(d.id), ...this.conferir(d) };
+    this.conferirComAReceita(valores.receita!, valores.dados_ficticios);
+    const colunas = Object.keys(valores);
+    try {
+      const [linha] = await this.banco.consultar<Linha>(
+        `INSERT INTO projetos (${colunas.join(', ')}) VALUES (${colunas.map((_, i) => `$${i + 1}`).join(', ')})
+         RETURNING ${COLUNAS}`,
+        Object.values(valores),
+      );
+      return paraProjeto(linha!);
+    } catch (erro) {
+      if ((erro as { code?: string }).code !== JA_EXISTE) throw erro;
+      throw new ErroDeProjeto(`Já existe um projeto com o id "${valores.id}".`, 'id');
+    }
+  }
+
+  /** Só o que foi informado é conferido: um arquivo que sumiu não impede, por exemplo, desativar o projeto. */
+  async alterar(id: string, d: Partial<DadosDoProjeto>): Promise<Projeto> {
+    if (d.id !== undefined && d.id !== id) {
+      throw new ErroDeProjeto('O id não pode mudar: ele faz parte do nome das salas e da imagem base.', 'id');
+    }
+    const valores = this.conferir(d);
+    const colunas = Object.keys(valores);
+    return this.banco.transacao(async (banco) => {
+      // A trava mantém a receita e os dados fícticios coerentes entre duas alterações ao mesmo tempo.
+      const atual = await this.ler(id, banco, 'FOR UPDATE');
+      if (!atual) throw naoEncontrado();
+      if (colunas.length === 0) return paraProjeto(atual);
+      if (valores.receita !== undefined || valores.dados_ficticios) {
+        const { dados_ficticios: dadosFicticios = atual.dadosFicticios } = valores;
+        this.conferirComAReceita(valores.receita ?? atual.receita, dadosFicticios);
+      }
+      const [linha] = await banco.consultar<Linha>(
+        `UPDATE projetos SET ${colunas.map((coluna, i) => `${coluna} = $${i + 2}`).join(', ')}
+         WHERE id = $1 RETURNING ${COLUNAS}`,
+        [id, ...Object.values(valores)],
+      );
+      return paraProjeto(linha!);
+    });
+  }
+
+  async obter(id: string): Promise<Projeto | undefined> {
+    const linha = await this.ler(id);
+    return linha && paraProjeto(linha);
+  }
+
+  async listar(): Promise<ProjetoParaAdmin[]> {
+    const linhas = await this.banco.consultar<LinhaComChaves>(
+      `SELECT ${COLUNAS}, ${COLUNAS_DAS_CHAVES} FROM projetos ${ORDEM}`,
+    );
+    return linhas.map(({ github, anthropic, ...linha }) => ({
+      ...paraProjeto(linha),
+      chaves: {
+        ...(github !== null && { github: this.finalDaChave(github) }),
+        ...(anthropic !== null && { anthropic: this.finalDaChave(anthropic) }),
+      },
+    }));
+  }
+
+  /** Só para obter o código e para o portão da LLM. Nunca em resposta, log ou argumento de processo. */
+  async chaves(id: string): Promise<{ github: string; anthropic: string }> {
+    const linha = await this.ler(id);
+    if (!linha) throw naoEncontrado();
+    const { github, anthropic } = linha;
+    if (github === null || anthropic === null) {
+      const faltam = [github === null && 'a chave do GitHub', anthropic === null && 'a chave da Anthropic'].filter(Boolean);
+      throw new ErroDeProjeto(`Falta cadastrar no projeto "${id}": ${faltam.join(' e ')}.`);
+    }
+    return { github: this.cifra.decifrar(github), anthropic: this.cifra.decifrar(anthropic) };
+  }
+
+  async vincular(id: string, usuarioId: string): Promise<void> {
+    if (!(await this.ler(id))) throw naoEncontrado();
+    try {
+      await this.banco.consultar(
+        'INSERT INTO clientes_do_projeto (projeto_id, usuario_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [id, usuarioId],
+      );
+    } catch (erro) {
+      if (!SEM_ESTE_USUARIO.includes((erro as { code?: string }).code ?? '')) throw erro;
+      throw new ErroDeProjeto('Usuário não encontrado.');
+    }
+  }
+
+  async desvincular(id: string, usuarioId: string): Promise<void> {
+    // Comparado como texto, um id que nem é um uuid só não encontra ninguém.
+    await this.banco.consultar(
+      'DELETE FROM clientes_do_projeto WHERE projeto_id = $1 AND usuario_id::text = $2', [id, usuarioId],
+    );
+  }
+
+  /** Os ativos que a pessoa pode abrir: o administrador, todos; o cliente, só os dele. */
+  async doUsuario(usuario: Usuario): Promise<Projeto[]> {
+    const linhas = await this.banco.consultar<Linha>(
+      `SELECT ${COLUNAS} FROM projetos WHERE ativo AND ($1 OR EXISTS (
+         SELECT 1 FROM clientes_do_projeto WHERE projeto_id = projetos.id AND usuario_id = $2)) ${ORDEM}`,
+      [usuario.papel === 'administrador', usuario.id],
+    );
+    return linhas.map(paraProjeto);
+  }
+
+  private async ler(id: string, banco = this.banco, trava = ''): Promise<LinhaComChaves | undefined> {
+    if (!FORMATO_DO_ID.test(id)) return undefined; // pode vir de um endereço digitado, com o que o banco recusaria
+    const [linha] = await banco.consultar<LinhaComChaves>(
+      `SELECT ${COLUNAS}, ${COLUNAS_DAS_CHAVES} FROM projetos WHERE id = $1 ${trava}`, [id],
+    );
+    return linha;
+  }
+
+  /** Do que foi informado, menos o id, os valores por coluna. O que vem da tela pode ter qualquer tipo. */
+  private conferir(d: Partial<DadosDoProjeto>) {
+    const github = this.cifrarChave(d.github, 'github');
+    const anthropic = this.cifrarChave(d.anthropic, 'anthropic');
+    return {
+      ...(d.nome !== undefined && { nome: exigirNome(d.nome) }),
+      ...(d.repositorio !== undefined && { repositorio: exigirRepositorio(d.repositorio) }),
+      ...(d.branch !== undefined && { branch: exigirBranch(d.branch) }),
+      ...(d.receita !== undefined && { receita: this.exigirReceita(d.receita) }),
+      ...(d.modelo !== undefined && { modelo: exigirModelo(d.modelo) }),
+      ...(d.tetoPorSalaUsd !== undefined && { teto_por_sala_usd: exigirTeto(d.tetoPorSalaUsd) }),
+      ...(d.dadosFicticios !== undefined && { dados_ficticios: this.arquivoOpcional(d.dadosFicticios, 'dadosFicticios') }),
+      ...(d.demonstracao !== undefined && { demonstracao: this.exigirDemonstracao(d.demonstracao) }),
+      ...(d.ativo !== undefined && { ativo: exigirAtivo(d.ativo) }),
+      ...(github !== undefined && { chave_do_github: github }),
+      ...(anthropic !== undefined && { chave_da_anthropic: anthropic }),
+    };
+  }
+
+  private exigirReceita(valor: unknown): string {
+    const caminho = this.exigirArquivo(valor, 'receitas', 'receita');
+    if (!/^receitas\/[^/]+\.json$/.test(caminho)) {
+      throw new ErroDeProjeto('Informe um arquivo .json da pasta "receitas".', 'receita');
+    }
+    return caminho; // o conteúdo é conferido com os dados fictícios, em `conferirComAReceita`
+  }
+
+  private exigirDemonstracao(valor: unknown): string | null {
+    const caminho = this.arquivoOpcional(valor, 'demonstracao');
+    if (caminho !== null) this.comoErroDoCampo('demonstracao', caminho, lerDemonstracao);
+    return caminho;
+  }
+
+  private arquivoOpcional(valor: unknown, campo: 'dadosFicticios' | 'demonstracao'): string | null {
+    return valor === null || valor === '' ? null : this.exigirArquivo(valor, 'config', campo);
+  }
+
+  /** Um arquivo que existe dentro da pasta, inclusive depois de seguidos os links simbólicos. */
+  private exigirArquivo(valor: unknown, pasta: string, campo: keyof DadosDoProjeto): string {
+    const caminho = posix.normalize(exigirTexto(valor, campo));
+    if (!caminho.startsWith(`${pasta}/`) || String(valor).split('/').includes('..')) {
+      throw new ErroDeProjeto(`Informe um arquivo da pasta "${pasta}", como "${pasta}/arquivo", sem "..".`, campo);
+    }
+    let real: string | undefined;
+    try {
+      real = realpathSync(join(this.raiz, caminho));
+    } catch {
+      // Fica sem valor: o erro do sistema mostraria o caminho completo.
+    }
+    if (!real || !statSync(real, { throwIfNoEntry: false })?.isFile()) {
+      throw new ErroDeProjeto(`O arquivo não existe: ${caminho}`, campo);
+    }
+    if (!real.startsWith(realpathSync(join(this.raiz, pasta)) + sep)) {
+      throw new ErroDeProjeto(`O arquivo é um atalho para fora da pasta "${pasta}": ${caminho}`, campo);
+    }
+    return caminho;
+  }
+
+  private lerReceita(caminho: string): Receita {
+    return this.comoErroDoCampo('receita', caminho, lerReceita);
+  }
+
+  private conferirComAReceita(receita: string, dadosFicticios: string | null | undefined): void {
+    conferirDadosFicticios({ receita, ...(dadosFicticios && { dadosFicticios }) }, this.lerReceita(receita));
+  }
+
+  /** As mensagens de quem lê citam o arquivo e o campo dele, nunca o conteúdo. O caminho volta a ser o cadastrado. */
+  private comoErroDoCampo<T>(campo: keyof DadosDoProjeto, caminho: string, ler: (caminho: string) => T): T {
+    const completo = join(this.raiz, caminho);
+    try {
+      return ler(completo);
+    } catch (erro) {
+      throw new ErroDeProjeto((erro as Error).message.replaceAll(completo, caminho), campo);
+    }
+  }
+
+  private cifrarChave(valor: unknown, campo: 'github' | 'anthropic'): string | undefined {
+    if (valor === undefined || valor === null) return undefined;
+    const chave = typeof valor === 'string' ? valor.trim() : undefined;
+    if (chave === '') return undefined;
+    if (chave === undefined || !FORMATO_DA_CHAVE.test(chave)) {
+      throw new ErroDeProjeto('A chave tem espaços ou caracteres inválidos. Copie-a de novo.', campo);
+    }
+    return this.cifra.cifrar(chave);
+  }
+
+  private finalDaChave(cifrada: string): string {
+    let chave: string;
+    try {
+      chave = this.cifra.decifrar(cifrada);
+    } catch {
+      return '…'; // com a chave mestra perdida, a lista precisa abrir para as chaves serem cadastradas de novo
+    }
+    return chave.length < MINIMO_PARA_MOSTRAR_O_FINAL ? '…' : `…${chave.slice(-FINAL_DA_CHAVE)}`;
+  }
+}
+
+/**
+ * O script sem o comando seria ignorado em silêncio: é erro. O comando sem o script só avisa, porque a receita
+ * é versionada e os dados fictícios são de cada máquina.
+ */
+export function conferirDadosFicticios(
+  { dadosFicticios, receita }: Pick<Projeto, 'dadosFicticios' | 'receita'>,
+  { aplicarDados }: Pick<Receita, 'aplicarDados'>,
+): void {
+  if (dadosFicticios && !aplicarDados) {
+    throw new ErroDeProjeto(
+      `O projeto informa "dadosFicticios", mas a receita não tem "aplicarDados": ${receita}`, 'dadosFicticios',
+    );
+  }
+  if (!dadosFicticios && aplicarDados) {
+    console.warn('Aviso: as salas vão abrir sem dados: falta "dadosFicticios" no projeto.');
+  }
+}
+
+function paraProjeto(linha: Linha): Projeto {
+  const { id, nome, repositorio, branch, receita, modelo, tetoPorSalaUsd, dadosFicticios, demonstracao, ativo } = linha;
+  return {
+    id, nome, repositorio, branch, receita, modelo, tetoPorSalaUsd: Number(tetoPorSalaUsd),
+    ...(dadosFicticios !== null && { dadosFicticios }),
+    ...(demonstracao !== null && { demonstracao }),
+    ativo,
+  };
+}
+
+function naoEncontrado(): ErroDeProjeto {
+  return new ErroDeProjeto('Projeto não encontrado.');
+}
+
+function exigirTexto(valor: unknown, campo: keyof DadosDoProjeto): string {
+  if (typeof valor !== 'string' || !valor.trim()) throw new ErroDeProjeto('Preencha este campo.', campo);
+  return valor.trim();
+}
+
+function exigirId(valor: unknown): string {
+  if (typeof valor !== 'string' || !FORMATO_DO_ID.test(valor)) {
+    throw new ErroDeProjeto('Use de 1 a 20 caracteres entre letras minúsculas, números e hífen.', 'id');
+  }
+  return valor;
+}
+
+function exigirNome(valor: unknown): string {
+  const nome = exigirTexto(valor, 'nome');
+  if (nome.length > LIMITE_DO_NOME || /[\x00-\x1f\x7f]/.test(nome)) {
+    throw new ErroDeProjeto(`Informe um nome de 1 a ${LIMITE_DO_NOME} caracteres.`, 'nome');
+  }
+  return nome;
+}
+
+function exigirRepositorio(valor: unknown): string {
+  const repositorio = exigirTexto(valor, 'repositorio');
+  if (!FORMATO_DO_REPOSITORIO.test(repositorio)) {
+    throw new ErroDeProjeto(
+      'Informe o endereço do repositório no GitHub, sem credenciais, como https://github.com/organizacao/repositorio.git.',
+      'repositorio',
+    );
+  }
+  return repositorio;
+}
+
+function exigirBranch(valor: unknown): string {
+  const branch = exigirTexto(valor, 'branch');
+  if (BRANCH_INVALIDA.test(branch)) throw new ErroDeProjeto('Informe um nome de branch válido, como "main".', 'branch');
+  return branch;
+}
+
+function exigirModelo(valor: unknown): string {
+  const modelo = exigirTexto(valor, 'modelo');
+  if (!modeloTemPreco(modelo)) throw new ErroDeProjeto('Este modelo não está na tabela de preços da plataforma.', 'modelo');
+  return modelo;
+}
+
+function exigirTeto(valor: unknown): number {
+  if (typeof valor !== 'number' || !Number.isFinite(valor) || valor <= 0) {
+    throw new ErroDeProjeto('Informe um valor em dólares maior que zero.', 'tetoPorSalaUsd');
+  }
+  return valor;
+}
+
+function exigirAtivo(valor: unknown): boolean {
+  if (typeof valor !== 'boolean') throw new ErroDeProjeto('Informe se o projeto está ativo.', 'ativo');
+  return valor;
+}

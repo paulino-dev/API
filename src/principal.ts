@@ -5,19 +5,21 @@ import { abrirBanco, type Banco } from './banco/banco.js';
 import { Chat } from './chat/chat.js';
 import { ClienteDoAgente, tokenDoAgente } from './chat/cliente-do-agente.js';
 import { executarProcesso } from './comando.js';
-import { carregarConfiguracao, conferirDadosFicticios } from './config.js';
+import { carregarConfiguracao } from './config.js';
+import { lerDemonstracao } from './demonstracao.js';
+import { conferirDadosFicticios, Projetos } from './projetos/projetos.js';
 import { verificarProntidao } from './prontidao.js';
 import { lerReceita } from './receita.js';
 import { empacotarAgente, montarAmbienteDoAgente } from './salas/agente.js';
 import { obterCodigo } from './salas/codigo.js';
 import { GerenteIncus } from './salas/gerente-incus.js';
 import { ClienteIncus } from './salas/incus.js';
+import { criarCifra } from './seguranca/cifra.js';
 import { obterSegredo } from './seguranca/segredo.js';
 import { criarServidor } from './servidor.js';
 import { Sessoes } from './usuarios/sessoes.js';
 import { criarPrimeiroAdministrador, Usuarios } from './usuarios/usuarios.js';
 
-const CAMINHO_DO_PROJETO = 'config/projeto.json';
 const PASTA_PUBLICA = fileURLToPath(new URL('../public', import.meta.url));
 // Quem expõe a plataforma é o túnel, que roda na mesma máquina.
 const HOST = '127.0.0.1';
@@ -26,17 +28,22 @@ const mensagemDe = (erro: unknown) => (erro instanceof Error ? erro.message : St
 
 let banco: Banco | undefined;
 try {
-  const configuracao = carregarConfiguracao(process.env, CAMINHO_DO_PROJETO);
-  const { porta, projeto, tokenDoGitHub, chaveDaAnthropic, pastaDeDados } = configuracao;
-  const receita = lerReceita(projeto.receita);
-  conferirDadosFicticios(projeto, receita);
+  const configuracao = carregarConfiguracao(process.env);
+  const { porta, pastaDeDados } = configuracao;
   const segredo = obterSegredo(pastaDeDados, 'segredo-do-agente');
   // Criada já na primeira subida, para entrar na cópia de segurança antes de cifrar alguma coisa.
-  obterSegredo(pastaDeDados, 'chave-mestra');
+  const cifra = criarCifra(obterSegredo(pastaDeDados, 'chave-mestra'));
   banco = await abrirBanco(configuracao.banco);
   const sessoes = new Sessoes(banco);
   const usuarios = new Usuarios(banco, sessoes);
   await criarPrimeiroAdministrador(usuarios, configuracao.primeiroAdministrador);
+  const projetos = new Projetos(banco, cifra);
+  // Por ora, a plataforma atende um projeto só.
+  const projeto = (await projetos.listar()).find(({ ativo }) => ativo);
+  if (!projeto) throw new Error('Não há nenhum projeto ativo no banco. Cadastre o seu com: npm run importar-projeto');
+  const chaves = await projetos.chaves(projeto.id);
+  const receita = lerReceita(projeto.receita);
+  conferirDadosFicticios(projeto, receita);
   const clienteDoAgente = (host: string, salaId: string) =>
     new ClienteDoAgente({ host, porta: PORTA_DO_AGENTE }, tokenDoAgente(segredo, salaId));
   const chat = new Chat({ pastaDeDados, conectar: (sala, { host }) => clienteDoAgente(host, sala.id) });
@@ -44,18 +51,19 @@ try {
     incus: new ClienteIncus(executarProcesso),
     projeto,
     receita,
-    obterCodigo: () => obterCodigo(executarProcesso, projeto, tokenDoGitHub, pastaDeDados),
+    obterCodigo: () => obterCodigo(executarProcesso, projeto, chaves.github, pastaDeDados),
     verificarProntidao,
     agente: {
       empacotar: (destino) => empacotarAgente(executarProcesso, destino),
       montarAmbiente: (salaId) =>
-        montarAmbienteDoAgente({ chave: chaveDaAnthropic, token: tokenDoAgente(segredo, salaId), projeto, receita }),
+        montarAmbienteDoAgente({ chave: chaves.anthropic, token: tokenDoAgente(segredo, salaId), projeto, receita }),
       responde: (host, salaId) => clienteDoAgente(host, salaId).responde(),
     },
     aoFicarPronta: (sala, endereco) => chat.acompanhar(sala, endereco),
   });
   const servidor = criarServidor({
-    configuracao,
+    projeto,
+    ...(projeto.demonstracao && { demonstracao: lerDemonstracao(projeto.demonstracao) }),
     gerente,
     chat,
     usuarios,

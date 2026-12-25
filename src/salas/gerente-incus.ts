@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { chmod, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Projeto } from '../config.js';
+import type { Projeto } from '../projetos/projetos.js';
 import { comPastaTemporaria } from '../pasta-temporaria.js';
 import type { Receita } from '../receita.js';
 import {
@@ -375,7 +375,8 @@ export class GerenteIncus implements GerenteDeSalas {
     const saida = await this.passo(montagem, () => this.incus.executarComSucesso(nome, INSTALACAO_DO_AGENTE));
     if (saida.includes(DEPENDENCIAS_DIFERENTES)) {
       console.error(
-        'Sala %s: as dependências do agente mudaram desde a imagem base. Refaça-a com `npm run imagem-base`.', id,
+        'Sala %s: as dependências do agente mudaram desde a imagem base. Refaça-a com `npm run imagem-base -- %s`.',
+        id, this.d.projeto.id,
       );
     }
   }

@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import type { Executor } from '../comando.js';
-import type { Projeto } from '../config.js';
+import type { Projeto } from '../projetos/projetos.js';
 import type { Receita } from '../receita.js';
 import { USUARIO_DA_SALA } from './incus.js';
 

@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { Executor, Resultado } from '../comando.js';
-import type { Projeto } from '../config.js';
+import type { Projeto } from '../projetos/projetos.js';
 
 export interface CodigoObtido { arquivoTar: string; commit: string }
 

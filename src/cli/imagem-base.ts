@@ -1,12 +1,14 @@
+import { abrirBanco } from '../banco/banco.js';
 import { executarProcesso } from '../comando.js';
 import { carregarConfiguracao } from '../config.js';
+import { Projetos } from '../projetos/projetos.js';
 import { lerReceita } from '../receita.js';
 import { empacotarAgente } from '../salas/agente.js';
 import { obterCodigo } from '../salas/codigo.js';
 import { construirImagemBase } from '../salas/imagem-base.js';
 import { ClienteIncus } from '../salas/incus.js';
-
-const CAMINHO_DO_PROJETO = 'config/projeto.json';
+import { criarCifra } from '../seguranca/cifra.js';
+import { obterSegredo } from '../seguranca/segredo.js';
 
 const inicio = Date.now();
 
@@ -16,13 +18,32 @@ function tempoDecorrido(): string {
   return `${doisDigitos(Math.floor(segundos / 60))}:${doisDigitos(segundos % 60)}`;
 }
 
+/** O banco fecha antes da construção, que leva vários minutos e não precisa dele. */
+async function obterProjeto(id: string | undefined) {
+  const { banco: url, pastaDeDados } = carregarConfiguracao(process.env);
+  const banco = await abrirBanco(url);
+  try {
+    const projetos = new Projetos(banco, criarCifra(obterSegredo(pastaDeDados, 'chave-mestra')));
+    const projeto = id === undefined ? undefined : await projetos.obter(id);
+    if (projeto) return { projeto, chaves: await projetos.chaves(projeto.id), pastaDeDados };
+    const ids = (await projetos.listar()).map((cadastrado) => cadastrado.id);
+    throw new Error([
+      id === undefined ? 'Uso: npm run imagem-base -- <id>' : `Não há projeto com o id "${id}".`,
+      ids.length > 0 ? `Projetos cadastrados: ${ids.join(', ')}`
+        : 'Não há nenhum projeto no banco. Cadastre o seu com: npm run importar-projeto',
+    ].join('\n'));
+  } finally {
+    await banco.fechar();
+  }
+}
+
 try {
-  const { projeto, tokenDoGitHub, pastaDeDados } = carregarConfiguracao(process.env, CAMINHO_DO_PROJETO);
+  const { projeto, chaves, pastaDeDados } = await obterProjeto(process.argv[2]);
   await construirImagemBase(
     new ClienteIncus(executarProcesso),
     projeto.id,
     lerReceita(projeto.receita),
-    () => obterCodigo(executarProcesso, projeto, tokenDoGitHub, pastaDeDados),
+    () => obterCodigo(executarProcesso, projeto, chaves.github, pastaDeDados),
     (destino) => empacotarAgente(executarProcesso, destino),
     (mensagem) => console.log(`[${tempoDecorrido()}] ${mensagem}`),
   );

@@ -1,0 +1,256 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdirSync, rmSync, symlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { abrirBanco, type Banco } from '../../src/banco/banco.js';
+import { conferirDadosFicticios, ErroDeProjeto, Projetos, type DadosDoProjeto } from '../../src/projetos/projetos.js';
+import { criarCifra } from '../../src/seguranca/cifra.js';
+import type { Usuario } from '../../src/usuarios/usuarios.js';
+import { criarEsquemaDeTeste, type EsquemaDeTeste } from '../apoio/banco-de-teste.js';
+import { CHAVES, criarRaizDeTeste, DADOS } from '../apoio/projeto-de-teste.js';
+
+let raiz: string;
+let esquema: EsquemaDeTeste | undefined;
+let banco: Banco;
+let projetos: Projetos;
+beforeAll(async () => {
+  raiz = criarRaizDeTeste();
+  symlinkSync(join(raiz, 'fora.sql'), join(raiz, 'config/atalho-para-fora.sql'));
+  symlinkSync(join(raiz, 'config/dados.sql'), join(raiz, 'config/atalho-para-dentro.sql'));
+  symlinkSync(join(raiz, 'config/dados.sql'), join(raiz, 'receitas/atalho.json'));
+  mkdirSync(join(raiz, 'config/pasta'));
+  esquema = await criarEsquemaDeTeste();
+  banco = await abrirBanco(esquema.url);
+  projetos = new Projetos(banco, criarCifra(randomBytes(32)), raiz);
+});
+afterAll(async () => {
+  await banco?.fechar();
+  await esquema?.apagar();
+  rmSync(raiz, { recursive: true, force: true });
+});
+beforeEach(() => banco.consultar('TRUNCATE projetos, usuarios CASCADE'));
+afterEach(() => vi.restoreAllMocks());
+
+const { dadosFicticios: _d, demonstracao: _m, ...SEM_OPCIONAIS } = DADOS;
+
+/** O campo citado no erro, para a tela mostrá-lo ao lado. */
+async function campoRecusado(tarefa: Promise<unknown>): Promise<string | undefined> {
+  const erro = await tarefa.then(() => undefined, (e: unknown) => e);
+  expect(erro).toBeInstanceOf(ErroDeProjeto);
+  expect((erro as Error).message).not.toMatch(/segredo-inventado/);
+  return (erro as ErroDeProjeto).campo;
+}
+
+async function criarUsuario(papel: Usuario['papel'] = 'cliente'): Promise<Usuario> {
+  const [usuario] = await banco.consultar<Usuario>(
+    `INSERT INTO usuarios (nome, email, resumo_da_senha, papel) VALUES ('U', $1, 'x', $2)
+     RETURNING id, nome, email, papel, ativo`, [`${randomUUID()}@exemplo.com`, papel],
+  );
+  return usuario!;
+}
+
+describe('cadastro', () => {
+  it('cria e devolve o projeto, com o teto em número e sem as chaves', async () => {
+    const criado = await projetos.criar({ ...DADOS, ...CHAVES });
+    expect(criado).toEqual({ ...DADOS, ativo: true });
+    expect(await projetos.obter('loja')).toEqual(criado);
+    expect(await projetos.obter('outro')).toBeUndefined();
+    expect(await projetos.obter('\0')).toBeUndefined();
+  });
+
+  it('sem os opcionais, eles não aparecem', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await projetos.criar({ ...SEM_OPCIONAIS, ativo: false })).toEqual({ ...SEM_OPCIONAIS, ativo: false });
+  });
+
+  it('recusa um id que já existe, sem mudar o projeto', async () => {
+    await projetos.criar(DADOS);
+    expect(await campoRecusado(projetos.criar({ ...DADOS, nome: 'Outra' }))).toBe('id');
+    expect((await projetos.obter('loja'))!.nome).toBe('Loja');
+  });
+
+  it('altera só o que foi informado', async () => {
+    await projetos.criar(DADOS);
+    expect(await projetos.alterar('loja', { nome: ' Loja nova ', tetoPorSalaUsd: 4 })).toEqual({
+      ...DADOS, nome: 'Loja nova', tetoPorSalaUsd: 4, ativo: true,
+    });
+    expect(await projetos.alterar('loja', {})).toMatchObject({ nome: 'Loja nova' });
+    expect(await projetos.alterar('loja', { id: 'loja', ativo: false })).toMatchObject({ ativo: false });
+  });
+
+  it('não muda o id, e recusa alterar o que não existe', async () => {
+    await projetos.criar(DADOS);
+    expect(await campoRecusado(projetos.alterar('loja', { id: 'outro' }))).toBe('id');
+    expect(await campoRecusado(projetos.alterar('outro', { nome: 'X' }))).toBeUndefined();
+  });
+
+  it.each([null, ''])('retira os dados fictícios e a demonstração com %j', async (vazio) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await projetos.criar(DADOS);
+    const alterado = await projetos.alterar('loja', { dadosFicticios: vazio, demonstracao: vazio });
+    expect(alterado).toEqual({ ...SEM_OPCIONAIS, ativo: true });
+  });
+
+  it('pode ser desativado mesmo que a receita ou os arquivos dele tenham sumido', async () => {
+    await projetos.criar(DADOS);
+    await banco.consultar(`UPDATE projetos SET receita = 'receitas/sumiu.json', dados_ficticios = 'config/sumiu.sql'`);
+    expect(await projetos.alterar('loja', { ativo: false })).toMatchObject({ ativo: false });
+    expect(await campoRecusado(projetos.alterar('loja', { dadosFicticios: 'config/dados.sql' }))).toBe('receita');
+  });
+});
+
+describe('validação', () => {
+  it.each<[keyof DadosDoProjeto, unknown[]]>([
+    ['id', [undefined, '', 'Loja', 'a'.repeat(21), 'com espaço', 'x\n', 4]],
+    ['nome', [undefined, '', '  ', 'n'.repeat(101), 'a\0b', 4]],
+    ['repositorio', [
+      undefined, '', '--upload-pack=x', 'loja', '/tmp/loja', 'http://github.com/exemplo/loja', 'ext::sh -c x',
+      'https://github.com/exemplo', 'https://github.com/exemplo/..', 'https://segredo-inventado@github.com/exemplo/loja',
+      'https://exemplo.com/exemplo/loja.git', 'https://github.com/exemplo/loja.git?x=1', 'https://github.com/exemplo/loja\nx',
+    ]],
+    ['branch', [
+      undefined, '', '-b', '--mirror', 'a b', 'a..b', 'a:b', 'a~1', 'a^', 'a?', 'a*', 'a[', 'a\\b', 'a@{1}', '@', '/a', 'a/',
+      'a//b', '.a', 'a/.b', 'a.', 'a.lock', 'a.lock/b', 'a\0b', 4,
+    ]],
+    ['receita', [
+      undefined, '', 'receitas/nao-existe.json', 'receitas/../config/demonstracao.json', '../receitas/loja.json',
+      'config/demonstracao.json', 'receitas/incompleta.json', 'receitas/atalho.json', 'receitas/loja', 4,
+    ]],
+    ['modelo', [undefined, '', 'claude-x', 'constructor', 4]],
+    ['tetoPorSalaUsd', [undefined, 0, -1, NaN, Infinity, '10', null]],
+    ['dadosFicticios', [
+      'config/nao-existe.sql', 'config/../fora.sql', 'fora.sql', '../fora.sql', '/etc/hostname', 'config/atalho-para-fora.sql',
+      'config/pasta', 'config', 'config/dados.sql\0', 4,
+    ]],
+    ['demonstracao', ['config/nao-existe.json', 'config/../fora.sql', 'config/invalida.json', 'config/dados.sql', false]],
+    ['ativo', ['sim', null]],
+    ['github', ['segredo-inventado com espaço', 'segredo-inventado\nx', 'segredo-inventado-ção', 4]],
+    ['anthropic', ['segredo-inventado com espaço', 4]],
+  ])('recusa %s inválido, citando o campo, ao criar e ao alterar', async (campo, valores) => {
+    for (const valor of valores) {
+      const criar = projetos.criar({ ...DADOS, id: 'novo', [campo]: valor });
+      expect(await campoRecusado(criar), `criar com ${JSON.stringify(valor)}`).toBe(campo);
+    }
+    expect(await projetos.listar()).toEqual([]);
+    await projetos.criar(DADOS);
+    for (const valor of valores) {
+      if (valor === undefined) continue; // ao alterar, é o campo omitido
+      const alterar = projetos.alterar('loja', { [campo]: valor });
+      expect(await campoRecusado(alterar), `alterar com ${JSON.stringify(valor)}`).toBe(campo);
+    }
+    expect(await projetos.obter('loja')).toEqual({ ...DADOS, ativo: true });
+  });
+
+  it('aceita as formas comuns de repositório, branch e caminho', async () => {
+    await projetos.criar(DADOS);
+    for (const mudanca of [
+      { repositorio: 'https://github.com/exemplo-2/Loja.Nova_x' }, { branch: 'feat/tela-de-ação#12' }, { branch: 'v1.2' },
+      { dadosFicticios: 'config/atalho-para-dentro.sql' }, { modelo: 'claude-haiku-5-5' },
+    ]) {
+      expect(await projetos.alterar('loja', mudanca)).toMatchObject(mudanca);
+    }
+    expect((await projetos.alterar('loja', { dadosFicticios: './config/dados.sql' })).dadosFicticios).toBe('config/dados.sql');
+  });
+
+  it('recusa dados fictícios com uma receita que não os aplica, venha a mudança de que lado vier', async () => {
+    expect(await campoRecusado(projetos.criar({ ...DADOS, receita: 'receitas/sem-dados.json' }))).toBe('dadosFicticios');
+    await projetos.criar(DADOS);
+    expect(await campoRecusado(projetos.alterar('loja', { receita: 'receitas/sem-dados.json' }))).toBe('dadosFicticios');
+    await projetos.alterar('loja', { receita: 'receitas/sem-dados.json', dadosFicticios: null });
+    expect(await campoRecusado(projetos.alterar('loja', { dadosFicticios: 'config/dados.sql' }))).toBe('dadosFicticios');
+  });
+
+  it('script sem aplicarDados na receita é recusado; o contrário só avisa, e a etapa fica de fora', () => {
+    const aviso = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(() => conferirDadosFicticios({ dadosFicticios: 'x.sql', receita: 'r.json' }, {})).toThrow(/aplicarDados.*r\.json/);
+    conferirDadosFicticios({ receita: 'r.json' }, {});
+    conferirDadosFicticios({ dadosFicticios: 'x.sql', receita: 'r.json' }, { aplicarDados: 'a' });
+    expect(aviso).not.toHaveBeenCalled();
+    conferirDadosFicticios({ receita: 'r.json' }, { aplicarDados: 'a' });
+    expect(aviso).toHaveBeenCalledOnce();
+    expect(aviso.mock.calls[0]![0]).toContain('"dadosFicticios"');
+  });
+});
+
+describe('chaves', () => {
+  it('ficam cifradas na tabela e só `chaves` as devolve', async () => {
+    await projetos.criar({ ...DADOS, ...CHAVES });
+    expect(await projetos.chaves('loja')).toEqual(CHAVES);
+    const naTabela = JSON.stringify(await banco.consultar('SELECT * FROM projetos'));
+    const naLista = await projetos.listar();
+    for (const chave of Object.values(CHAVES)) {
+      expect(naTabela).not.toContain(chave);
+      expect(JSON.stringify(naLista)).not.toContain(chave);
+    }
+    expect(naLista).toEqual([{ ...DADOS, ativo: true, chaves: { github: '…ab12', anthropic: '…cd34' } }]);
+  });
+
+  it.each([undefined, '', '  '])('omitida, com %j, continua a mesma', async (github) => {
+    await projetos.criar({ ...DADOS, ...CHAVES });
+    await projetos.alterar('loja', { github, anthropic: ' sk-ant-outra-chave-falsa-ef56\n' });
+    expect(await projetos.chaves('loja')).toEqual({ github: CHAVES.github, anthropic: 'sk-ant-outra-chave-falsa-ef56' });
+  });
+
+  it('a curta demais não mostra o final', async () => {
+    await projetos.criar({ ...DADOS, github: 'abcdefgh' });
+    expect((await projetos.listar())[0]!.chaves).toEqual({ github: '…' });
+  });
+
+  it('se faltar alguma, o erro diz qual, sem mostrar a outra', async () => {
+    await projetos.criar({ ...DADOS, github: CHAVES.github, anthropic: '' });
+    const erro: Error = await projetos.chaves('loja').then(() => expect.unreachable(), (e) => e);
+    expect(erro.message).toMatch(/"loja".*Anthropic/);
+    expect(erro.message).not.toMatch(/GitHub/);
+    expect(erro.message).not.toContain(CHAVES.github);
+    await expect(projetos.chaves('outro')).rejects.toThrow('não encontrado');
+  });
+
+  it('com a chave mestra trocada, a lista ainda abre, para poderem ser cadastradas de novo', async () => {
+    await projetos.criar({ ...DADOS, ...CHAVES });
+    const outra = new Projetos(banco, criarCifra(randomBytes(32)), raiz);
+    expect((await outra.listar())[0]!.chaves).toEqual({ github: '…', anthropic: '…' });
+    await expect(outra.chaves('loja')).rejects.toThrow('chave mestra');
+    await outra.alterar('loja', CHAVES);
+    expect(await outra.chaves('loja')).toEqual(CHAVES);
+  });
+});
+
+describe('clientes do projeto', () => {
+  beforeEach(async () => {
+    await projetos.criar(DADOS);
+    await projetos.criar({ ...DADOS, id: 'agenda', nome: 'agenda' });
+    await projetos.criar({ ...DADOS, id: 'antigo', nome: 'Antigo', ativo: false });
+  });
+  const idsDe = async (usuario: Usuario) => (await projetos.doUsuario(usuario)).map(({ id }) => id);
+
+  it('o cliente vê só os dele, e o administrador, todos; nenhum inativo', async () => {
+    const [ana, bia, administrador] = [await criarUsuario(), await criarUsuario(), await criarUsuario('administrador')];
+    await projetos.vincular('loja', ana.id);
+    await projetos.vincular('antigo', ana.id);
+    expect(await projetos.doUsuario(ana)).toEqual([{ ...DADOS, ativo: true }]);
+    expect(await idsDe(bia)).toEqual([]);
+    expect(await idsDe(administrador)).toEqual(['agenda', 'loja']);
+    await projetos.alterar('loja', { ativo: false });
+    expect(await idsDe(ana)).toEqual([]);
+  });
+
+  it('vincular e desvincular podem ser repetidos', async () => {
+    const ana = await criarUsuario();
+    await projetos.desvincular('loja', ana.id);
+    await projetos.vincular('loja', ana.id);
+    await projetos.vincular('loja', ana.id);
+    expect(await idsDe(ana)).toEqual(['loja']);
+    await projetos.desvincular('loja', ana.id);
+    await projetos.desvincular('loja', ana.id);
+    await projetos.desvincular('loja', 'nao-e-um-uuid');
+    expect(await idsDe(ana)).toEqual([]);
+  });
+
+  it('vincular recusa projeto ou usuário inexistente', async () => {
+    const ana = await criarUsuario();
+    await expect(projetos.vincular('outro', ana.id)).rejects.toThrow('Projeto não encontrado');
+    for (const id of [randomUUID(), 'nao-e-um-uuid']) {
+      await expect(projetos.vincular('loja', id)).rejects.toThrow('Usuário não encontrado');
+    }
+  });
+});

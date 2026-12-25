@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { executarProcesso, type Executor } from '../../src/comando.js';
-import type { Projeto } from '../../src/config.js';
+import type { Projeto } from '../../src/projetos/projetos.js';
 import { obterCodigo } from '../../src/salas/codigo.js';
 
 const TOKEN = 'ghp_segredo123';
@@ -72,7 +72,7 @@ beforeEach(async () => {
   await gravarCommit('outra.txt', 'da outra');
   await naOrigem('checkout', '-q', 'main');
   projeto = {
-    id: 'x', nome: 'X', repositorio: origem, branch: 'outra', receita: 'r.json', modelo: 'm', tetoPorSalaUsd: 10,
+    id: 'x', nome: 'X', repositorio: origem, branch: 'outra', receita: 'r.json', modelo: 'm', tetoPorSalaUsd: 10, ativo: true,
   };
 });
 

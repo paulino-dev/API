@@ -5,8 +5,9 @@ import type { Duplex } from 'node:stream';
 import { ErroDoBanco } from './banco/banco.js';
 import type { Chat } from './chat/chat.js';
 import { rotasDoChat, SEM_SESSAO, type SalaPronta } from './chat/rotas.js';
-import type { Configuracao } from './config.js';
+import type { Demonstracao } from './demonstracao.js';
 import { LimiteDeTentativas } from './limite-de-tentativas.js';
+import type { Projeto } from './projetos/projetos.js';
 import { aceitaHtml, criarProxy } from './proxy/proxy.js';
 import { responderJson } from './resposta-json.js';
 import { rotasDaSessao, tokensDe, type Acesso } from './rotas/sessao.js';
@@ -15,7 +16,8 @@ import type { Sessoes } from './usuarios/sessoes.js';
 import type { Usuarios } from './usuarios/usuarios.js';
 
 export interface DependenciasDoServidor {
-  configuracao: Configuracao;
+  projeto: Projeto;
+  demonstracao?: Demonstracao;        // o conteúdo de `projeto.demonstracao`
   gerente: GerenteDeSalas;
   chat: Chat;
   usuarios: Usuarios;
@@ -67,7 +69,7 @@ type Metodos = Record<string, () => Promise<void>>;
 
 /** Tudo exige sessão, menos a tela de entrada. O que está sob `/_plataforma/` é daqui; o resto é da aplicação da sala ativa. */
 export function criarServidor(d: DependenciasDoServidor): Server {
-  const { gerente, configuracao } = d;
+  const { gerente, projeto } = d;
   const limite = d.limite ?? new LimiteDeTentativas();
   // A memória é uma só porque a sala ativa é a mesma para todos; com uma sala por sessão, será uma por sala.
   const destino = memorizarDestino(VALIDADE_DO_DESTINO_MS, consultarDestino);
@@ -107,16 +109,16 @@ export function criarServidor(d: DependenciasDoServidor): Server {
   }
 
   // Só o que a tela usa, sem o resto de cada usuário.
-  const demonstracao = configuracao.demonstracao && {
-    entrar: configuracao.demonstracao.entrar,
-    usuarios: configuracao.demonstracao.usuarios.map(({ perfil, usuario, senha }) => ({ perfil, usuario, senha })),
+  const demonstracao = d.demonstracao && {
+    entrar: d.demonstracao.entrar,
+    usuarios: d.demonstracao.usuarios.map(({ perfil, usuario, senha }) => ({ perfil, usuario, senha })),
   };
   const paraTela = (sala: Sala) => ({
     ...sala,
-    projetoNome: configuracao.projeto.nome,
-    ...(configuracao.projeto.dadosFicticios && { comDadosFicticios: true }),
+    projetoNome: projeto.nome,
+    ...(projeto.dadosFicticios && { comDadosFicticios: true }),
     ...(demonstracao && { comDemonstracao: true }),
-    ...(configuracao.chaveDaAnthropic && { comAgente: true }),
+    comAgente: true,
   });
 
   // O descarte no fim alcança as consultas feitas enquanto a operação ainda mudava a sala.

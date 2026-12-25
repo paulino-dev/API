@@ -11,8 +11,8 @@ import type { EventoGuardado } from '../agente/src/protocolo.ts';
 import { Chat } from '../src/chat/chat.js';
 import { ClienteDoAgente } from '../src/chat/cliente-do-agente.js';
 import { abrirBanco, type Banco } from '../src/banco/banco.js';
-import type { Configuracao } from '../src/config.js';
 import { LimiteDeTentativas } from '../src/limite-de-tentativas.js';
+import type { Projeto } from '../src/projetos/projetos.js';
 import { ErroDeSalaExistente, type Endereco, type GerenteDeSalas, type Sala, type SalaComEndereco } from '../src/salas/gerente.js';
 import { criarServidor, type DependenciasDoServidor } from '../src/servidor.js';
 import { Sessoes } from '../src/usuarios/sessoes.js';
@@ -20,17 +20,9 @@ import { Usuarios, type Usuario } from '../src/usuarios/usuarios.js';
 import { abrirSessao, criarEsquemaDeTeste, type EsquemaDeTeste } from './apoio/banco-de-teste.js';
 import { ConversaFalsa, pedido as eventoDePedido, subirServico, TOKEN } from './apoio/servico-falso.js';
 
-const configuracao: Configuracao = {
-  porta: 0,
-  primeiroAdministrador: {},
-  tokenDoGitHub: 'token',
-  pastaDeDados: './dados',
-  chaveDaAnthropic: 'chave',
-  banco: 'postgres://banco',
-  projeto: {
-    id: 'demo', nome: 'Projeto Demonstração', repositorio: 'r', branch: 'main', receita: 'r.json',
-    modelo: 'claude-opus-5-6', tetoPorSalaUsd: 10,
-  },
+const projeto: Projeto = {
+  id: 'demo', nome: 'Projeto Demonstração', repositorio: 'r', branch: 'main', receita: 'r.json',
+  modelo: 'claude-opus-5-6', tetoPorSalaUsd: 10, ativo: true,
 };
 
 const ANA = { nome: 'Ana', email: 'ana@exemplo.com', senha: 'senha da ana ção' };
@@ -151,7 +143,7 @@ const subir = (
   outras: Partial<DependenciasDoServidor> = {},
 ) =>
   escutar(criarServidor({
-    configuracao, gerente, verificarProntidao, pastaPublica, prazoDaConsultaMs, chat: semAgente(), usuarios, sessoes,
+    projeto, gerente, verificarProntidao, pastaPublica, prazoDaConsultaMs, chat: semAgente(), usuarios, sessoes,
     caminhoDeProntidao: '/conta/entrar', statusDeProntidao: 200, ...outras,
   }));
 
@@ -1300,23 +1292,22 @@ describe('chat', () => {
 
 describe('dados fictícios e usuários de demonstração', () => {
   const ROTA = `${API}/demonstracao?sala=${novaSala().id}`;
-  const comDemonstracao: Configuracao = {
-    ...configuracao,
-    projeto: { ...configuracao.projeto, dadosFicticios: 'x.sql' },
+  const comDemonstracao = {
+    projeto: { ...projeto, dadosFicticios: 'x.sql' },
     demonstracao: {
       entrar: { caminho: '/entrar', campoUsuario: '#u', campoSenha: '#s', botao: 'button' },
       usuarios: [{ perfil: 'Perfil', usuario: 'fulano', senha: 'senha-inventada', extra: 'não vai' } as never],
     },
   };
-  const montar = async (salas: Sala[], config = comDemonstracao) =>
-    subir(new GerenteFalso(salas, await subirAplicacao()), undefined, undefined, { configuracao: config });
+  const montar = async (salas: Sala[], doProjeto: Partial<DependenciasDoServidor> = comDemonstracao) =>
+    subir(new GerenteFalso(salas, await subirAplicacao()), undefined, undefined, doProjeto);
 
   it('devolve como entrar e só perfil, usuário e senha, sem guardar em cache', async () => {
     const { status, cabecalhos, texto } = await pedir(await montar([novaSala()]), ROTA);
     expect(status).toBe(200);
     expect(cabecalhos['cache-control']).toBe('no-store');
     expect(JSON.parse(texto)).toEqual({
-      entrar: comDemonstracao.demonstracao!.entrar,
+      entrar: comDemonstracao.demonstracao.entrar,
       usuarios: [{ perfil: 'Perfil', usuario: 'fulano', senha: 'senha-inventada' }],
     });
   });
@@ -1338,11 +1329,10 @@ describe('dados fictícios e usuários de demonstração', () => {
   });
 
   it('sem nada configurado, não há rota nem marcas', async () => {
-    const servidor = await montar([novaSala()], { ...configuracao, chaveDaAnthropic: '' });
+    const servidor = await montar([novaSala()], {});
     expect((await pedir(servidor, ROTA)).status).toBe(404);
     const sala = JSON.parse((await pedir(servidor, API)).texto);
     expect(sala).not.toHaveProperty('comDadosFicticios');
     expect(sala).not.toHaveProperty('comDemonstracao');
-    expect(sala).not.toHaveProperty('comAgente');
   });
 });

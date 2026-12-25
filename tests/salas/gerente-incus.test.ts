@@ -1,9 +1,10 @@
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { format } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Resultado } from '../../src/comando.js';
-import type { Projeto } from '../../src/config.js';
+import type { Projeto } from '../../src/projetos/projetos.js';
 import type { Receita } from '../../src/receita.js';
 import { obterCodigo } from '../../src/salas/codigo.js';
 import { INSTALACAO_DO_AGENTE, montarAmbienteDoAgente } from '../../src/salas/agente.js';
@@ -14,7 +15,7 @@ import { incusFalso } from '../apoio/incus-falso.js';
 
 const projeto: Projeto = {
   id: 'x', nome: 'X', repositorio: 'https://exemplo.invalid/x.git', branch: 'main', receita: 'r',
-  modelo: 'm', tetoPorSalaUsd: 10,
+  modelo: 'm', tetoPorSalaUsd: 10, ativo: true,
 };
 const receita: Receita = {
   imagemBase: 'images:ubuntu/24.04',
@@ -397,7 +398,7 @@ describe('GerenteIncus: agente', () => {
     expect((await terminar((await gerente.criar()).id)).estado).toBe('pronta');
     expect(chamadas.some((c) => c.at(-1) === INICIAR_AGENTE)).toBe(true);
     expect(registro).toHaveBeenCalledOnce();
-    expect(JSON.stringify(registro.mock.calls)).toContain('npm run imagem-base');
+    expect(format(...registro.mock.calls[0]!)).toContain('npm run imagem-base -- x`');
   });
 
   it('avisa quem acompanha as salas quando ela fica pronta, e uma falha ali não a derruba', async () => {
