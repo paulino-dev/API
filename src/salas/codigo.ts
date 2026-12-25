@@ -2,12 +2,16 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { Executor, Resultado } from '../comando.js';
+import { criarGit } from '../github/git.js';
 import type { Projeto } from '../projetos/projetos.js';
 
 export interface CodigoObtido { arquivoTar: string; commit: string }
 
 // Nome da pasta na raiz do pacote.
 const PASTA_DO_PROJETO = 'projeto';
+// As branches das salas são da plataforma para o GitHub: de volta, iriam parar nas salas seguintes. Quem baixa da
+// primeira vez também é o `fetch`, porque o `clone` ignora a exclusão.
+const BAIXAR = ['fetch', 'origin', '+refs/heads/*:refs/heads/*', '^refs/heads/sala/*', '--prune'];
 
 // Duas chamadas ao mesmo tempo para o mesmo projeto disputariam o cache e o pacote: quem chama enfileira.
 export async function obterCodigo(
@@ -26,13 +30,16 @@ export async function obterCodigo(
   const trabalho = await mkdtemp(join(temporarios, `${projeto.id}-`));
   try {
     if (existsSync(cache)) {
-      // O endereço pode ter mudado na configuração desde o primeiro clone.
+      // O endereço pode ter mudado na configuração desde o primeiro download.
       await git('-C', cache, 'remote', 'set-url', 'origin', projeto.repositorio);
-      await gitNaRede('-C', cache, 'fetch', 'origin', '+refs/heads/*:refs/heads/*', '--prune');
+      await removerBranchesDasSalas(git, cache);
+      await gitNaRede('-C', cache, ...BAIXAR);
     } else {
-      // Só vira cache depois de completo: um clone interrompido não pode ser reaproveitado.
+      // Só vira cache depois de completo: um download interrompido não pode ser reaproveitado.
       const novo = join(trabalho, 'cache.git');
-      await gitNaRede('clone', '--bare', projeto.repositorio, novo);
+      await git('init', '-q', '--bare', novo);
+      await git('-C', novo, 'config', 'remote.origin.url', projeto.repositorio);
+      await gitNaRede('-C', novo, ...BAIXAR);
       await rename(novo, cache);
     }
 
@@ -56,53 +63,27 @@ export async function obterCodigo(
   }
 }
 
+async function removerBranchesDasSalas(git: (...argumentos: string[]) => Promise<string>, cache: string): Promise<void> {
+  const refs = await git('-C', cache, 'for-each-ref', '--format=%(refname)', 'refs/heads/sala/');
+  for (const ref of refs.split('\n').filter(Boolean)) await git('-C', cache, 'update-ref', '-d', ref);
+}
+
 function criarComandos(executor: Executor, token: string) {
-  const tokenCodificado = Buffer.from(`x-access-token:${token}`).toString('base64');
+  const { git, gitNaRede, ocultarChave } = criarGit(executor, token, [
+    // Uma sala aberta parte de um commit que pode sair de todas as branches: a limpeza automática não o apaga.
+    ['gc.pruneExpire', 'never'],
+  ]);
 
-  // Sem isto, um token recusado faria o git usar as credenciais pessoais de quem roda a plataforma
-  // ou esperar por uma senha.
-  const semCredenciais: [string, string][] = [['credential.helper', '']];
-  const deRede: [string, string][] = [
-    ...semCredenciais,
-    // Desiste de uma transferência parada: menos de 1000 bytes/s durante 60 s.
-    ['http.lowSpeedLimit', '1000'],
-    ['http.lowSpeedTime', '60'],
-  ];
-  if (token) deRede.push(['http.extraHeader', `Authorization: Basic ${tokenCodificado}`]);
-
-  function ocultarToken(texto: string): string {
-    if (!token) return texto;
-    return texto.replaceAll(tokenCodificado, '***').replaceAll(token, '***');
-  }
-
-  function exigir(resultado: Resultado, comando: string): string {
+  function exigir(resultado: Resultado, comando: string[]): string {
     if (resultado.codigo === 0) return resultado.saida;
     const detalhe = resultado.erro.trim() || resultado.saida.trim() || `código ${resultado.codigo}`;
-    throw new Error(ocultarToken(`Falha ao obter o código (${comando}): ${detalhe}`));
-  }
-
-  async function executar(programa: string, argumentos: string[]): Promise<string> {
-    return exigir(await executor(programa, argumentos), [programa, ...argumentos].join(' '));
-  }
-
-  // A configuração vai pelo ambiente porque os argumentos do git ficam visíveis no `ps`.
-  async function executarGit(configuracoes: [string, string][], argumentos: string[]): Promise<string> {
-    const ambiente: Record<string, string> = {
-      GIT_TERMINAL_PROMPT: '0',
-      GIT_ASKPASS: '',
-      GIT_CONFIG_COUNT: String(configuracoes.length),
-    };
-    for (const [i, [chave, valor]] of configuracoes.entries()) {
-      ambiente[`GIT_CONFIG_KEY_${i}`] = chave;
-      ambiente[`GIT_CONFIG_VALUE_${i}`] = valor;
-    }
-    const resultado = await executor('git', argumentos, ambiente);
-    return exigir(resultado, ['git', ...argumentos].join(' '));
+    throw new Error(ocultarChave(`Falha ao obter o código (${comando.join(' ')}): ${detalhe}`));
   }
 
   return {
-    executar,
-    git: (...argumentos: string[]) => executarGit(semCredenciais, argumentos),
-    gitNaRede: (...argumentos: string[]) => executarGit(deRede, argumentos),
+    executar: async (programa: string, argumentos: string[]) =>
+      exigir(await executor(programa, argumentos), [programa, ...argumentos]),
+    git: async (...argumentos: string[]) => exigir(await git(...argumentos), ['git', ...argumentos]),
+    gitNaRede: async (...argumentos: string[]) => exigir(await gitNaRede(...argumentos), ['git', ...argumentos]),
   };
 }

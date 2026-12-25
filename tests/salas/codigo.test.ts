@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -116,8 +116,58 @@ describe('obterCodigo', () => {
     const segunda = await obterCodigo(executor, projeto, TOKEN, dados);
     expect(segunda.commit).toBe(novo);
     expect(segunda.commit).not.toBe(primeira.commit);
-    expect(chamadas.some((c) => c.includes('--bare'))).toBe(false);
+    expect(chamadas.some((c) => c.includes('init'))).toBe(false);
     expect(readdirSync(join(await extrair(segunda.arquivoTar), 'projeto'))).toContain('novo.txt');
+  });
+
+  describe('as branches das salas', () => {
+    const doCache = () => rodar('git', '-C', join(dados, 'repos/x.git'), 'for-each-ref', '--format=%(refname)', 'refs/heads');
+
+    it('não vêm para o cache, nem no primeiro download nem depois', async () => {
+      await naOrigem('checkout', '-qb', 'sala/0a1b2c3d');
+      const daSala = await gravarCommit('sala.txt', 'da sala');
+      for (let vez = 0; vez < 2; vez++) {
+        await obterCodigo(executarProcesso, projeto, TOKEN, dados);
+        expect(await doCache()).toBe('refs/heads/main\nrefs/heads/outra');
+        await expect(rodar('git', '-C', join(dados, 'repos/x.git'), 'cat-file', '-e', daSala)).rejects.toThrow();
+      }
+    });
+
+    it('que já estavam no cache saem dele', async () => {
+      await obterCodigo(executarProcesso, projeto, TOKEN, dados);
+      const cache = join(dados, 'repos/x.git');
+      await rodar('git', '-C', cache, 'update-ref', 'refs/heads/sala/0a1b2c3d', 'refs/heads/main');
+      await naOrigem('branch', 'sala'); // não caberia no cache ao lado de sala/0a1b2c3d
+      await obterCodigo(executarProcesso, projeto, TOKEN, dados);
+      expect(await doCache()).toBe('refs/heads/main\nrefs/heads/outra\nrefs/heads/sala');
+    });
+  });
+
+  it('o commit de uma sala aberta continua no cache depois de a branch ser reescrita', async () => {
+    // Faz a manutenção automática do git agir já, e sem ir para segundo plano.
+    const comManutencao: Executor = (programa, argumentos, ambiente = {}) => {
+      const n = Number(ambiente.GIT_CONFIG_COUNT ?? 0);
+      const extras = Object.entries({
+        'fetch.unpackLimit': '1', 'gc.autoPackLimit': '1', 'gc.autoDetach': 'false', 'maintenance.autoDetach': 'false',
+      });
+      const configuracao = extras.flatMap(([chave, valor], i) => [
+        [`GIT_CONFIG_KEY_${n + i}`, chave], [`GIT_CONFIG_VALUE_${n + i}`, valor],
+      ]);
+      return executarProcesso(programa, argumentos, {
+        ...ambiente, ...Object.fromEntries(configuracao), GIT_CONFIG_COUNT: String(n + extras.length),
+      });
+    };
+    const cache = join(dados, 'repos/x.git');
+    const { commit } = await obterCodigo(executarProcesso, projeto, TOKEN, dados);
+    await rodar('git', '-C', cache, 'repack', '-qad');
+    const antigo = new Date('2020-01-01');
+    for (const arquivo of arquivosDe(join(cache, 'objects'))) utimesSync(arquivo, antigo, antigo);
+    await naOrigem('branch', '-f', 'outra', 'main');
+    for (let i = 0; i < 3; i++) {
+      await gravarCommit(`m${i}.txt`, `${i}`);
+      await obterCodigo(comManutencao, projeto, TOKEN, dados);
+    }
+    expect(await rodar('git', '-C', cache, 'cat-file', '-t', commit)).toBe('commit');
   });
 
   it('segue o endereço do repositório quando ele muda na configuração', async () => {
@@ -151,14 +201,10 @@ describe('obterCodigo', () => {
     expect(readdirSync(join(dados, 'tmp'))).toEqual([]);
   });
 
-  it('um primeiro clone que falha não deixa cache pela metade', async () => {
-    const { executor } = espiao((linha) => {
-      if (!linha.includes('--bare')) return undefined;
-      const destino = linha.split(' ').at(-1)!;
-      mkdirSync(destino, { recursive: true });
-      return 'conexão perdida';
-    });
+  it('um primeiro download que falha não deixa cache pela metade', async () => {
+    const { executor } = espiao((linha) => (linha.includes(' fetch ') ? 'conexão perdida' : undefined));
     await expect(obterCodigo(executor, projeto, TOKEN, dados)).rejects.toThrow('conexão perdida');
+    expect(readdirSync(join(dados, 'repos'))).toEqual([]);
     await expect(obterCodigo(executarProcesso, projeto, TOKEN, dados)).resolves.toBeDefined();
   });
 
@@ -174,8 +220,7 @@ describe('obterCodigo', () => {
     for (const { ambiente } of doGit) expect(ambiente).toMatchObject({ GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '' });
     const comToken = doGit.filter(({ ambiente }) => JSON.stringify(ambiente).includes(TOKEN_CODIFICADO));
     expect(comToken).toHaveLength(2);
-    expect(comToken[0]!.chamada).toContain('--bare');
-    expect(comToken[1]!.chamada).toContain('fetch');
+    for (const { chamada } of comToken) expect(chamada).toContain('fetch');
     expect(await lerDoGit(comToken[0]!.ambiente, 'http.extraHeader')).toBe(`Authorization: Basic ${TOKEN_CODIFICADO}`);
     expect(await lerDoGit(comToken[0]!.ambiente, 'credential.helper')).toBe('');
   });
@@ -184,7 +229,7 @@ describe('obterCodigo', () => {
     const { executor, chamadas, ambientes } = espiao();
     await obterCodigo(executor, projeto, token, dados);
     await obterCodigo(executor, projeto, token, dados);
-    const deRede = ambientes.filter((_, i) => chamadas[i]!.includes('--bare') || chamadas[i]!.includes('fetch'));
+    const deRede = ambientes.filter((_, i) => chamadas[i]!.includes('fetch'));
     expect(deRede).toHaveLength(2);
     for (const ambiente of deRede) {
       expect(await lerDoGit(ambiente, 'http.lowSpeedLimit')).toBe('1000');
@@ -200,13 +245,13 @@ describe('obterCodigo', () => {
 
   it('o token não aparece na mensagem de erro', async () => {
     const { executor } = espiao((linha) =>
-      linha.includes('--bare') ? `fatal: ${TOKEN} e Basic ${TOKEN_CODIFICADO} recusados` : undefined,
+      linha.includes(' fetch ') ? `fatal: ${TOKEN} e Basic ${TOKEN_CODIFICADO} recusados` : undefined,
     );
     const erro: Error = await obterCodigo(executor, projeto, TOKEN, dados).then(
       () => expect.unreachable(),
       (motivo) => motivo,
     );
-    expect(erro.message).toContain('git clone --bare');
+    expect(erro.message).toMatch(/git .*fetch/);
     expect(erro.message).toContain('recusados');
     expect(`${erro.message}${erro.stack}${JSON.stringify(erro)}`).not.toContain(TOKEN);
     expect(`${erro.message}${erro.stack}${JSON.stringify(erro)}`).not.toContain(TOKEN_CODIFICADO);
