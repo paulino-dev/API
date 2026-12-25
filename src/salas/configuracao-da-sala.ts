@@ -4,15 +4,26 @@ import type { InstanciaIncus } from './incus.js';
 
 // Traduz entre `Sala` e a instância do Incus: o nome e as chaves `user.api.*`.
 
-const ESTADOS: readonly string[] = ['criando', 'pronta', 'pausada', 'falhou'] satisfies EstadoDaSala[];
+const ESTADOS: readonly string[] = ['criando', 'pronta', 'pausada', 'desligada', 'falhou'] satisfies EstadoDaSala[];
 const ETAPAS: readonly EtapaDaCriacao[] = ['vm', 'codigo', 'servicos', 'aplicacao', 'dados', 'agente'];
 const FORMATO_DO_ID = /^[0-9a-f]{8}$/;
 const FORMATO_DO_NOME = /^sala-[a-z0-9-]{1,20}-([0-9a-f]{8})$/;
 const CHAVE_DA_APLICACAO = 'user.api.aplicacao';
 const CHAVE_DO_PORTAO = 'user.api.portao';
+const CHAVE_DA_PARTIDA = 'user.api.partida';
 
 /** O agente desta sala fala com a Anthropic pela plataforma. Nas de antes, a chave ficava na VM. */
 export const MARCA_DO_PORTAO: [chave: string, valor: string] = [CHAVE_DO_PORTAO, '1'];
+
+// O `status` do Incus.
+export const LIGADA = 'Running';
+export const CONGELADA = 'Frozen';
+export const DESLIGADA = 'Stopped';
+
+/** Em que partida da workstation a VM foi ligada. O Incus pode ligá-la de novo na seguinte, mas sem a aplicação. */
+export function marcaDaPartida(partida: string): [chave: string, valor: string] {
+  return [CHAVE_DA_PARTIDA, partida];
+}
 
 const LINHAS_DO_MOTIVO = 40;
 // O motivo é gravado por um argumento de linha de comando, que tem limite de tamanho.
@@ -51,19 +62,39 @@ export function configuracaoDaAplicacao({ porta, prontidao: { caminho, status } 
 }
 
 /** `sala` falta na instância que o Incus ainda cria ou remove: não há como mostrá-la, mas ela ocupa a máquina. */
-export interface InstanciaDeSala { id: string; nome: string; ipv4?: string; sala?: Sala; aplicacao?: AplicacaoDaSala; comPortao?: boolean }
+export interface InstanciaDeSala {
+  id: string;
+  nome: string;
+  status: string;
+  ipv4?: string;
+  sala?: Sala;                        // com o estado de fato, que pode não ser o gravado
+  estadoGravado?: EstadoDaSala;
+  aplicacao?: AplicacaoDaSala;
+  comPortao?: boolean;
+}
 
-/** Devolve undefined quando a instância não é uma sala. */
-export function lerInstancia({ nome, config, ipv4 }: InstanciaIncus): InstanciaDeSala | undefined {
+/** Devolve undefined quando a instância não é uma sala. `partida`: a atual da workstation. */
+export function lerInstancia({ nome, status, config, ipv4 }: InstanciaIncus, partida?: string): InstanciaDeSala | undefined {
   const id = FORMATO_DO_NOME.exec(nome)?.[1];
   if (!id) return undefined;
-  if (!config) return { id, nome };
+  if (!config) return { id, nome, status };
   // O nome não diz de que projeto é: `x-y` também poderia ser o projeto `x`. Vazio, a criação parou antes de gravá-lo.
   const projetoId = config['user.api.projeto'] ?? '';
   if (projetoId && nome !== nomeDaInstancia(projetoId, id)) return undefined;
   const aplicacao = lerAplicacao(config[CHAVE_DA_APLICACAO]);
   const comPortao = config[CHAVE_DO_PORTAO] === MARCA_DO_PORTAO[1];
-  return { id, nome, sala: lerSala(id, projetoId, config), comPortao, ...(ipv4 && { ipv4 }), ...(aplicacao && { aplicacao }) };
+  const sala = lerSala(id, projetoId, config);
+  const estadoGravado = sala.estado;
+  const daPartida = config[CHAVE_DA_PARTIDA];
+  sala.estado = estadoDeFato(estadoGravado, status, Boolean(partida && daPartida && daPartida !== partida));
+  return { id, nome, status, sala, estadoGravado, comPortao, ...(ipv4 && { ipv4 }), ...(aplicacao && { aplicacao }) };
+}
+
+/** Só `Stopped` diz que a VM está desligada: o Incus tem outros estados para quando não consegue saber. */
+function estadoDeFato(gravado: EstadoDaSala, status: string, deOutraPartida: boolean): EstadoDaSala {
+  if (gravado !== 'pronta' && gravado !== 'pausada') return gravado;
+  if (status === DESLIGADA || deOutraPartida) return 'desligada';
+  return status === CONGELADA ? 'pausada' : gravado;
 }
 
 function lerSala(id: string, projetoId: string, config: Record<string, string>): Sala {

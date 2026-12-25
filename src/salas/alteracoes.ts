@@ -1,21 +1,27 @@
-import { mkdir, rename, rm } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readdir, rename, rm } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { PASTA_DO_PROJETO } from './imagem-base.js';
 import type { ClienteIncus } from './incus.js';
 
 const LIMITE_EM_BYTES = 50 * 1024 * 1024; // a sala não pode encher o disco da workstation
 const PRAZO_DO_DIFF_MS = 60_000;
-// Do início da sala ao que está publicado. Sem os programas externos e as cores que o git da sala poderia pôr.
-const DIFF = 'git diff --binary --no-ext-diff --no-textconv --no-color refs/sala/inicio HEAD';
+// Do início da sala ao que está publicado. O `diff-tree`, ao contrário do `diff`, não segue as preferências que o git da
+// sala tiver, como `diff.noprefix`, com a qual o patch não se aplicaria. As opções são contra os programas que ele chamaria.
+export const DIFF = 'git -c core.fsmonitor=false diff-tree -p --binary --no-ext-diff --no-textconv refs/sala/inicio HEAD';
 
 /**
  * Guarda em `destino` o que mudou no código da sala. O conteúdo vem da VM: só é copiado, nunca interpretado. O que já
  * estava em `destino` só é trocado depois de o novo chegar inteiro.
  */
 export async function gravarAlteracoes(incus: ClienteIncus, nome: string, destino: string): Promise<void> {
-  const temporario = `${destino}.tmp`;
-  await mkdir(dirname(destino), { recursive: true, mode: 0o700 });
-  await rm(temporario, { force: true }); // o de uma queda; se for um link, só ele sai
+  const [pasta, arquivo] = [dirname(destino), basename(destino)];
+  // Só deste pedido: o anterior, de que se desistiu, ainda pode estar terminando.
+  const temporario = `${destino}.${randomUUID()}.tmp`;
+  await mkdir(pasta, { recursive: true, mode: 0o700 });
+  // Os de uma queda. Se um deles for um link, só o link sai.
+  const antigos = (await readdir(pasta)).filter((nome) => nome.startsWith(`${arquivo}.`) && nome.endsWith('.tmp'));
+  for (const antigo of antigos) await rm(join(pasta, antigo), { force: true });
   try {
     await incus.gravarSaida(nome, DIFF, temporario, LIMITE_EM_BYTES, {
       comoSala: true, pasta: PASTA_DO_PROJETO, limiteMs: PRAZO_DO_DIFF_MS,

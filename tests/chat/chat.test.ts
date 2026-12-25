@@ -53,16 +53,17 @@ afterEach(async () => {
 
 function novoChat(limiteDoHistorico?: number, esperaDaReposicaoMs = 0) {
   const enderecos: Endereco[] = [];
+  const usos: string[] = [];
   const chat = new Chat({
     pastaDeDados: dados, contas,
-    limiteDoHistorico, esperaDaReposicaoMs,
+    limiteDoHistorico, esperaDaReposicaoMs, usou: (id) => usos.push(id),
     conectar: (_sala, endereco) => {
       enderecos.push(endereco);
       return new ClienteDoAgente(endereco, TOKEN, { esperaInicialMs: 10, esperaMaximaMs: 40 });
     },
   });
   chats.push(chat);
-  return { chat, enderecos };
+  return { chat, enderecos, usos };
 }
 
 function abrirTela(chat: Chat, desde = 0) {
@@ -353,6 +354,36 @@ describe('Chat', () => {
       const tela = abrirTela(chat);
       await vi.waitFor(() => expect(tela.conexoes).toEqual([false, true]));
       expect(chat.ocupada(sala.id)).toBeUndefined();
+    });
+  });
+
+  describe('uso', () => {
+    it('o pedido aceito conta, e o fim dele também, uma vez só', async () => {
+      const { chat, usos } = novoChat();
+      const tela = abrirTela(chat);
+      await vi.waitFor(() => expect(conversa.assinantes.size).toBe(1));
+      expect(await chat.pedir(sala, servico.endereco, 'oi')).toBe('aceito');
+      expect(usos).toEqual([sala.id]);
+      conversa.emitir(pedido(1));
+      await vi.waitFor(() => expect(tela.eventos).toHaveLength(1));
+      expect(usos).toHaveLength(1);
+      conversa.emitir(fim(2));
+      await vi.waitFor(() => expect(usos).toEqual([sala.id, sala.id]));
+      conversa.emitir(fim(3), pedido(4), fim(5));
+      await vi.waitFor(() => expect(tela.eventos).toHaveLength(5));
+      expect(usos).toHaveLength(2);
+    });
+
+    it('o que a VM inventa, e o pedido recusado, não contam', async () => {
+      const { chat, usos } = novoChat();
+      const tela = abrirTela(chat);
+      await vi.waitFor(() => expect(conversa.assinantes.size).toBe(1));
+      conversa.emitir(fim(1), pedido(2), fim(3), fim(4));
+      conversa.resposta = 'ocupado';
+      expect(await chat.pedir(sala, servico.endereco, 'oi')).toBe('ocupado');
+      conversa.emitir(pedido(5), fim(6));
+      await vi.waitFor(() => expect(tela.eventos).toHaveLength(6));
+      expect(usos).toEqual([]);
     });
   });
 

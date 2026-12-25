@@ -1,0 +1,76 @@
+import { readFileSync } from 'node:fs';
+import { vi } from 'vitest';
+
+type Ouvinte = (evento: Record<string, unknown>) => unknown;
+
+/** O bastante de um elemento, documento ou janela para os módulos de `public/` rodarem sem navegador. */
+export class NoFalso {
+  [campo: string]: any;
+  readonly ouvintes = new Map<string, Set<Ouvinte>>();
+  readonly filhos: NoFalso[] = [];
+  readonly atributos = new Map<string, string>();
+  dataset: Record<string, string> = {};
+  textContent = '';
+  hidden = false;
+  disabled = false;
+  open = false;
+  constructor(readonly nome = '', campos: Record<string, unknown> = {}) { Object.assign(this, campos); }
+
+  addEventListener(tipo: string, ouvinte: Ouvinte) {
+    if (!this.ouvintes.has(tipo)) this.ouvintes.set(tipo, new Set());
+    this.ouvintes.get(tipo)!.add(ouvinte);
+  }
+  /** Como se viesse do aparelho, a não ser que se diga outra coisa. */
+  emitir(tipo: string, campos: Record<string, unknown> = {}) {
+    for (const ouvinte of this.ouvintes.get(tipo) ?? []) {
+      ouvinte({ type: tipo, target: this, isTrusted: true, preventDefault() {}, composedPath: () => [this], ...campos });
+    }
+  }
+  append(...nos: NoFalso[]) { for (const no of nos) if (no instanceof NoFalso) { no.pai = this; this.filhos.push(no); } }
+  remove() { this.pai?.filhos.splice(this.pai.filhos.indexOf(this), 1); this.pai = undefined; }
+  replaceChildren(...nos: NoFalso[]) { this.filhos.splice(0); this.append(...nos); }
+  querySelector(nome: string): NoFalso | null { return this.filhos.find((no) => no.nome === nome) ?? null; }
+  contains() { return false; }
+  setAttribute(nome: string, valor: string) { this.atributos.set(nome, valor); }
+  removeAttribute(nome: string) { this.atributos.delete(nome); }
+  hasAttribute(nome: string) { return this.atributos.has(nome); }
+  focus() {}
+  close() {}
+  showModal() {}
+}
+
+type Resposta = { status?: number; dados?: unknown };
+
+/** Os globais do navegador, com os elementos que têm id em `html`. `responder` faz o papel da plataforma. */
+export function montarPagina(html: string, responder: (caminho: string, metodo: string) => Resposta) {
+  const elementos = new Map([...html.matchAll(/<(\w+)[^>]*\sid="([^"]+)"/g)].map(([, nome, id]) => [id!, new NoFalso(nome, { id })]));
+  const principal = new NoFalso('main');
+  const documento = new NoFalso('document', {
+    body: new NoFalso('body'), documentElement: new NoFalso('html'),
+    querySelectorAll: (seletor: string) => (seletor === '[id]' ? [...elementos.values()] : []),
+    querySelector: () => principal,
+    getElementById: (id: string) => elementos.get(id) ?? null,
+    createElement: (nome: string) => new NoFalso(nome),
+  });
+  documento.activeElement = documento.body;
+  const janela = new NoFalso('window');
+  janela.parent = janela;
+  const local = { origin: 'http://sala.invalid', pathname: '/', reload: vi.fn(), replace: vi.fn() };
+  const pedidos: string[] = [];
+  vi.stubGlobal('window', janela);
+  vi.stubGlobal('document', documento);
+  vi.stubGlobal('location', local);
+  vi.stubGlobal('fetch', async (endereco: string, { method = 'GET' }: { method?: string } = {}) => {
+    const caminho = endereco.replace(`${local.origin}/_plataforma/api/`, '');
+    pedidos.push(`${method} ${caminho}`);
+    const { status = 200, dados = null } = responder(caminho, method);
+    return { status, ok: status < 400, headers: new Headers(), json: async () => dados };
+  });
+  return {
+    janela, documento, local, pedidos,
+    elemento: (id: string) => elementos.get(id)!,
+    usos: () => pedidos.filter((pedido) => pedido.startsWith('POST sala/uso')),
+  };
+}
+
+export const lerPublico = (arquivo: string) => readFileSync(new URL(`../../public/${arquivo}`, import.meta.url), 'utf8');

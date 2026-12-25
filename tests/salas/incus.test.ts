@@ -225,7 +225,7 @@ describe('ClienteIncus', () => {
     expect(listagens).toBe(3);
   });
 
-  it('das mudanças, só congelar e descongelar têm limite de tempo: são rápidas, e uma presa seguraria os prazos', async () => {
+  it('das mudanças, as rápidas têm limite de tempo: uma presa seguraria a sala e os prazos', async () => {
     const leitura = executorFalso(listagem([]));
     await leitura.cliente.listar();
     expect(leitura.limites).toEqual([60_000]);
@@ -233,7 +233,7 @@ describe('ClienteIncus', () => {
     for (const [, operar] of operacoes) await operar(mudancas.cliente);
     await mudancas.cliente.executar('n', 'true');
     const comLimite = mudancas.chamadas.flatMap(({ argumentos: [operacao] }, i) => (mudancas.limites[i] === undefined ? [] : [operacao]));
-    expect(comLimite).toEqual(['pause', 'resume']);
+    expect(comLimite.sort()).toEqual(['config', 'pause', 'resume']);
   });
 
   it('listar traz o endereço da rede das salas', async () => {

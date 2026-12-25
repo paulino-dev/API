@@ -9,6 +9,7 @@ const LINHAS_DA_SAIDA_NO_ERRO = 20;
 // Folgado, porque com o disco saturado uma listagem normal já passou de 10 s.
 const LIMITE_DA_LEITURA_MS = 60_000;
 const LIMITE_DA_PAUSA_MS = 60_000; // congelar e descongelar levam menos de um segundo
+const LIMITE_DA_CONFIGURACAO_MS = 30_000; // com a VM congelada, leva uns 4 s
 
 // Depois do limite de um comando: o que ele tem para terminar sozinho antes do SIGKILL e, por
 // fim, o que se espera do `incus exec` antes de encerrá-lo também.
@@ -67,8 +68,8 @@ export class ClienteIncus {
     await this.exigir(['start', nome]);
   }
 
-  async parar(nome: string): Promise<void> {
-    await this.exigir(['stop', nome]);
+  async parar(nome: string, limiteMs?: number): Promise<void> {
+    await this.exigir(['stop', nome], limiteMs);
   }
 
   async pausar(nome: string): Promise<void> {
@@ -84,7 +85,7 @@ export class ClienteIncus {
   }
 
   async definirConfig(nome: string, chave: string, valor: string): Promise<void> {
-    await this.exigir(['config', 'set', nome, `${chave}=${valor}`]);
+    await this.exigir(['config', 'set', nome, `${chave}=${valor}`], LIMITE_DA_CONFIGURACAO_MS);
   }
 
   // Quem chega durante uma listagem a compartilha: com o Incus travado, os processos se acumulariam.
@@ -101,11 +102,12 @@ export class ClienteIncus {
     return (await this.listar()).find((instancia) => instancia.nome === nome)?.ipv4;
   }
 
-  async aguardarAgente(nome: string, limiteMs: number): Promise<void> {
+  async aguardarAgente(nome: string, limiteMs: number, desistir?: AbortSignal): Promise<void> {
     const argumentos = ['exec', nome, '--', 'true'];
     const prazo = Date.now() + limiteMs;
     for (;;) {
       const resultado = await this.incus(argumentos);
+      desistir?.throwIfAborted();
       if (resultado.codigo === 0) return;
       if (Date.now() >= prazo) {
         throw this.falha(`O agente da VM não respondeu em ${limiteMs} ms`, argumentos, resultado);

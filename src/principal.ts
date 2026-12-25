@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { PORTA_DO_AGENTE } from '../agente/src/servidor.ts';
 import { abrirBanco, type Banco } from './banco/banco.js';
@@ -29,6 +30,9 @@ const PASTA_PUBLICA = fileURLToPath(new URL('../public', import.meta.url));
 // Quem expõe a plataforma é o túnel, que roda na mesma máquina.
 const HOST = '127.0.0.1';
 
+// Muda a cada vez que a workstation é ligada.
+const PARTIDA = '/proc/sys/kernel/random/boot_id';
+
 const mensagemDe = (erro: unknown) => (erro instanceof Error ? erro.message : String(erro));
 
 let banco: Banco | undefined;
@@ -56,6 +60,7 @@ try {
   const chat = new Chat({
     pastaDeDados,
     contas: portao,
+    usou: (salaId) => ciclo.usou(salaId),
     // Chamado também quando a VM muda de endereço: o portão acompanha a sala junto com a conversa.
     conectar: (sala, { host }) => {
       conexoesDoPortao.manter(sala.id, { host, porta: PORTA_DO_AGENTE });
@@ -69,6 +74,7 @@ try {
     obterCodigo: async (projeto) =>
       obterCodigo(executarProcesso, projeto, (await projetos.chaves(projeto.id)).github, pastaDeDados),
     verificarProntidao,
+    partida: readFileSync(PARTIDA, 'utf8').trim(),
     agente: {
       empacotar: (destino) => empacotarAgente(executarProcesso, destino),
       montarAmbiente: async (salaId, projeto, receita) =>

@@ -7,8 +7,8 @@ import { responderJson } from '../resposta-json.js';
 import type { Conexoes } from '../salas/conexoes.js';
 import { eIdDeSala } from '../salas/configuracao-da-sala.js';
 import {
-  ErroDeAcesso, ErroDeCapacidade, ErroDeConsulta, ErroDeEstado, ErroDeImagemBase, ErroDeRetomada, SALA_NAO_ENCONTRADA,
-  type SalaDoUsuario, type Salas,
+  ErroDeAcesso, ErroDeCapacidade, ErroDeConsulta, ErroDeEstado, ErroDeImagemBase, ErroDeRetomada, ErroDeSalaDesligada,
+  SALA_NAO_ENCONTRADA, type SalaDoUsuario, type Salas,
 } from '../salas/salas.js';
 import type { Sessoes } from '../usuarios/sessoes.js';
 import type { Usuario } from '../usuarios/usuarios.js';
@@ -16,13 +16,15 @@ import type { Acesso } from './sessao.js';
 
 const SEM_ACESSO_A_ATIVA = 'Esta sala foi encerrada, ou você não tem mais acesso a ela.';
 
+export interface Saude { pronta: boolean; pausada?: true; desligada?: true }
+
 export interface DependenciasDasSalas {
   salas: Salas;
   projetos: Pick<Projetos, 'doUsuario'>;
   sessoes: Sessoes;
   conexoes: Conexoes;
   acesso: Acesso;
-  aplicacaoPronta: (salaId: string) => Promise<{ pronta: boolean; pausada?: true }>;
+  aplicacaoPronta: (salaId: string) => Promise<Saude>;
   usou: (salaId: string) => void;
 }
 
@@ -107,8 +109,8 @@ export function rotasDasSalas(d: DependenciasDasSalas, recurso: string, req: Inc
 /** Como responder aos erros que `Salas` lança para a pessoa ler. */
 export function recusaDaSala(erro: unknown): { status: number; erro: string } | undefined {
   if (erro instanceof ErroDeAcesso) return { status: 404, erro: erro.message };
-  if (erro instanceof ErroDeCapacidade || erro instanceof ErroDeImagemBase || erro instanceof ErroDeEstado) {
-    return { status: 409, erro: erro.message };
+  if ([ErroDeCapacidade, ErroDeImagemBase, ErroDeEstado, ErroDeSalaDesligada].some((classe) => erro instanceof classe)) {
+    return { status: 409, erro: (erro as Error).message };
   }
   if (erro instanceof ErroDeConsulta || erro instanceof ErroDeRetomada) return { status: 503, erro: erro.message };
   return undefined;

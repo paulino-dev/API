@@ -1,7 +1,12 @@
 import { randomBytes } from 'node:crypto';
-import { rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { EventoGuardado } from '../../agente/src/protocolo.ts';
 import { abrirBanco, type Banco } from '../../src/banco/banco.js';
+import { Chat } from '../../src/chat/chat.js';
+import { ClienteDoAgente } from '../../src/chat/cliente-do-agente.js';
 import { Projetos } from '../../src/projetos/projetos.js';
 import { CicloDeVida } from '../../src/salas/ciclo-de-vida.js';
 import type { Sala } from '../../src/salas/gerente.js';
@@ -11,6 +16,7 @@ import type { Usuario } from '../../src/usuarios/usuarios.js';
 import { criarEsquemaDeTeste, type EsquemaDeTeste } from '../apoio/banco-de-teste.js';
 import { GerenteFalso, novaSala } from '../apoio/gerente-falso.js';
 import { criarRaizDeTeste, DADOS } from '../apoio/projeto-de-teste.js';
+import { ContasFalsas, ConversaFalsa, pedido, subirServico, TOKEN } from '../apoio/servico-falso.js';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
@@ -88,28 +94,25 @@ describe('pausa', () => {
     expect(gerente.pausadas).toEqual([A]);
   });
 
-  it('o pedido que dura mais que o prazo conta como uso até o fim', async () => {
-    const { gerente, ocupadas, ciclo } = await montar();
-    ocupadas.set(A, true);
-    for (let minuto = 1; minuto <= 45; minuto++) {
-      hora = INICIO + minuto * MINUTO;
+  it.each([['ocupado', true], ['mudo, ou recém-ligado', undefined]])(
+    'o agente %s adia a pausa, mas só até 2 horas depois do último uso, e não conta como uso', async (_caso, ocupada) => {
+      const { gerente, ocupadas, ciclo } = await montar();
+      ocupadas.set(A, ocupada);
+      for (const minutos of [31, 60, 119]) {
+        hora = INICIO + minutos * MINUTO;
+        await ciclo.conferir();
+      }
+      expect([gerente.pausadas, await usadaEm(A)]).toEqual([[], INICIO]);
+      hora = INICIO + 120 * MINUTO;
       await ciclo.conferir();
-    }
-    ocupadas.set(A, false);
-    hora = INICIO + (45 + 29) * MINUTO;
-    await ciclo.conferir();
-    expect(gerente.pausadas).toEqual([]);
-    hora = INICIO + (45 + 30) * MINUTO;
-    await ciclo.conferir();
-    expect(gerente.pausadas).toEqual([A]);
-  });
+      expect([gerente.pausadas, await usadaEm(A)]).toEqual([[A], INICIO]);
+    });
 
-  it('sem saber se há um pedido em andamento, não pausa nem conta como uso, e tenta no minuto seguinte', async () => {
+  it('se ele fica livre antes disso, vale o prazo de sempre', async () => {
     const { gerente, ocupadas, ciclo } = await montar();
     ocupadas.set(A, undefined);
     hora = INICIO + 40 * MINUTO;
     await ciclo.conferir();
-    expect(gerente.pausadas).toEqual([]);
     ocupadas.set(A, false);
     await ciclo.conferir();
     expect(gerente.pausadas).toEqual([A]);
@@ -152,6 +155,101 @@ describe('pausa', () => {
     await ciclo.conferir();
     expect(log()).toContain('fora do ar');
     await ciclo.conferir();
+    expect(gerente.pausadas).toEqual([A]);
+  });
+});
+
+describe('com a conversa de verdade', () => {
+  const fim = (n: number): EventoGuardado => (
+    { n, quando: 'q', tipo: 'fim', situacao: 'concluido', custoUsd: 0, custoDaSalaUsd: 0, duracaoMs: 1 });
+  const fechar: (() => unknown)[] = [];
+  afterEach(async () => { for (const acao of fechar.splice(0)) await acao(); });
+
+  async function comConversa() {
+    const { gerente, subir } = await montar();
+    const dados = mkdtempSync(join(tmpdir(), 'api-ciclo-'));
+    const conversa = new ConversaFalsa();
+    const servico = await subirServico(conversa);
+    fechar.push(() => servico.parar(), () => rmSync(dados, { recursive: true, force: true }));
+    const ligar = async () => {
+      const { salas } = subir();
+      const chat = new Chat({
+        pastaDeDados: dados, contas: new ContasFalsas(), esperaDaReposicaoMs: 0, usou: (id) => ciclo.usou(id),
+        conectar: () => new ClienteDoAgente(servico.endereco, TOKEN, { esperaInicialMs: 10, esperaMaximaMs: 40 }),
+      });
+      const ciclo = new CicloDeVida({
+        salas, gerente, banco, prazos: { pausaAposMin: 30, encerrarAposDias: 7 }, ocupada: (id) => chat.ocupada(id), agora: () => hora,
+      });
+      const sala = novaSala({ id: A });
+      chat.acompanhar(sala, servico.endereco);
+      fechar.unshift(() => chat.encerrar(A));
+      await vi.waitFor(() => expect(chat.ocupada(A)).toBeDefined());
+      return { chat, ciclo, pedir: () => chat.pedir(sala, servico.endereco, 'oi') };
+    };
+    const conferirAte = async (ciclo: CicloDeVida, minutos: number, passo = 1) => {
+      for (const alvo = INICIO + minutos * MINUTO; hora < alvo;) {
+        hora = Math.min(alvo, hora + passo * MINUTO);
+        await ciclo.conferir();
+      }
+    };
+    return { gerente, conversa, ligar, conferirAte };
+  }
+
+  it('o pedido de 90 minutos não deixa a sala pausar, e a pessoa tem 30 minutos depois do fim', async () => {
+    const { gerente, conversa, ligar, conferirAte } = await comConversa();
+    const { chat, ciclo, pedir } = await ligar();
+    await pedir();
+    conversa.emitir(pedido(1));
+    await vi.waitFor(() => expect(chat.ocupada(A)).toBe(true));
+    await conferirAte(ciclo, 90);
+    hora += 30_000; // entre duas conferências
+    conversa.emitir(fim(2));
+    await vi.waitFor(() => expect(chat.ocupada(A)).toBe(false));
+    await conferirAte(ciclo, 120);
+    expect(gerente.pausadas).toEqual([]);
+    hora = INICIO + 120.5 * MINUTO;
+    await ciclo.conferir();
+    expect(gerente.pausadas).toEqual([A]);
+  });
+
+  it('o `pedido` que a VM inventa, sem `fim`, não segura a sala: pausa em 2 horas e acaba em 7 dias', async () => {
+    const { gerente, conversa, ligar, conferirAte } = await comConversa();
+    const { chat, ciclo } = await ligar();
+    conversa.emitir(pedido(1));
+    await vi.waitFor(() => expect(chat.ocupada(A)).toBe(true));
+    await conferirAte(ciclo, 119);
+    expect(gerente.pausadas).toEqual([]);
+    await conferirAte(ciclo, 120);
+    expect(gerente.pausadas).toEqual([A]);
+    await conferirAte(ciclo, 7 * 24 * 60, 60);
+    expect(gerente.destruidas).toEqual([A]);
+  });
+
+  it('o `fim` repetido ou inventado não renova nada', async () => {
+    const { gerente, conversa, ligar, conferirAte } = await comConversa();
+    const { chat, ciclo } = await ligar();
+    for (let n = 1; n <= 29; n += 2) {
+      await conferirAte(ciclo, n);
+      conversa.emitir(pedido(n), fim(n + 1));
+    }
+    await vi.waitFor(() => expect(chat.ocupada(A)).toBe(false));
+    await conferirAte(ciclo, 30);
+    expect(gerente.pausadas).toEqual([A]);
+  });
+
+  it('a plataforma reiniciada no meio de um pedido não pausa a sala antes das 2 horas', async () => {
+    const { gerente, conversa, ligar, conferirAte } = await comConversa();
+    const antes = await ligar();
+    await antes.pedir();
+    conversa.emitir(pedido(1));
+    await vi.waitFor(() => expect(antes.chat.ocupada(A)).toBe(true));
+    await conferirAte(antes.ciclo, 20);
+    antes.chat.encerrar(A);
+    const { chat, ciclo } = await ligar();
+    expect(chat.ocupada(A)).toBe(true);
+    await conferirAte(ciclo, 119);
+    expect(gerente.pausadas).toEqual([]);
+    await conferirAte(ciclo, 120);
     expect(gerente.pausadas).toEqual([A]);
   });
 });
@@ -257,6 +355,54 @@ describe('encerramento por prazo', () => {
     expect(gerente.destruidas).toEqual([B, A]);
   });
 
+  it('com outra operação em andamento, tenta no minuto seguinte, e não no outro dia', async () => {
+    const { gerente, salas, ciclo } = await montar({ [A]: 'pausada' });
+    const demora = Promise.withResolvers<void>();
+    const retomar = vi.spyOn(gerente, 'retomar').mockImplementation(async () => { await demora.promise; throw new Error('não voltou'); });
+    const retomada = salas.retomar(ana, A).catch(() => {});
+    await vi.waitFor(() => expect(retomar).toHaveBeenCalled());
+    hora = INICIO + 7 * DIA;
+    await ciclo.conferir();
+    expect(gerente.guardadas).toEqual([]);
+    demora.resolve();
+    await retomada;
+    hora += MINUTO;
+    await ciclo.conferir();
+    expect(gerente.destruidas).toEqual([A]);
+  });
+
+  it('a retomada pedida enquanto as alterações são guardadas espera a vez, e a sala fica', async () => {
+    const { gerente, salas, ciclo } = await montar({ [A]: 'pausada' });
+    const guardar = gerente.guardarAlteracoes.bind(gerente);
+    let retomada: Promise<void> | undefined;
+    for (const avisa of [true, false]) { // o aviso de uso chega antes; sem ele, basta a retomada estar na fila
+      gerente.mudar(A, 'pausada');
+      gerente.guardarAlteracoes = async (id, destino) => {
+        if (avisa) ciclo.usou(id);
+        retomada = salas.retomar(ana, id);
+        await new Promise((resolver) => setTimeout(resolver, 50));
+        expect(gerente.salas[0]!.estado).toBe('pausada');
+        return guardar(id, destino);
+      };
+      hora += 8 * DIA;
+      await ciclo.conferir();
+      await retomada;
+      expect(gerente.destruidas).toEqual([]);
+      expect(gerente.salas[0]!.estado).toBe('pronta');
+    }
+    expect(gerente.retomadas).toEqual([A, A]);
+  });
+
+  it('a desligada também é encerrada, guardando o que mudou, e nunca é pausada', async () => {
+    const { gerente, ciclo } = await montar({ [A]: 'desligada' });
+    hora = INICIO + 3 * DIA;
+    await ciclo.conferir();
+    expect([gerente.pausadas, gerente.destruidas]).toEqual([[], []]);
+    hora = INICIO + 7 * DIA;
+    await ciclo.conferir();
+    expect([gerente.guardadas.length, gerente.destruidas]).toEqual([1, [A]]);
+  });
+
   it('a pronta que não pôde ser guardada ainda é pausada', async () => {
     const { gerente, ciclo } = await montar();
     gerente.guardarAlteracoes = async () => { throw new Error('git quebrou'); };
@@ -282,6 +428,13 @@ describe('encerramento por prazo', () => {
     await ciclo.conferir();
     expect([gerente.pausadas, gerente.guardadas, gerente.destruidas]).toEqual([[], [], []]);
   });
+});
+
+it('cada conferência também arruma as VMs que ficaram ligadas', async () => {
+  const { gerente, ciclo } = await montar();
+  await ciclo.conferir();
+  await ciclo.conferir();
+  expect(gerente.arrumacoes).toBe(2);
 });
 
 it('uma conferência por vez', async () => {

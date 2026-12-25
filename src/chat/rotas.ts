@@ -7,7 +7,7 @@ import type { Acesso } from '../rotas/sessao.js';
 import { PAUSADA } from '../salas/conexoes.js';
 import { eIdDeSala } from '../salas/configuracao-da-sala.js';
 import type { Sala, SalaPronta } from '../salas/gerente.js';
-import { SALA_NAO_ENCONTRADA, type Salas } from '../salas/salas.js';
+import { SALA_DESLIGADA, SALA_NAO_ENCONTRADA, type Salas } from '../salas/salas.js';
 import type { Chat } from './chat.js';
 import { CABECALHOS_DO_SSE, transmitir } from './sse.js';
 
@@ -58,8 +58,8 @@ export function rotasDoChat(d: DependenciasDasRotas, req: IncomingMessage, res: 
       return void (existe ? recusar(409, OUTRA_SALA) : recusar(404, SALA_NAO_ENCONTRADA));
     }
     if (pronta) return pronta;
-    const { pausada } = await d.salas.situacao(id);
-    recusar(409, pausada ? SALA_PAUSADA : 'Não há sala pronta para conversar.');
+    const { pausada, desligada } = await d.salas.situacao(id);
+    recusar(409, desligada ? SALA_DESLIGADA : pausada ? SALA_PAUSADA : 'Não há sala pronta para conversar.');
   }
 
   return {

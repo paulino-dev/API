@@ -6,11 +6,16 @@ const EVENTOS = ['pointerdown', 'keydown', 'wheel', 'touchmove'];
 
 /**
  * Avisa a plataforma de que a pessoa está usando a sala, no máximo uma vez por minuto. `sala` devolve o id, ou undefined
- * se não há de que avisar. Só escuta: não atrasa nem altera os eventos da página.
+ * se não há de que avisar. Só escuta: não atrasa nem altera os eventos da página. Devolve como acompanhar também outra
+ * janela, com os avisos contados juntos; repetir a mesma não a acompanha duas vezes.
  */
 export function acompanharUso(janela, sala) {
   const avisar = criarAvisoDeUso(sala, enviarUso);
-  for (const evento of EVENTOS) janela.addEventListener(evento, avisar, { capture: true, passive: true });
+  const acompanhar = (outra) => {
+    for (const evento of EVENTOS) outra.addEventListener(evento, avisar, { capture: true, passive: true });
+  };
+  acompanhar(janela);
+  return acompanhar;
 }
 
 export function criarAvisoDeUso(sala, enviar, agora = Date.now) {

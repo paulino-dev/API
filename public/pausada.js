@@ -1,4 +1,4 @@
-// Na página que toma o lugar da aplicação enquanto a sala está pausada.
+// Na página que toma o lugar da aplicação enquanto a sala está pausada, ou desligada, quando não há como continuar.
 const API = `${location.origin}/_plataforma/api`;
 const INTERVALO_MS = 5000;
 const LIMITE_DA_CONSULTA_MS = 10_000;
@@ -8,7 +8,7 @@ const PAUSADA = 'Sala pausada por falta de uso.';
 const [estado, continuar, erro] = ['estado', 'continuar', 'erro'].map((id) => document.getElementById(id));
 let retomando = false;
 
-continuar.addEventListener('click', retomar);
+continuar?.addEventListener('click', retomar);
 setInterval(conferir, INTERVALO_MS);
 document.addEventListener('visibilitychange', conferir);
 
@@ -39,7 +39,7 @@ async function conferir() {
   try {
     const resposta = await fetch(`${API}/sala/saude`, { cache: 'no-store', signal: AbortSignal.timeout(LIMITE_DA_CONSULTA_MS) });
     const sumiu = [401, 404].includes(resposta.status);
-    if (!retomando && (sumiu || (resposta.ok && !(await resposta.json()).pausada))) location.reload();
+    if (!retomando && (sumiu || (resposta.ok && !(await resposta.json())[document.body.dataset.estado]))) location.reload();
   } catch {
     // Sem rede: tenta de novo na próxima.
   }

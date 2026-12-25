@@ -61,6 +61,12 @@ describe('convidar', () => {
     expect(convidar({ salas, projetos: [] })).toEqual({ botao: 'Entrar na sala', salaId: '3' });
     expect(convidar({ salas: salas.slice(0, 2), projetos })).toEqual({ botao: 'Abrir sala', projetoId: 'a' });
   });
+
+  it('a desligada, que só pode ser encerrada, fica por último', () => {
+    const salas = [{ id: '1', minha: true, estado: 'desligada' }, { id: '2', minha: true, estado: 'pausada' }];
+    expect(convidar({ salas, projetos })).toEqual({ botao: 'Entrar na sala', salaId: '2' });
+    expect(convidar({ salas: salas.slice(0, 1), projetos })).toEqual({ botao: 'Entrar na sala', salaId: '1' });
+  });
 });
 
 describe('etapaAparece', () => {

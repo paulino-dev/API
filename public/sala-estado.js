@@ -15,7 +15,9 @@ export function nomeDaTela(sala, aviso, trocada = false) {
 
 /** O que oferecer a quem não está em nenhuma sala. As salas vêm da usada por último à mais antiga. */
 export function convidar({ salas, projetos }) {
-  const aberta = salas.find(({ minha, estado }) => minha && estado !== 'falhou');
+  const minhas = salas.filter(({ minha, estado }) => minha && estado !== 'falhou');
+  // A desligada só serve para ser encerrada, mas ocupa uma vaga: sem outra, é a ela que a pessoa volta.
+  const aberta = minhas.find(({ estado }) => estado !== 'desligada') ?? minhas[0];
   if (aberta) return { botao: 'Entrar na sala', salaId: aberta.id };
   if (projetos.length > 0) return { botao: 'Abrir sala', projetoId: projetos[0].id };
   return { estado: 'Você ainda não tem projeto. Fale com a equipe.' };

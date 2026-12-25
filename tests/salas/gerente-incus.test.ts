@@ -104,6 +104,7 @@ interface Opcoes {
   interceptar?: Parameters<typeof incusFalso>[0];
   obterCodigo?: (projeto: Projeto) => Promise<{ arquivoTar: string; commit: string }>;
   verificarProntidao?: (endereco: { host: string; porta: number }, caminho: string) => Promise<number | undefined>;
+  partida?: string;
   agora?: () => number;
   prazoDoServicoMs?: number;
   agenteResponde?: (host: string, salaId: string) => Promise<boolean>;
@@ -135,6 +136,7 @@ function montar(opcoes: Opcoes = {}) {
     aoConhecerEndereco: opcoes.aoConhecerEndereco ?? (() => {}),
     verificarProntidao: opcoes.verificarProntidao ?? (async () => 200),
     agora: opcoes.agora,
+    partida: opcoes.partida,
     prazoDoServicoMs: opcoes.prazoDoServicoMs,
     agente: {
       empacotar: async (destino) => writeFileSync(destino, 'pacote do agente'),
@@ -1262,9 +1264,187 @@ describe('GerenteIncus: salas existentes', () => {
     expect(instancias.get('sala-x-00000002')?.status).toBe('Running');
   });
 
+  it('sem saber se a VM congelou, a sala fica pausada, e "Continuar" a traz de volta', async () => {
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let congelando = false;
+    const { gerente, instalar, instancias } = montar({
+      interceptar: ([operacao]) => {
+        if (operacao === 'pause') {
+          congelando = true;
+          instancias.get(NOME)!.status = 'Frozen';
+          return falha('passou do prazo');
+        }
+        return congelando && operacao === 'query' ? falha('sem conexão') : undefined;
+      },
+    });
+    instalar(NOME, { ...configPronta }, '10.77.0.9');
+    await gerente.pausar(ID);
+    congelando = false;
+    expect((await gerente.obter(ID))?.estado).toBe('pausada');
+    expect(registro.mock.calls.flat().join(' ')).toContain('passou do prazo');
+    expect(await gerente.retomar(ID)).toMatchObject({ sala: { estado: 'pronta' } });
+    expect(instancias.get(NOME)?.status).toBe('Running');
+    registro.mockRestore();
+  });
+
+  it('a que consta como pronta, com a VM congelada, é uma sala pausada, também depois de recuperar', async () => {
+    let responde = false;
+    const { gerente, instalar, instancias } = montar({ verificarProntidao: async () => (responde ? 200 : 500) });
+    instalar(NOME, { ...configPronta }, '10.77.0.9');
+    instancias.get(NOME)!.status = 'Frozen';
+    await gerente.recuperar();
+    const [{ sala, endereco }] = (await gerente.consultar()).salas as [{ sala: Sala; endereco?: Endereco }];
+    expect([sala.estado, endereco]).toEqual(['pausada', undefined]);
+    let falhou: unknown;
+    void gerente.retomar(ID).catch((erro: unknown) => (falhou = erro));
+    await ate(() => falhou);
+    expect(instancias.get(NOME)?.status).toBe('Frozen'); // a retomada que falha a congela de novo
+    responde = true;
+    expect(await gerente.retomar(ID)).toMatchObject({ sala: { estado: 'pronta' } });
+    expect(instancias.get(NOME)?.status).toBe('Running');
+  });
+
+  describe('arrumar', () => {
+    it('congela de novo a pausada que ficou ligada depois de guardar as alterações', async () => {
+      const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+      let falhar = true;
+      const { gerente, instalar, instancias } = montar({ interceptar: ([o]) => (falhar && o === 'pause' ? falha('ocupado') : undefined) });
+      instalar(NOME, { ...pausada });
+      instalar('sala-x-00000002', { ...configPronta });
+      instancias.get(NOME)!.status = 'Frozen';
+      await gerente.guardarAlteracoes(ID, join(pasta, 'a.patch'));
+      expect(instancias.get(NOME)?.status).toBe('Running');
+      await gerente.arrumar();
+      expect(instancias.get(NOME)?.status).toBe('Running');
+      falhar = false;
+      await gerente.arrumar();
+      expect(instancias.get(NOME)?.status).toBe('Frozen');
+      expect(instancias.get('sala-x-00000002')?.status).toBe('Running');
+      registro.mockRestore();
+    });
+
+    it.each(['arrumar', 'recuperar'] as const)('%s não congela a sala que está sendo retomada, nem a que acabou de ser', async (operacao) => {
+      const listagem = trava<undefined>();
+      const prontidao = trava<number>();
+      let segurar = false;
+      const { gerente, instalar, instancias, chamadas } = montar({
+        interceptar: async (a) => {
+          if (!segurar || a[1] !== CONSULTA[1]) return undefined;
+          segurar = false;
+          const saida = JSON.stringify([...instancias].map(([name, { status, config }]) => ({ name, status, config })));
+          await listagem.aberta;
+          return { codigo: 0, saida, erro: '' };
+        },
+        verificarProntidao: () => prontidao.aberta,
+      });
+      instalar(NOME, { ...pausada }, '10.77.0.9');
+      instancias.get(NOME)!.status = 'Frozen';
+      const retomada = gerente.retomar(ID);
+      await ate(() => instancias.get(NOME)?.status === 'Running');
+      await gerente[operacao](); // no meio dela
+      segurar = true;
+      const arrumacao = gerente[operacao](); // com uma listagem de antes de ela terminar
+      await ate(() => !segurar);
+      prontidao.abrir(200);
+      let voltou: unknown;
+      void retomada.then((pronta) => (voltou = pronta));
+      await ate(() => instancias.get(NOME)?.config?.['user.api.estado'] === 'pronta' || !segurar);
+      listagem.abrir(undefined);
+      await ate(() => voltou);
+      await arrumacao;
+      expect(chamadas.filter(([o]) => o === 'pause')).toEqual([]);
+      expect(instancias.get(NOME)?.status).toBe('Running');
+    });
+  });
+
+  it.each([1, 2])('a retomada que começa na consulta %i de recuperar termina com a VM ligada', async (vez) => {
+    let consultas = 0;
+    let retomada: Promise<unknown> | undefined;
+    const { gerente, instalar, instancias } = montar({
+      interceptar: async (a) => {
+        if (a[1] === CONSULTA[1] && ++consultas === vez) retomada = gerente.retomar(ID).catch((erro: unknown) => erro);
+        await new Promise((resolver) => setImmediate(resolver));
+        return undefined;
+      },
+    });
+    instalar(NOME, { ...pausada }, '10.77.0.9'); // ligada: a plataforma parou no meio de alguma coisa
+    let pronto = false;
+    void gerente.recuperar().then(async () => { await (retomada ??= gerente.retomar(ID)); pronto = true; });
+    await ate(() => pronto);
+    expect(await retomada).toMatchObject({ sala: { estado: 'pronta' } });
+    expect(instancias.get(NOME)).toMatchObject({ status: 'Running', config: { 'user.api.estado': 'pronta' } });
+  });
+
+  describe('VM desligada', () => {
+    const PARTIDA = 'user.api.partida';
+
+    it('a sala pausada ou pronta aparece como desligada; as outras, não', async () => {
+      const { gerente, instalar, instancias } = montar();
+      const estados = ['pronta', 'pausada', 'falhou', 'criando'];
+      for (const [i, estado] of estados.entries()) {
+        instalar(`sala-x-0000000${i}`, { ...configPronta, 'user.api.estado': estado });
+        instancias.get(`sala-x-0000000${i}`)!.status = 'Stopped';
+      }
+      expect((await gerente.listar()).map(({ estado }) => estado)).toEqual(['desligada', 'desligada', 'falhou', 'criando']);
+      await expect(gerente.retomar('00000001')).rejects.toThrow('desligada');
+    });
+
+    it.each(['Error', 'Unknown', 'Running', 'Starting'])('o estado %s do Incus não é tomado por VM desligada', async (status) => {
+      const { gerente, instalar, instancias } = montar();
+      instalar(NOME, { ...configPronta }, '10.77.0.9');
+      instancias.get(NOME)!.status = status;
+      expect((await gerente.obter(ID))?.estado).toBe('pronta');
+    });
+
+    it('a sala guarda em que partida da workstation foi ligada; religada em outra, está sem a aplicação, e é desligada', async () => {
+      const { gerente, criar, terminar, instancias, instalar } = montar({ partida: 'esta' });
+      await criar(ID);
+      expect((await terminar(ID)).estado).toBe('pronta');
+      expect(instancias.get(NOME)?.config?.[PARTIDA]).toBe('esta');
+      instalar('sala-x-00000002', { ...configPronta, [PARTIDA]: 'outra' }, '10.77.0.9');
+      instalar('sala-x-00000003', { ...configPronta }); // de antes de a partida ser guardada
+      const { salas } = await gerente.consultar();
+      expect(salas.map(({ sala, endereco }) => [sala.id, sala.estado, endereco?.host])).toEqual([
+        [ID, 'pronta', expect.anything()], ['00000002', 'desligada', undefined], ['00000003', 'pronta', undefined],
+      ]);
+      await gerente.arrumar();
+      expect([...instancias.values()].map(({ status }) => status)).toEqual(['Running', 'Stopped', 'Running']);
+    });
+
+    it('ligada só para guardar as alterações, continua desligada, mesmo se a plataforma parar no meio', async () => {
+      const estados: unknown[] = [];
+      const { gerente, instalar, instancias } = montar({
+        interceptar: ([operacao]) => {
+          if (operacao === 'start') estados.push(instancias.get(NOME)?.config?.['user.api.estado']);
+          return undefined;
+        },
+      });
+      instalar(NOME, { ...configPronta }, '10.77.0.9');
+      instancias.get(NOME)!.status = 'Stopped';
+      await gerente.guardarAlteracoes(ID, join(pasta, 'a.patch'));
+      expect(estados).toEqual(['desligada']);
+      instancias.get(NOME)!.status = 'Running';
+      expect((await gerente.obter(ID))?.estado).toBe('desligada');
+    });
+
+    it('quem desiste de guardar não espera o agente da VM', async () => {
+      const { gerente, instalar, instancias } = montar({ interceptar: ([o]) => (o === 'exec' ? falha('sem agente') : undefined) });
+      instalar(NOME, { ...pausada });
+      instancias.get(NOME)!.status = 'Stopped';
+      const desistencia = new AbortController();
+      let falhou: unknown;
+      void gerente.guardarAlteracoes(ID, join(pasta, 'a.patch'), desistencia.signal).catch((erro: unknown) => (falhou = erro));
+      await ate(() => instancias.get(NOME)?.status === 'Running');
+      const antes = Date.now();
+      desistencia.abort();
+      await ate(() => falhou);
+      expect(Date.now() - antes).toBeLessThan(5000);
+    });
+  });
+
   describe('guardar as alterações', () => {
     const destino = () => join(pasta, 'dados', 'salas', ID, 'alteracoes.patch');
-    const DIFF = 'git diff --binary --no-ext-diff --no-textconv --no-color refs/sala/inicio HEAD';
+    const DIFF = 'git -c core.fsmonitor=false diff-tree -p --binary --no-ext-diff --no-textconv refs/sala/inicio HEAD';
 
     it('grava o diff da sala pronta, pedido pelo usuário da sala e com prazo, num arquivo só do dono', async () => {
       const { gerente, instalar, chamadas } = montar();
@@ -1284,11 +1464,12 @@ describe('GerenteIncus: salas existentes', () => {
       const { gerente, instalar, instancias } = montar({ interceptar: (a) => (falhar && a.at(-1) === DIFF ? falha('git quebrou') : undefined) });
       instalar(NOME, { ...pausada }, '10.77.0.9');
       instancias.get(NOME)!.status = status;
+      const estado = status === 'Frozen' ? 'pausada' : 'desligada';
       expect(await gerente.guardarAlteracoes(ID, destino())).toBe(true);
-      expect(instancias.get(NOME)).toMatchObject({ status, config: { 'user.api.estado': 'pausada' } });
+      expect(instancias.get(NOME)).toMatchObject({ status, config: { 'user.api.estado': estado } });
       falhar = true;
       await expect(gerente.guardarAlteracoes(ID, destino())).rejects.toThrow('git quebrou');
-      expect(instancias.get(NOME)).toMatchObject({ status, config: { 'user.api.estado': 'pausada' } });
+      expect(instancias.get(NOME)).toMatchObject({ status, config: { 'user.api.estado': estado } });
       // O que já estava guardado continua, e nada fica pela metade.
       expect(readFileSync(destino(), 'utf8')).toBe('diff --git a/x b/x\n');
       expect(readdirSync(dirname(destino()))).toEqual(['alteracoes.patch']);

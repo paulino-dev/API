@@ -33,6 +33,9 @@ const TELAS = {
   pausada: {
     estado: 'Sala pausada por falta de uso.', semPreview: 'A aplicação volta quando você continuar.', abrir: 'Continuar', encerrar: true,
   },
+  desligada: {
+    estado: 'Esta sala não pode mais ser retomada. Encerre-a para abrir outra.', semPreview: 'Nenhuma aplicação para mostrar.', encerrar: true,
+  },
   falhou: { estado: 'Não foi possível abrir a sala.', semPreview: 'Nenhuma aplicação para mostrar.', abrir: 'Tentar de novo' },
 };
 
@@ -55,6 +58,7 @@ let demonstracaoDaSala; // como entrar e com quem
 let salaDaDemonstracao; // o id da sala cujos usuários estão na tela, ou sendo buscados
 let mudou = false; // houve publicação ao vivo que o preview pode não ter
 let mudouNaCarga = false; // desde que ele começou a carregar
+let acompanharUsoEm; // também na janela do preview
 let camposMexidos = new Set(); // pela pessoa, na página que está no preview
 
 if (window.parent !== window) {
@@ -97,7 +101,7 @@ if (window.parent !== window) {
   chat = criarChat({ agora, conferirSala: acompanharVisibilidade, aoPublicar: anotarMudanca, aoTerminar: atualizarPreview, aoEntrar: entrarComo });
   setInterval(desenharEtapas, 1000);
   document.addEventListener('visibilitychange', acompanharVisibilidade);
-  acompanharUso(window, () => (sala && !trocada ? sala.id : undefined));
+  acompanharUsoEm = acompanharUso(window, () => (sala && !trocada ? sala.id : undefined));
   desenhar();
   acompanharVisibilidade();
 }
@@ -452,6 +456,8 @@ function aoCarregarPreview({ target }) {
   target.contentDocument?.addEventListener('input', anotar, true);
   target.contentDocument?.addEventListener('change', anotar, true);
   target.contentDocument?.addEventListener('pointerdown', () => (elementos.demonstracao.open = false), true);
+  // O aviso sai desta tela: a página pode não ter o preview.js, ou a CSP dela proibi-lo de avisar.
+  if (target.contentDocument) acompanharUsoEm(target.contentWindow);
   // A próxima carga começa aqui. Onde este evento não existe (iOS), sobra uma recarga a mais.
   if (target.contentDocument) target.contentWindow.addEventListener('beforeunload', () => (mudouNaCarga = false));
 }

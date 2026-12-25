@@ -2,6 +2,7 @@ import { request, type ClientRequest, type IncomingMessage, type ServerResponse 
 import { connect, type Socket } from 'node:net';
 import { PassThrough, pipeline, type Duplex } from 'node:stream';
 import type { Endereco } from '../salas/gerente.js';
+import { SALA_DESLIGADA } from '../salas/salas.js';
 import { COOKIE_DA_SESSAO } from '../usuarios/sessoes.js';
 import { injetarScript, TAG_DO_PREVIEW } from './injecao.js';
 
@@ -9,6 +10,9 @@ export interface Proxy {
   tratarRequisicao(req: IncomingMessage, res: ServerResponse): Promise<void>;
   tratarUpgrade(req: IncomingMessage, socket: Duplex, cabeca: Buffer): Promise<void>;
 }
+
+/** A sala que existe, mas cuja aplicação não está no ar. */
+type Parada = 'pausada' | 'desligada';
 
 /** Nomes e valores alternados, como em `rawHeaders`: mantém separados os cabeçalhos repetidos. */
 type Cabecalhos = string[];
@@ -35,25 +39,30 @@ ${TAG_DO_PREVIEW}
 </html>
 `;
 
+const CONTINUAR = `<p id="estado" role="status">Sala pausada por falta de uso.</p>
+<button type="button" id="continuar">Continuar</button>
+<p id="erro" role="alert"></p>`;
+const ENCERRAR = `<p role="status">${SALA_DESLIGADA}</p>
+<a href="/_plataforma/">Ir para a sala</a>`;
+
 /** Toma o lugar da aplicação. O id entra no HTML: só pode ser o de uma sala que existe. */
-const paginaDaPausada = (salaId: string) => `<!DOCTYPE html>
+const paginaDaParada = (salaId: string, estado: Parada) => `<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Sala pausada</title>
+<title>Sala ${estado}</title>
 <style>
 body { margin: 0; padding: 1.5rem; min-height: 100vh; box-sizing: border-box; display: grid; place-content: center; justify-items: center; gap: 1rem; font: 1.125rem/1.5 system-ui, sans-serif; text-align: center; }
 p { margin: 0; }
-button { min-height: 44px; padding: 0.5rem 1.5rem; font: inherit; font-weight: 600; color: #fff; background: #1f3a5f; border: 1px solid #7b8594; border-radius: 8px; cursor: pointer; }
+button, a { min-height: 44px; padding: 0.5rem 1.5rem; font: inherit; font-weight: 600; color: #fff; background: #1f3a5f; border: 1px solid #7b8594; border-radius: 8px; cursor: pointer; }
+a { box-sizing: border-box; text-decoration: none; }
 button:disabled { opacity: 0.6; cursor: default; }
 </style>
 </head>
-<body data-sala="${salaId}">
-<p id="estado" role="status">Sala pausada por falta de uso.</p>
-<button type="button" id="continuar">Continuar</button>
-<p id="erro" role="alert"></p>
+<body data-sala="${salaId}" data-estado="${estado}">
+${estado === 'pausada' ? CONTINUAR : ENCERRAR}
 <script type="module" src="/_plataforma/pausada.js"></script>
 </body>
 </html>
@@ -61,17 +70,17 @@ button:disabled { opacity: 0.6; cursor: default; }
 
 /**
  * Repassa requisições e WebSockets à aplicação da sala `salaId`. `resolverDestino` devolve `undefined` quando não há
- * sala ativa, e 'pausada' quando ela está; se rejeitar, o cliente é atendido como se a aplicação estivesse fora do ar.
+ * sala ativa, e 'pausada' ou 'desligada' quando ela está assim; se rejeitar, o cliente é atendido como se a aplicação estivesse fora do ar.
  */
 export function criarProxy(
-  resolverDestino: (req: IncomingMessage) => Promise<Endereco | 'pausada' | undefined>, salaId?: string,
+  resolverDestino: (req: IncomingMessage) => Promise<Endereco | Parada | undefined>, salaId?: string,
 ): Proxy {
   return {
     async tratarRequisicao(req, res) {
       try {
         const destino = await resolverDestino(req);
         if (!destino) return responderSemSala(req, res);
-        if (destino === 'pausada') return responderPausada(req, res, salaId!);
+        if (typeof destino === 'string') return responderParada(req, res, salaId!, destino);
         const conexao = await conectar(destino);
         if (res.destroyed) conexao.destroy();
         else repassarRequisicao(req, res, conexao, salaId);
@@ -85,7 +94,7 @@ export function criarProxy(
       try {
         const destino = await resolverDestino(req);
         if (!destino) return recusarUpgrade(socket, '404 Not Found');
-        if (destino === 'pausada') return recusarUpgrade(socket, '503 Service Unavailable');
+        if (typeof destino === 'string') return recusarUpgrade(socket, '503 Service Unavailable');
         const conexao = await conectar(destino);
         if (socket.destroyed) conexao.destroy();
         else repassarUpgrade(req, socket, cabeca, conexao);
@@ -284,9 +293,9 @@ function responderForaDoAr(req: IncomingMessage, res: ServerResponse): void {
   }
 }
 
-function responderPausada(req: IncomingMessage, res: ServerResponse, salaId: string): void {
+function responderParada(req: IncomingMessage, res: ServerResponse, salaId: string, estado: Parada): void {
   if (res.destroyed) return;
-  if (aceitaHtml(req)) responderPagina(res, paginaDaPausada(salaId));
+  if (aceitaHtml(req)) responderPagina(res, paginaDaParada(salaId, estado));
   else res.writeHead(503, { 'Content-Length': 0 }).end();
 }
 

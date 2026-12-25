@@ -46,6 +46,12 @@ export class ErroDeEstado extends Error {
     super('Esta sala não está pausada.');
   }
 }
+export const SALA_DESLIGADA = 'Esta sala não pode mais ser retomada. Encerre-a para abrir outra.';
+export class ErroDeSalaDesligada extends Error {
+  constructor() {
+    super(SALA_DESLIGADA);
+  }
+}
 export class ErroDeRetomada extends Error {
   constructor() {
     super('Não foi possível retomar a sala agora. Tente de novo em instantes.');
@@ -64,6 +70,7 @@ export interface DependenciasDasSalas {
   limites: Limites;
   pastaDeDados: string;
   prazoDaConsultaMs?: number;         // ao Incus
+  prazoParaGuardarMs?: number;        // as alterações, ao encerrar pelo botão
 }
 
 interface Linha {
@@ -85,6 +92,8 @@ interface Linha {
 interface Operacao { fim: Promise<void>; desistir(): void }
 
 const PRAZO_DA_CONSULTA_MS = 10_000;
+// A tela espera 120 s pelo encerramento, que ainda precisa remover a VM.
+const PRAZO_PARA_GUARDAR_MS = 75_000;
 const SEM_DONO = 'sem dono';
 
 /** De quem é cada sala. O Incus diz o estado e as etapas; o banco, o dono, o projeto, o teto, o gasto e o último uso. */
@@ -99,7 +108,7 @@ export class Salas {
 
   private readonly operacoes = new Map<string, Operacao>(); // a última de cada sala, entre pausar, retomar e encerrar
   private readonly retomadas = new Map<string, Promise<void>>(); // as em andamento
-  private readonly pausadas = new Set<string>(); // segundo a última consulta de cada uma
+  private readonly paradas = new Map<string, 'pausada' | 'desligada'>(); // segundo a última consulta
   // As que estão mudando entre pausada e pronta ocupam uma vaga, qualquer que seja o estado que uma consulta tenha visto.
   // O valor é quando a mudança terminou, em `relogio`, que conta também o começo das consultas.
   private readonly mudancas = new Map<string, number | undefined>();
@@ -156,10 +165,14 @@ export class Salas {
 
   async encerrar(usuario: Usuario, id: string): Promise<void> {
     if (!(await this.podeAcessar(usuario, id)) && !(await this.obter(usuario, id))) throw new ErroDeAcesso(SALA_NAO_ENCONTRADA);
+    const inicio = performance.now();
     this.operacoes.get(id)?.desistir();
     await this.naVezDa(id, async () => {
+      const prazoMs = this.d.prazoParaGuardarMs ?? PRAZO_PARA_GUARDAR_MS;
+      // A espera pela operação anterior também conta, mas sobra sempre a metade para tentar.
+      const restaMs = Math.max(prazoMs - (performance.now() - inicio), prazoMs / 2);
       try {
-        await this.guardarAlteracoes(id);
+        await this.guardarAlteracoes(id, AbortSignal.timeout(Math.ceil(restaMs)));
       } catch (erro) {
         console.error('As alterações da sala %s não puderam ser guardadas antes de encerrá-la: %s', id, resumirFalha(erro));
       }
@@ -170,9 +183,10 @@ export class Salas {
   /** Lança, sem destruir, se não conseguir guardar as alterações. `aindaVencida` é conferido depois de guardá-las. */
   async encerrarPorPrazo(id: string, aindaVencida: () => Promise<boolean>): Promise<void> {
     if (this.operacoes.has(id)) return; // fica para a próxima conferência
-    await this.naVezDa(id, async () => {
-      await this.guardarAlteracoes(id);
-      if (await aindaVencida()) await this.destruir(id);
+    await this.naVezDa(id, async (desistir) => {
+      await this.guardarAlteracoes(id, desistir);
+      // Quem pediu a retomada enquanto isso está na fila, e quer a sala.
+      if ((await aindaVencida()) && !this.retomadas.has(id)) await this.destruir(id);
     });
   }
 
@@ -229,10 +243,13 @@ export class Salas {
     return this.destinos.obter(id);
   }
 
-  /** O destino e, sem ele, se é por a sala estar pausada. Não confere o acesso. */
-  async situacao(id: string): Promise<{ pronta?: SalaPronta; pausada: boolean }> {
+  /** O destino e, sem ele, se é por a sala estar pausada ou desligada. Não confere o acesso. */
+  async situacao(id: string): Promise<{ pronta?: SalaPronta; pausada: boolean; desligada?: true }> {
     const pronta = await this.destinos.obter(id);
-    return { pronta, pausada: !pronta && (this.destinos.suspensa(id) || this.pausadas.has(id)) };
+    if (pronta) return { pronta, pausada: false };
+    const parada = this.paradas.get(id);
+    if (parada === 'desligada') return { pausada: false, desligada: true };
+    return { pausada: parada === 'pausada' || this.destinos.suspensa(id) };
   }
 
   /** O mesmo que `destino`, sempre com uma consulta nova. */
@@ -288,9 +305,15 @@ export class Salas {
   private async fazerRetomada(id: string, desistir: AbortSignal): Promise<void> {
     const inicio = ++this.relogio;
     const panorama = await this.consultar();
-    const estado = panorama.salas.find(({ sala }) => sala.id === id)?.sala.estado;
-    if (estado === undefined || desistir.aborted) throw new ErroDeAcesso(SALA_NAO_ENCONTRADA); // encerrada enquanto isso
-    if (estado === 'pronta') return;
+    const { sala, endereco, prontidao } = panorama.salas.find((item) => item.sala.id === id) ?? {};
+    const estado = sala?.estado;
+    if (!sala || desistir.aborted) throw new ErroDeAcesso(SALA_NAO_ENCONTRADA); // encerrada enquanto isso
+    if (estado === 'pronta') {
+      // Uma pausa que não se soube se deu certo pode ter deixado no ar a sala que aqui consta como pausada.
+      if (this.destinos.suspensa(id) && endereco && prontidao) this.reativar({ sala, endereco, prontidao });
+      return;
+    }
+    if (estado === 'desligada') throw new ErroDeSalaDesligada();
     if (estado !== 'pausada') throw new ErroDeEstado();
     try {
       await this.comTrava(async (banco) => {
@@ -310,13 +333,23 @@ export class Salas {
   }
 
   private reativar(pronta: SalaPronta): void {
-    this.pausadas.delete(pronta.sala.id);
+    this.paradas.delete(pronta.sala.id);
     this.destinos.reativar(pronta);
     for (const avisar of this.avisosDaRetomada) protegido(pronta.sala.id, () => avisar(pronta));
   }
 
-  private guardarAlteracoes(id: string): Promise<boolean> {
-    return this.d.gerente.guardarAlteracoes(id, join(this.d.pastaDeDados, 'salas', id, 'alteracoes.patch'));
+  /** Desistir não espera a VM, que pode estar presa. */
+  private async guardarAlteracoes(id: string, desistir: AbortSignal): Promise<void> {
+    const desistencia = Promise.withResolvers<never>();
+    const aoDesistir = () => desistencia.reject(desistir.reason);
+    desistir.addEventListener('abort', aoDesistir);
+    if (desistir.aborted) aoDesistir();
+    try {
+      const destino = join(this.d.pastaDeDados, 'salas', id, 'alteracoes.patch');
+      await Promise.race([this.d.gerente.guardarAlteracoes(id, destino, desistir), desistencia.promise]);
+    } finally {
+      desistir.removeEventListener('abort', aoDesistir);
+    }
   }
 
   private async destruir(id: string): Promise<void> {
@@ -367,13 +400,15 @@ export class Salas {
     const existentes = idsDe(panorama);
     const sumidas = candidatas.filter((id) => !existentes.has(id));
     if (sumidas.length > 0) await this.fechar(sumidas);
+    for (const { sala: { id, estado } } of panorama.salas) {
+      if (estado === 'pausada' || estado === 'desligada') this.paradas.set(id, estado);
+      else this.paradas.delete(id);
+    }
     return panorama;
   }
 
   private async consultarDestino(id: string): Promise<SalaPronta | undefined> {
     const { sala, endereco, prontidao } = (await this.consultar()).salas.find((item) => item.sala.id === id) ?? {};
-    if (sala?.estado === 'pausada') this.pausadas.add(id);
-    else this.pausadas.delete(id);
     return sala && endereco && prontidao && { sala, endereco, prontidao };
   }
 
@@ -419,7 +454,7 @@ export class Salas {
     if (this.avisadas.has(id)) return;
     this.avisadas.add(id);
     this.destinos.esquecer(id);
-    this.pausadas.delete(id);
+    this.paradas.delete(id);
     this.mudancas.delete(id);
     for (const avisar of this.avisos) protegido(id, () => avisar(id));
   }

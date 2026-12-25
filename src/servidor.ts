@@ -11,7 +11,7 @@ import { LimiteDeTentativas } from './limite-de-tentativas.js';
 import type { Projetos } from './projetos/projetos.js';
 import { aceitaHtml, criarProxy } from './proxy/proxy.js';
 import { responderJson } from './resposta-json.js';
-import { recusaDaSala, rotasDasSalas } from './rotas/salas.js';
+import { recusaDaSala, rotasDasSalas, type Saude } from './rotas/salas.js';
 import { rotasDaSessao, tokensDe, type Acesso } from './rotas/sessao.js';
 import { Conexoes } from './salas/conexoes.js';
 import type { Endereco, Sala } from './salas/gerente.js';
@@ -82,8 +82,9 @@ export function criarServidor(d: DependenciasDoServidor): Server {
   });
   salas.aoRetomar(({ sala, endereco }) => d.chat.retomar(sala, endereco));
 
-  async function aplicacaoPronta(salaId: string): Promise<{ pronta: boolean; pausada?: true }> {
+  async function aplicacaoPronta(salaId: string): Promise<Saude> {
     const situacao = await comLimite(LIMITE_DA_SAUDE_MS, () => salas.situacao(salaId), () => undefined);
+    if (situacao?.desligada) return { pronta: false, desligada: true };
     if (situacao?.pausada) return { pronta: false, pausada: true };
     if (!situacao?.pronta) return { pronta: false };
     const { pronta } = situacao;
@@ -112,17 +113,19 @@ export function criarServidor(d: DependenciasDoServidor): Server {
    * A aplicação da sala ativa da sessão, com o acesso conferido a cada pedido. A conexão cai com a sessão, com a sala e
    * com a troca de sala; `undefined` se já caiu.
    */
-  async function proxyDaSalaAtiva({ sessao, queda, conexao }: Acesso, socket: ServerResponse | Duplex) {
+  async function proxyDaSalaAtiva(req: IncomingMessage, { sessao, queda, conexao }: Acesso, socket: ServerResponse | Duplex) {
     const { usuario, salaAtiva } = sessao;
     const id = salaAtiva !== undefined && (await salas.podeAcessar(usuario, salaAtiva)) ? salaAtiva : undefined;
     if (id !== undefined) conexao.usar(id);
     const caiu = AbortSignal.any([queda, conexao.queda]);
     caiu.addEventListener('abort', () => socket.destroy());
     if (caiu.aborted) return void socket.destroy();
+    // A página pode não ter como avisar do uso. O navegador só manda este cabeçalho quando a navegação parte da pessoa.
+    if (id !== undefined && req.headers['sec-fetch-user'] === '?1') d.usou(id);
     return criarProxy(async () => {
       if (id === undefined) return undefined;
-      const { pronta, pausada } = await salas.situacao(id);
-      return pausada ? 'pausada' : pronta?.endereco;
+      const { pronta, pausada, desligada } = await salas.situacao(id);
+      return desligada ? 'desligada' : pausada ? 'pausada' : pronta?.endereco;
     }, id);
   }
 
@@ -212,7 +215,7 @@ export function criarServidor(d: DependenciasDoServidor): Server {
         return void res.writeHead(302, { Location: PREFIXO + consulta, 'Content-Length': 0 }).end();
       }
       req.url = caminho;
-      await (await proxyDaSalaAtiva(acesso, res))?.tratarRequisicao(req, res);
+      await (await proxyDaSalaAtiva(req, acesso, res))?.tratarRequisicao(req, res);
     } catch (erro) {
       const recusa = recusaDaSala(erro);
       if (recusa && !res.headersSent) return responderJson(res, recusa.status, { erro: recusa.erro });
@@ -233,7 +236,7 @@ export function criarServidor(d: DependenciasDoServidor): Server {
       const caminho = tirarOrigem(req.url!);
       if (caminho.startsWith(PREFIXO)) return recusarUpgrade(socket, '404 Not Found');
       req.url = caminho;
-      await (await proxyDaSalaAtiva(acesso, socket))?.tratarUpgrade(req, socket, cabeca);
+      await (await proxyDaSalaAtiva(req, acesso, socket))?.tratarUpgrade(req, socket, cabeca);
     } catch (erro) {
       const semBanco = erro instanceof ErroDoBanco;
       console.error('Falha no upgrade de %s:', req.url, semBanco ? erro.message : erro);

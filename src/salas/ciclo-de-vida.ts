@@ -8,7 +8,7 @@ export interface Prazos { pausaAposMin: number; encerrarAposDias: number }
 
 export interface DependenciasDoCiclo {
   salas: Pick<Salas, 'pausar' | 'encerrarPorPrazo'>;
-  gerente: Pick<GerenteDeSalas, 'consultar'>;
+  gerente: Pick<GerenteDeSalas, 'consultar' | 'arrumar'>;
   banco: Banco;
   prazos: Prazos;
   ocupada: (salaId: string) => boolean | undefined; // há um pedido do agente em andamento; `undefined` se não se sabe
@@ -17,6 +17,8 @@ export interface DependenciasDoCiclo {
 
 const MINUTO_MS = 60_000;
 const DIA_MS = 24 * 60 * MINUTO_MS;
+// O que o agente diz vem da VM, que não é confiável: ocupado ou mudo, ele só adia a pausa até aqui, contando do último uso.
+const ADIAMENTO_MAXIMO_MS = 2 * 60 * MINUTO_MS;
 const CARENCIA_MS = 5 * MINUTO_MS; // depois de subir: quem voltou junto com a plataforma tem tempo de mostrar que está aqui
 const PRAZO_POR_SALA_MS = 10 * MINUTO_MS; // remover uma VM não tem limite, e uma presa não pode parar os prazos das outras
 
@@ -84,22 +86,25 @@ export class CicloDeVida {
         this.falhas.set(id, falha);
       }
     }
+    await this.d.gerente.arrumar();
   }
 
   private async conferirUma(id: string, estado: EstadoDaSala, gravadoEm: number): Promise<void> {
-    const ocupada = estado === 'pronta' ? this.d.ocupada(id) : undefined;
-    if (ocupada) this.usou(id); // do envio ao fim
     const parada = () => this.agora() - Math.max(gravadoEm, this.usos.get(id) ?? 0);
     const limiteMs = this.d.prazos.encerrarAposDias * DIA_MS;
     if (parada() >= limiteMs && this.agora() >= Math.max(this.encerraDesde, this.tentarDeNovoEm.get(id) ?? 0)) {
-      this.tentarDeNovoEm.set(id, this.agora() + DIA_MS);
-      return this.d.salas.encerrarPorPrazo(id, async () => {
-        const gravado = (await this.lerUsos(id)).get(id);
-        return gravado !== undefined && this.agora() - Math.max(gravado, this.usos.get(id) ?? 0) >= limiteMs;
-      });
+      try {
+        return await this.d.salas.encerrarPorPrazo(id, async () => {
+          const gravado = (await this.lerUsos(id)).get(id);
+          return gravado !== undefined && this.agora() - Math.max(gravado, this.usos.get(id) ?? 0) >= limiteMs;
+        });
+      } catch (erro) {
+        this.tentarDeNovoEm.set(id, this.agora() + DIA_MS);
+        throw erro;
+      }
     }
-    // Sem saber se o agente está trabalhando, fica para o próximo minuto.
-    if (ocupada !== false || parada() < this.d.prazos.pausaAposMin * MINUTO_MS) return;
+    if (estado !== 'pronta' || parada() < this.d.prazos.pausaAposMin * MINUTO_MS) return;
+    if (this.d.ocupada(id) !== false && parada() < ADIAMENTO_MAXIMO_MS) return;
     const inicio = this.agora();
     await this.d.salas.pausar(id, () => (this.usos.get(id) ?? 0) >= inicio);
   }

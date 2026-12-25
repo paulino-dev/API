@@ -1,6 +1,7 @@
 import type { Projeto } from '../projetos/projetos.js';
 
-export type EstadoDaSala = 'criando' | 'pronta' | 'pausada' | 'falhou';
+// 'desligada': a VM parou, por exemplo com a workstation, e a aplicação não volta com ela. O disco continua inteiro.
+export type EstadoDaSala = 'criando' | 'pronta' | 'pausada' | 'desligada' | 'falhou';
 export type EtapaDaCriacao = 'vm' | 'codigo' | 'servicos' | 'aplicacao' | 'dados' | 'agente';
 
 export interface Sala {
@@ -39,9 +40,11 @@ export interface GerenteDeSalas {
   pausar(id: string): Promise<void>;  // só a 'pronta'
   // Só a 'pausada'. Termina com a aplicação respondendo; se falhar ou desistir, a sala continua pausada.
   retomar(id: string, desistir?: AbortSignal): Promise<SalaPronta>;
-  // O que mudou no código, em `destino`. `false` se a sala nunca ficou pronta. A pausada continua pausada.
-  guardarAlteracoes(id: string, destino: string): Promise<boolean>;
+  // O que mudou no código, em `destino`. `false` se a sala nunca ficou pronta. A pausada continua pausada, e a desligada,
+  // desligada, a não ser que se desista: quem desiste vai destruir a sala.
+  guardarAlteracoes(id: string, destino: string, desistir?: AbortSignal): Promise<boolean>;
   destruir(id: string): Promise<void>; // não lança quando a sala já não existe
   endereco(id: string): Promise<Endereco | undefined>; // só para sala 'pronta'
+  arrumar(): Promise<void>;           // para de novo a VM da pausada, ou da desligada, que ficou ligada
   recuperar(): Promise<void>;         // na subida da plataforma; se falhar, a próxima consulta que der certo a refaz
 }

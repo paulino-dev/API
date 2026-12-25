@@ -1636,6 +1636,41 @@ describe('pausa', () => {
     expect([recusa, motivo]).toEqual([409, expect.stringContaining('pausada')]);
   });
 
+  it('desligada, a página e a tela dizem que é preciso encerrá-la, sem "Continuar" nem motivo técnico', async () => {
+    const { servidor, usos } = await montar({ estado: 'desligada' });
+    const MENSAGEM = 'Esta sala não pode mais ser retomada. Encerre-a para abrir outra.';
+    const { status, texto } = await pedir(servidor, '/clientes', { headers: { cookie: COOKIE, ...pagina } });
+    expect(status).toBe(503);
+    expect(texto).toContain(MENSAGEM);
+    expect(texto).toContain('<a href="/_plataforma/">');
+    expect(texto).toContain('data-estado="desligada"');
+    expect(texto).not.toMatch(/Continuar|<button/);
+    expect(await trocarBytes(servidor, upgrade('/ws', `Cookie: ${COOKIE}\r\n`))).toMatch(/^HTTP\/1\.1 503 /);
+    expect(JSON.parse((await pedir(servidor, SAUDE)).texto)).toEqual({ pronta: false, desligada: true });
+    expect(JSON.parse((await pedir(servidor, API)).texto)).toMatchObject({ estado: 'desligada' });
+    for (const [caminho, corpo] of [[RETOMAR], [`${API}/chat?sala=${ID}`, '{"texto":"oi"}']] as const) {
+      const recusa = await postar(servidor, caminho, corpo);
+      expect([recusa.status, JSON.parse(recusa.texto)]).toEqual([409, { erro: MENSAGEM }]);
+    }
+    expect(usos).toHaveLength(2);
+    expect((await pedir(servidor, DA_SALA, { method: 'DELETE' })).status).toBe(204);
+  });
+
+  it('a navegação que parte da pessoa conta como uso; a recarga automática, a de quem não é dono e a sem sessão, não', async () => {
+    const { gerente, servidor, usos } = await montar();
+    gerente.destino = await subirAplicacao();
+    const deu = { 'sec-fetch-user': '?1', 'sec-fetch-mode': 'navigate', ...pagina };
+    const bia = await novoCliente('bia');
+    const deBia = await novoToken(bia.id);
+    await banco.consultar('UPDATE sessoes SET sala_ativa = $2 WHERE usuario_id = $1', [bia.id, ID]);
+    await pedir(servidor, '/clientes', { headers: { cookie: COOKIE, ...pagina, 'sec-fetch-mode': 'navigate' } });
+    await pedir(servidor, '/clientes', { headers: { cookie: `plataforma_sessao=${deBia}`, ...deu } });
+    await pedir(servidor, '/clientes', { headers: deu });
+    expect(usos).toEqual([]);
+    await pedir(servidor, '/clientes', { headers: { cookie: COOKIE, ...deu } });
+    expect(usos).toEqual([ID]);
+  });
+
   it('a página da aplicação diz ao preview de que sala ela é', async () => {
     const aplicacao = await subirAplicacao((_req, res) => res.setHeader('content-type', 'text/html').end('<head></head>'));
     const servidor = await subir(new GerenteFalso([novaSala()], aplicacao));

@@ -8,6 +8,7 @@ export interface DependenciasDoChat {
   pastaDeDados: string;
   conectar: (sala: Sala, endereco: Endereco) => ClienteDoAgente;
   contas: Pick<Portao, 'conta' | 'fecharConta'>;
+  usou?: (salaId: string) => void; // um pedido enviado daqui foi aceito, ou terminou
   limiteDoHistorico?: number; // por sala, em bytes
   esperaDaReposicaoMs?: number;
 }
@@ -47,6 +48,9 @@ interface Conversa {
   conectado: boolean;
   conectadoDesde: number;
   ocupada: boolean; // chegou um `pedido` cujo `fim` ainda não chegou
+  enviados: number; // pedidos daqui cujo evento `pedido` ainda não chegou
+  aceitos: number; // os que o agente aceitou e cujo `fim` ainda não contou como uso
+  daqui: boolean; // o que está em andamento é um deles
   atividade?: EventoPassageiro;
   parcial?: EventoPassageiro;
 }
@@ -70,7 +74,15 @@ export class Chat {
     const conta = conversa && (await this.d.contas.conta(sala.id));
     if (!conta) return 'indisponivel';
     const saldoUsd = conta.tetoUsd - conta.gastoUsd;
-    return saldoUsd < MENOR_SALDO_USD ? 'teto' : conversa.cliente.pedir(texto, saldoUsd);
+    if (saldoUsd < MENOR_SALDO_USD) return 'teto';
+    conversa.enviados++; // antes: o evento pode chegar antes da resposta
+    const resposta = await conversa.cliente.pedir(texto, saldoUsd);
+    if (resposta === 'aceito') {
+      conversa.aceitos++;
+      this.d.usou?.(sala.id);
+    } else if (conversa.enviados > 0) conversa.enviados--;
+    else conversa.daqui = false;
+    return resposta;
   }
 
   /** Lança se o serviço não confirmar. */
@@ -150,6 +162,7 @@ export class Chat {
       const historico = new Historico(this.d.pastaDeDados, sala.id, this.d.limiteDoHistorico);
       conversa = {
         endereco, cliente, parar: () => {}, fila: [], historico, telas: new Set(), conectado: false, conectadoDesde: 0,
+        enviados: 0, aceitos: 0, daqui: false,
         ocupada: historico.eventos.findLast(({ tipo }) => tipo === 'pedido' || tipo === 'fim')?.tipo === 'pedido',
         recebido: historico.ultimo,
         gastoUsd: historico.eventos.findLast((evento) => evento.tipo === 'fim')?.custoDaSalaUsd ?? 0,
@@ -174,7 +187,7 @@ export class Chat {
         if (!('n' in evento)) return this.enfileirar(conversa, evento);
         if (evento.n > conversa.recebido) {
           conversa.recebido = evento.n;
-          if (evento.tipo === 'pedido' || evento.tipo === 'fim') conversa.ocupada = evento.tipo === 'pedido';
+          this.anotarAndamento(salaId, conversa, evento);
           return this.guardar(salaId, conversa, evento);
         }
         // O serviço só manda o que vem depois do último: ele perdeu os dados e recomeçou a contagem.
@@ -184,6 +197,22 @@ export class Chat {
         avisou = true;
       },
     });
+  }
+
+  /** Os eventos vêm da VM, que pode inventá-los: só o `fim` de um pedido enviado daqui conta como uso, e uma vez. */
+  private anotarAndamento(salaId: string, conversa: Conversa, { tipo }: EventoGuardado): void {
+    if (tipo === 'pedido') {
+      conversa.ocupada = true;
+      conversa.daqui = conversa.enviados > 0;
+      if (conversa.daqui) conversa.enviados--;
+    } else if (tipo === 'fim') {
+      conversa.ocupada = false;
+      if (conversa.daqui && conversa.aceitos > 0) {
+        conversa.aceitos--;
+        this.d.usou?.(salaId);
+      }
+      conversa.daqui = false;
+    }
   }
 
   /** Os valores de custo do agente vêm de dentro da VM: valem os do portão, que é quem conta o gasto. */

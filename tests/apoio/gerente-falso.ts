@@ -17,6 +17,7 @@ export class GerenteFalso implements GerenteDeSalas {
   destruidas: string[] = [];
   pausadas: string[] = [];
   retomadas: string[] = [];
+  arrumacoes = 0;
   guardadas: { id: string; destino: string }[] = [];
   ocupantesSemSala: string[] = [];
   imagens = ['demo'];
@@ -43,8 +44,8 @@ export class GerenteFalso implements GerenteDeSalas {
     const { sala, endereco, prontidao } = this.panorama(this.salas).salas.find((item) => item.sala.id === id)!;
     return { sala, endereco: endereco!, prontidao: prontidao! };
   }
-  async guardarAlteracoes(id: string, destino: string) {
-    if (!['pronta', 'pausada'].includes(this.salas.find((sala) => sala.id === id)?.estado ?? '')) return false;
+  async guardarAlteracoes(id: string, destino: string, _desistir?: AbortSignal): Promise<boolean> {
+    if (!['pronta', 'pausada', 'desligada'].includes(this.salas.find((sala) => sala.id === id)?.estado ?? '')) return false;
     this.guardadas.push({ id, destino });
     return true;
   }
@@ -76,5 +77,6 @@ export class GerenteFalso implements GerenteDeSalas {
   async endereco(id: string) {
     return (await this.consultar()).salas.find(({ sala }) => sala.id === id)?.endereco;
   }
+  async arrumar() { this.arrumacoes++; }
   async recuperar() {}
 }

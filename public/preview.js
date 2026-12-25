@@ -78,8 +78,8 @@ function sairDaSala() {
   location.reload();
 }
 
-/** Numa aba própria, a plataforma põe no lugar a página com o botão de continuar. Dentro da sala, a tela dela já o mostra. */
-function aoPausar() {
+/** Numa aba própria, a plataforma põe no lugar a página que diz o que fazer. Dentro da sala, a tela dela já o mostra. */
+function aoParar() {
   esconderAviso();
   if (window.parent === window) location.reload();
 }
@@ -94,11 +94,11 @@ async function acompanhar() {
   if (document.hidden || consultando || bloqueada) return;
   consultando = true;
   const anterior = saude;
-  const { pronta, pausada } = await consultarSaude();
+  const { pronta, pausada, desligada } = await consultarSaude();
   consultando = false;
   if (bloqueada) return;
-  if (pausada) {
-    aoPausar();
+  if (pausada || desligada) {
+    aoParar();
     return agendar();
   }
   saude = avaliarConsulta(anterior, pronta);
