@@ -118,7 +118,24 @@ describe('requisição repassada', () => {
   });
 
   it('repassa o authorization, que é da aplicação', async () => {
-    expect(await cabecalhosRecebidos({ authorization: 'Bearer abc' })).toMatchObject({ authorization: 'Bearer abc' });
+    for (const authorization of ['Bearer abc', 'bearer Basic', 'Basico abc', 'Negotiate Basic abc']) {
+      expect(await cabecalhosRecebidos({ authorization })).toMatchObject({ authorization });
+    }
+  });
+
+  it('menos o Basic, em qualquer cópia: pode ser o login antigo da plataforma, que o navegador guardou', async () => {
+    const copias = [
+      'Authorization: Basic YTpi', 'authorization:  \t bASIC YTpi', 'AUTHORIZATION: Basic\tYTpi', 'Authorization: Basic',
+      'Authorization: Bearer abc', 'Authorization: Basic YTpi',
+    ].join('\r\n');
+    const recebidos: string[][] = [];
+    const servidor = http.createServer((req, res) => { recebidos.push(req.rawHeaders); res.end(); });
+    servidor.on('upgrade', (req, socket) => { recebidos.push(req.rawHeaders); socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); });
+    const proxy = await subirProxy(await escutar(servidor));
+    await trocarBytes(proxy, `GET / HTTP/1.1\r\nHost: sala\r\nConnection: close\r\n${copias}\r\n\r\n`);
+    await trocarBytes(proxy, PEDIDO_DE_UPGRADE.replace('\r\n\r\n', `\r\n${copias}\r\n\r\n`));
+    const autorizacoes = recebidos.map((brutos) => brutos.filter((_, i) => brutos[i - 1]?.toLowerCase() === 'authorization' && i % 2));
+    expect(autorizacoes).toEqual([['Bearer abc'], ['Bearer abc']]);
   });
 
   it.each([

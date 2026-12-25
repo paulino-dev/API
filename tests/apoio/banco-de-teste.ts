@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
-import { conectar } from '../../src/banco/banco.js';
+import { conectar, type Banco } from '../../src/banco/banco.js';
+import type { Sessoes } from '../../src/usuarios/sessoes.js';
 
 export interface EsquemaDeTeste {
   url: string;                        // abrirBanco(url) trabalha só dentro do esquema
@@ -16,6 +17,14 @@ export async function criarEsquemaDeTeste(): Promise<EsquemaDeTeste> {
   const url = new URL(principal);
   url.searchParams.set('options', `-c search_path=${esquema}`);
   return { url: url.href, apagar: () => executar(principal, `DROP SCHEMA ${esquema} CASCADE`) };
+}
+
+/** Uma sessão sem passar pelo login, que custa caro. */
+export async function abrirSessao(banco: Banco, sessoes: Sessoes, usuarioId: string): Promise<string> {
+  const [linha] = await banco.consultar<{ resumo: string }>(
+    'SELECT resumo_da_senha AS resumo FROM usuarios WHERE id = $1', [usuarioId],
+  );
+  return (await sessoes.abrir(usuarioId, linha!.resumo))!;
 }
 
 async function executar(url: string, sql: string): Promise<void> {

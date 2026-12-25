@@ -9,7 +9,7 @@ import type { Configuracao } from './config.js';
 import { LimiteDeTentativas } from './limite-de-tentativas.js';
 import { aceitaHtml, criarProxy } from './proxy/proxy.js';
 import { responderJson } from './resposta-json.js';
-import { rotasDaSessao, tokenDe, type Acesso } from './rotas/sessao.js';
+import { rotasDaSessao, tokensDe, type Acesso } from './rotas/sessao.js';
 import { ErroDeSalaExistente, type Endereco, type GerenteDeSalas, type Sala, type SalaComEndereco } from './salas/gerente.js';
 import type { Sessoes } from './usuarios/sessoes.js';
 import type { Usuarios } from './usuarios/usuarios.js';
@@ -145,12 +145,16 @@ export function criarServidor(d: DependenciasDoServidor): Server {
    * duas deixaria aberto o WebSocket, ou a conexão de eventos, que está começando.
    */
   async function identificar(req: IncomingMessage, conexao: ServerResponse | Duplex): Promise<Acesso | undefined> {
-    const token = tokenDe(req);
-    if (!token) return undefined;
-    const queda = new AbortController();
-    conexao.once('close', d.sessoes.aoCair(token, () => queda.abort()));
-    const sessao = await d.sessoes.obter(token);
-    return sessao && !queda.signal.aborted ? { sessao, token, queda: queda.signal } : undefined;
+    const candidatos = tokensDe(req).map((token) => {
+      const queda = new AbortController();
+      return { token, queda: queda.signal, desistir: d.sessoes.aoCair(token, () => queda.abort()) };
+    });
+    conexao.once('close', () => { for (const { desistir } of candidatos) desistir(); });
+    for (const { token, queda } of candidatos) {
+      const sessao = await d.sessoes.obter(token);
+      if (sessao && !queda.aborted) return { sessao, token, queda };
+    }
+    return undefined;
   }
 
   /** Só páginas vão para a tela de entrada: num pedido de dados, o HTML dela seria tomado pela resposta. */

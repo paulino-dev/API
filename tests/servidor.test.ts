@@ -17,7 +17,7 @@ import { ErroDeSalaExistente, type Endereco, type GerenteDeSalas, type Sala, typ
 import { criarServidor, type DependenciasDoServidor } from '../src/servidor.js';
 import { Sessoes } from '../src/usuarios/sessoes.js';
 import { Usuarios, type Usuario } from '../src/usuarios/usuarios.js';
-import { criarEsquemaDeTeste, type EsquemaDeTeste } from './apoio/banco-de-teste.js';
+import { abrirSessao, criarEsquemaDeTeste, type EsquemaDeTeste } from './apoio/banco-de-teste.js';
 import { ConversaFalsa, pedido as eventoDePedido, subirServico, TOKEN } from './apoio/servico-falso.js';
 
 const configuracao: Configuracao = {
@@ -55,7 +55,8 @@ afterAll(async () => {
   await banco?.fechar();
   await esquema?.apagar();
 });
-const novoCookie = async (id = ana.id) => `plataforma_sessao=${await sessoes.abrir(id)}`;
+const INVENTADO = `plataforma_sessao=${'x'.repeat(43)}`; // com a forma de um token
+const novoCookie = async (id = ana.id) => `plataforma_sessao=${await abrirSessao(banco, sessoes, id)}`;
 
 function novaSala(campos: Partial<Sala> = {}): Sala {
   return {
@@ -184,7 +185,7 @@ const entrar = (servidor: Endereco, dados: unknown, headers: http.OutgoingHttpHe
   pedir(servidor, SESSAO, { method: 'POST', headers }, typeof dados === 'string' ? dados : JSON.stringify(dados));
 
 describe('sem sessão', () => {
-  const invalidos = () => [undefined, 'plataforma_sessao=', 'plataforma_sessao=inventado', `outro=1; x${COOKIE}`];
+  const invalidos = () => [undefined, 'plataforma_sessao=', 'plataforma_sessao=inventado', INVENTADO, `outro=1; x${COOKIE}`];
 
   it('a página vai para a entrada, com o caminho de volta', async () => {
     const gerente = new GerenteFalso([novaSala()], await subirAplicacao());
@@ -292,6 +293,45 @@ describe('sessão', () => {
     }
   });
 
+  it('senha trocada, ou usuário desativado, logo depois da conferência: a mesma resposta, e conta como falha', async () => {
+    const bruno = await usuarios.criar({ nome: 'Bruno', email: 'bruno@exemplo.com', senha: ANA.senha, papel: 'cliente' });
+    const autenticar = usuarios.autenticar.bind(usuarios);
+    for (const mudanca of [{ senha: 'uma senha nova' }, { senha: ANA.senha, ativo: false }]) {
+      const servidor = await subir(undefined, undefined, undefined, { limite: new LimiteDeTentativas(1) });
+      vi.spyOn(usuarios, 'autenticar').mockImplementationOnce(async (...credenciais) => {
+        const conferido = await autenticar(...credenciais);
+        await usuarios.alterar(bruno.id, mudanca);
+        return conferido;
+      });
+      const { status, cabecalhos, texto } = await entrar(servidor, { email: bruno.email, senha: ANA.senha });
+      expect({ status, texto }).toEqual({ status: 401, texto: '{"erro":"E-mail ou senha incorretos."}' });
+      expect(cabecalhos).not.toHaveProperty('set-cookie');
+      expect(await banco.consultar('SELECT 1 FROM sessoes WHERE usuario_id = $1', [bruno.id])).toEqual([]);
+      expect((await entrar(servidor, ANA)).status).toBe(429);
+      await usuarios.alterar(bruno.id, { senha: ANA.senha, ativo: true });
+    }
+  });
+
+  it('cópias inválidas do cookie não prendem a pessoa fora, e sair encerra a que valia', async () => {
+    const servidor = await subir(new GerenteFalso([novaSala()], await subirAplicacao()));
+    const cookie = await novoCookie();
+    const falso = (letra: string) => `plataforma_sessao=${letra.repeat(43)}`;
+    const headers = { cookie: ['plataforma_sessao=x', 'plataforma_sessao=', falso('a'), falso('a'), falso('b'), cookie, falso('c')].join('; ') };
+    expect((await pedir(servidor, SESSAO, { headers })).status).toBe(200);
+    expect((await pedir(servidor, '/x', { headers })).texto).toBe('app GET /x');
+    const recusa = await trocarBytes(servidor, upgrade('/_plataforma/ws', `Cookie: ${headers.cookie}\r\n`));
+    expect(recusa).toMatch(/^HTTP\/1\.1 404 /); // passou pela sessão
+    expect((await pedir(servidor, SESSAO, { method: 'DELETE', headers })).status).toBe(204);
+    expect((await pedir(servidor, SESSAO, { headers: { cookie } })).status).toBe(401);
+  });
+
+  it('um cabeçalho cheio de cópias não vira muitas consultas', async () => {
+    const obter = vi.spyOn(sessoes, 'obter');
+    const muitas = Array.from({ length: 100 }, (_, i) => `plataforma_sessao=${String(i).padStart(43, 'a')}`).join('; ');
+    expect((await pedir(await subir(), SESSAO, { headers: { cookie: muitas } })).status).toBe(401);
+    expect(obter).toHaveBeenCalledTimes(5);
+  });
+
   it('pedido malformado, grande demais ou de outro site não chega a conferir a senha', async () => {
     const autenticar = vi.spyOn(usuarios, 'autenticar');
     const servidor = await subir();
@@ -355,7 +395,7 @@ describe('sessão que cai durante o uso', () => {
 
   it('a que cai logo depois de ser consultada não deixa o WebSocket abrir', async () => {
     const servidor = await subirComAplicacaoAberta();
-    const token = await sessoes.abrir(ana.id);
+    const token = await abrirSessao(banco, sessoes, ana.id);
     const obter = sessoes.obter.bind(sessoes);
     vi.spyOn(sessoes, 'obter').mockImplementationOnce(async (dela) => {
       const sessao = await obter(dela);
@@ -370,7 +410,7 @@ describe('sessão que cai durante o uso', () => {
     const servidor = await subir(gerente);
     const pendente = Promise.withResolvers<SalaComEndereco[]>();
     const consulta = vi.spyOn(gerente, 'listarComEndereco').mockReturnValueOnce(pendente.promise);
-    const token = await sessoes.abrir(ana.id);
+    const token = await abrirSessao(banco, sessoes, ana.id);
     const resposta = trocarBytes(servidor, upgrade('/ws', `Cookie: plataforma_sessao=${token}\r\n`));
     await vi.waitFor(() => expect(consulta).toHaveBeenCalledOnce());
     await sessoes.encerrar(token);
@@ -390,7 +430,7 @@ describe('sessão que cai durante o uso', () => {
     const servidor = await subir(new GerenteFalso([novaSala()], await subirAplicacao()));
     for (const caminho of ['/x', API, '/_plataforma/nada']) await pedir(servidor, caminho);
     await trocarBytes(servidor, upgrade('/_plataforma/ws', `Cookie: ${COOKIE}\r\n`));
-    await trocarBytes(servidor, upgrade('/ws', 'Cookie: plataforma_sessao=inventado\r\n'));
+    await trocarBytes(servidor, upgrade('/ws', `Cookie: ${INVENTADO}\r\n`));
     await vi.waitFor(() => expect(abertos).toBe(0));
   });
 });
@@ -1069,7 +1109,7 @@ describe('chat', () => {
 
   it('o SSE termina quando a sessão cai, e só o dela', async () => {
     const { conversa, servidor } = await montar();
-    const token = await sessoes.abrir(ana.id);
+    const token = await abrirSessao(banco, sessoes, ana.id);
     const [dela, outra] = [await abrir(servidor, EVENTOS, { cookie: `plataforma_sessao=${token}` }), await abrir(servidor)];
     await sessoes.encerrar(token);
     await vi.waitFor(() => expect(dela.terminou).toBe(true));
@@ -1085,7 +1125,7 @@ describe('chat', () => {
     ] as const) {
       const pendente = Promise.withResolvers<SalaComEndereco[]>();
       const consulta = vi.spyOn(gerente, 'listarComEndereco').mockReturnValue(pendente.promise);
-      const token = await sessoes.abrir(ana.id);
+      const token = await abrirSessao(banco, sessoes, ana.id);
       const outra = caminho.replace(novaSala().id, id); // não está na memória: consulta de novo
       const resposta = pedir(servidor, outra, { method, headers: { cookie: `plataforma_sessao=${token}` } }, corpo);
       await vi.waitFor(() => expect(consulta).toHaveBeenCalled());

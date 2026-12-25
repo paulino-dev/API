@@ -12,17 +12,17 @@ describe('LimiteDeTentativas', () => {
   it('bloqueia só a origem que falhou 10 vezes, até a janela de 5 minutos passar', () => {
     const { limite, relogio, falhar } = montar();
     falhar('a', 9);
-    expect(limite.bloqueado('a')).toBe(false);
+    expect(limite.segundosDeEspera('a')).toBe(0);
     relogio.agora += 60_000;
     falhar('a', 1);
-    expect(limite.bloqueado('a')).toBe(true);
-    expect(limite.bloqueado('b')).toBe(false);
+    expect(limite.segundosDeEspera('a')).toBeGreaterThan(0);
+    expect(limite.segundosDeEspera('b')).toBe(0);
     expect(limite.segundosDeEspera('a')).toBe(240);
     relogio.agora += 239_999;
-    expect(limite.bloqueado('a')).toBe(true);
+    expect(limite.segundosDeEspera('a')).toBeGreaterThan(0);
     expect(limite.segundosDeEspera('a')).toBe(1);
     relogio.agora += 1;
-    expect(limite.bloqueado('a')).toBe(false);
+    expect(limite.segundosDeEspera('a')).toBe(0);
     expect(limite.segundosDeEspera('a')).toBe(0);
   });
 
@@ -31,16 +31,16 @@ describe('LimiteDeTentativas', () => {
     falhar('a', 9);
     limite.acertou('a');
     falhar('a', 9);
-    expect(limite.bloqueado('a')).toBe(false);
+    expect(limite.segundosDeEspera('a')).toBe(0);
   });
 
   it('desfazer tira uma falha só, a mais recente', () => {
     const { limite, falhar } = montar();
     falhar('a', 10);
     limite.desfazer('a');
-    expect(limite.bloqueado('a')).toBe(false);
+    expect(limite.segundosDeEspera('a')).toBe(0);
     falhar('a', 1);
-    expect(limite.bloqueado('a')).toBe(true);
+    expect(limite.segundosDeEspera('a')).toBeGreaterThan(0);
     limite.desfazer('b');
     limite.falhou('b');
     limite.desfazer('b');
@@ -54,17 +54,17 @@ describe('LimiteDeTentativas', () => {
     falhar('a', 1);
     relogio.agora += 50; // a primeira venceu
     falhar('a', 1);
-    expect(limite.bloqueado('a')).toBe(false);
+    expect(limite.segundosDeEspera('a')).toBe(0);
     falhar('a', 1);
-    expect(limite.bloqueado('a')).toBe(true);
+    expect(limite.segundosDeEspera('a')).toBeGreaterThan(0);
   });
 
   it('esquece as origens vencidas e nunca guarda mais de 10.000', () => {
     const { limite, relogio } = montar(1, 100);
     for (let i = 0; i < 10_050; i++) limite.falhou(`o${i}`);
     expect(limite.tamanho).toBe(10_000);
-    expect(limite.bloqueado('o0')).toBe(false);
-    expect(limite.bloqueado('o10049')).toBe(true);
+    expect(limite.segundosDeEspera('o0')).toBe(0);
+    expect(limite.segundosDeEspera('o10049')).toBeGreaterThan(0);
     relogio.agora += 100;
     limite.falhou('nova');
     expect(limite.tamanho).toBe(1);

@@ -14,10 +14,6 @@ export class LimiteDeTentativas {
     private readonly agora: () => number = () => performance.now(),
   ) {}
 
-  bloqueado(origem: string): boolean {
-    return this.recentes(origem).length >= this.maximo;
-  }
-
   /** Quanto falta para a origem poder tentar de novo; 0 se já pode. */
   segundosDeEspera(origem: string): number {
     const recentes = this.recentes(origem);

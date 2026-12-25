@@ -19,6 +19,9 @@ const MINIMO_DA_SENHA = 10;
 const MAXIMO_DA_SENHA = 200;
 const JA_EXISTE = '23505'; // unique_violation
 
+/** O resumo só vai do login para `Sessoes.abrir`, que confere se a senha ainda é a mesma. Nunca em resposta nem em log. */
+export interface Conferido { usuario: Usuario; resumo: string }
+
 /** Dados que quem cadastra precisa corrigir; a mensagem pode ir para a tela. */
 export class ErroDeUsuario extends Error {}
 
@@ -43,24 +46,19 @@ export class Usuarios {
   }
 
   /** Quem não existe gasta o mesmo tempo de uma senha errada: a demora não diz quais e-mails têm cadastro. */
-  async autenticar(email: string, senha: string): Promise<Usuario | undefined> {
+  async autenticar(email: string, senha: string): Promise<Conferido | undefined> {
     const procurado = normalizarEmail(email);
     const [guardado] = emailValido(procurado)
-      ? await this.banco.consultar<{ id: string; resumo: string }>(
-          'SELECT id, resumo_da_senha AS resumo FROM usuarios WHERE lower(email) = $1', [procurado],
+      ? await this.banco.consultar<Usuario & { resumo: string }>(
+          `SELECT ${COLUNAS_DO_USUARIO}, resumo_da_senha AS resumo FROM usuarios WHERE lower(email) = $1`, [procurado],
         )
       : [];
     if (!guardado) {
       await resumirSenha(senha);
       return undefined;
     }
-    if (!(await conferirSenha(senha, guardado.resumo))) return undefined;
-    // A conferência demora: a senha pode ter sido trocada, ou o usuário desativado, enquanto isso.
-    const [usuario] = await this.banco.consultar<Usuario>(
-      `SELECT ${COLUNAS_DO_USUARIO} FROM usuarios WHERE id = $1 AND resumo_da_senha = $2 AND ativo`,
-      [guardado.id, guardado.resumo],
-    );
-    return usuario;
+    const { resumo, ...usuario } = guardado;
+    return (await conferirSenha(senha, resumo)) && usuario.ativo ? { usuario, resumo } : undefined;
   }
 
   /** Senha nova, ou desativar, derruba as sessões do usuário. */

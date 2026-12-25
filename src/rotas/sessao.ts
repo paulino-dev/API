@@ -4,10 +4,13 @@ import { eObjeto } from '../json.js';
 import { origemDe, type LimiteDeTentativas } from '../limite-de-tentativas.js';
 import { responderJson } from '../resposta-json.js';
 import { COOKIE_DA_SESSAO, type Sessao, type Sessoes } from '../usuarios/sessoes.js';
-import { LIMITE_DO_EMAIL, normalizarEmail, type Usuario, type Usuarios } from '../usuarios/usuarios.js';
+import { LIMITE_DO_EMAIL, normalizarEmail, type Conferido, type Usuario, type Usuarios } from '../usuarios/usuarios.js';
 
 // Quem decide se a sessão vale é o banco. Com 7 dias também no cookie, ele teria de ser reenviado a cada renovação.
 const VALIDADE_DO_COOKIE_S = 400 * 24 * 60 * 60; // o máximo que os navegadores aceitam
+
+const FORMATO_DO_TOKEN = /^[\w-]{43}$/; // 32 bytes em base64url
+const LIMITE_DE_COPIAS = 5;
 
 /** Quem está pedindo. `queda` avisa se a sessão cair durante o pedido. */
 export interface Acesso { sessao: Sessao; token: string; queda: AbortSignal }
@@ -47,38 +50,45 @@ export function rotasDaSessao(d: DependenciasDaSessao, req: IncomingMessage, res
         // Conta antes de conferir, o que demora: senão, muitas tentativas simultâneas passariam juntas pelo limite.
         limite.falhou(porOrigem);
         limite.falhou(porEmail);
-        let usuario: Usuario | undefined;
+        let conferido: Conferido | undefined;
+        let token: string | undefined;
         try {
-          usuario = await d.usuarios.autenticar(credenciais.email, credenciais.senha);
+          conferido = await d.usuarios.autenticar(credenciais.email, credenciais.senha);
+          token = conferido && (await d.sessoes.abrir(conferido.usuario.id, conferido.resumo));
         } catch (erro) {
           limite.desfazer(porOrigem);
           limite.desfazer(porEmail);
           throw erro;
         }
-        if (!usuario) return recusar(401, 'E-mail ou senha incorretos.');
+        if (!conferido || !token) return recusar(401, 'E-mail ou senha incorretos.');
         // As outras falhas da origem continuam: quem tem uma conta não pode zerá-las para testar as dos outros.
         limite.desfazer(porOrigem);
         limite.acertou(porEmail);
 
-        const token = await d.sessoes.abrir(usuario.id);
-        const anterior = tokenDe(req);
-        if (anterior) await d.sessoes.encerrar(anterior); // o navegador vai esquecê-la
-        responderJson(res, 200, paraTela(usuario), { 'Set-Cookie': montarCookie(req, token, VALIDADE_DO_COOKIE_S) });
+        for (const anterior of tokensDe(req)) await d.sessoes.encerrar(anterior); // o navegador vai esquecê-la
+        responderJson(res, 200, paraTela(conferido.usuario), { 'Set-Cookie': montarCookie(req, token, VALIDADE_DO_COOKIE_S) });
       },
       async DELETE() {
-        await d.sessoes.encerrar(d.acesso!.token);
+        // Todas as cópias: a que sobrasse valendo manteria a pessoa dentro.
+        for (const token of tokensDe(req)) await d.sessoes.encerrar(token);
         res.writeHead(204, { 'Set-Cookie': montarCookie(req, '', 0) }).end();
       },
     },
   };
 }
 
-export function tokenDe({ headers }: IncomingMessage): string | undefined {
+/**
+ * O JavaScript da aplicação pode criar cópias do cookie em outros caminhos, e o navegador manda todas: só o banco diz
+ * qual vale. O que não tem forma de token nem conta para o limite.
+ */
+export function tokensDe({ headers }: IncomingMessage): string[] {
+  const tokens = new Set<string>();
   for (const cookie of (headers.cookie ?? '').split(';')) {
-    const [nome, valor] = cookie.split('=');
-    if (nome!.trim() === COOKIE_DA_SESSAO && valor?.trim()) return valor.trim();
+    const [nome, valor = ''] = cookie.split('=').map((parte) => parte.trim());
+    if (nome === COOKIE_DA_SESSAO && FORMATO_DO_TOKEN.test(valor)) tokens.add(valor);
+    if (tokens.size === LIMITE_DE_COPIAS) break; // cada uma é uma consulta ao banco
   }
-  return undefined;
+  return [...tokens];
 }
 
 /** Dá para confiar em X-Forwarded-Proto porque a plataforma só escuta em 127.0.0.1: de fora, só se chega pelo túnel. */

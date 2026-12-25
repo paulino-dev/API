@@ -15,19 +15,21 @@ export class Sessoes {
 
   constructor(private readonly banco: Banco) {}
 
-  /** Devolve o token, que só o cookie guarda. */
-  async abrir(usuarioId: string): Promise<string> {
+  /**
+   * Devolve o token, que só o cookie guarda, ou `undefined` se a senha conferida no login já não é a do usuário, ou se
+   * ele foi desativado enquanto isso.
+   */
+  async abrir(usuarioId: string, resumoDaSenha: string): Promise<string | undefined> {
     const token = randomBytes(32).toString('base64url');
     await this.banco.consultar('DELETE FROM sessoes WHERE vence_em <= now()');
-    // FOR SHARE espera uma alteração do usuário em andamento e vê o resultado dela: quem está sendo desativado não entra.
+    // FOR SHARE espera uma alteração do usuário em andamento e vê o resultado dela.
     const abertas = await this.banco.consultar(
       `INSERT INTO sessoes (resumo_do_token, usuario_id, vence_em)
-       SELECT $1, id, now() + ${VALIDADE} FROM usuarios WHERE id = $2 AND ativo FOR SHARE
+       SELECT $1, id, now() + ${VALIDADE} FROM usuarios WHERE id = $2 AND resumo_da_senha = $3 AND ativo FOR SHARE
        RETURNING usuario_id`,
-      [resumir(token), usuarioId],
+      [resumir(token), usuarioId, resumoDaSenha],
     );
-    if (abertas.length === 0) throw new Error('A sessão não foi aberta: o usuário não existe ou está desativado.');
-    return token;
+    return abertas.length > 0 ? token : undefined;
   }
 
   async obter(token: string): Promise<Sessao | undefined> {

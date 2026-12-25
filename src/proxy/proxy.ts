@@ -276,7 +276,7 @@ function cabecalhosDoPedido(req: IncomingMessage): Cabecalhos {
   const { host = 'localhost', 'x-forwarded-for': origem, 'x-forwarded-proto': protocolo, 'x-forwarded-host': hostPublico } = req.headers;
   // `expect` fica de fora porque o servidor da plataforma já respondeu o 100-continue. A validação do cache, porque
   // o ASP.NET em desenvolvimento a compara com o arquivo da compilação: diria "não mudou" de um CSS que mudou.
-  const mantidos = sem(semCookieDaSessao(semCabecalhosDeConexao(req)), [
+  const mantidos = sem(semCredenciaisDaPlataforma(semCabecalhosDeConexao(req)), [
     'host', 'accept-encoding', 'expect', 'x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host',
     ...(eLeitura(req) ? ['if-none-match', 'if-modified-since'] : []),
   ]);
@@ -290,11 +290,15 @@ function cabecalhosDoPedido(req: IncomingMessage): Cabecalhos {
   ];
 }
 
-/** A sessão da plataforma não chega ao código da sala, que não é confiável. */
-function semCookieDaSessao(cabecalhos: Cabecalhos): Cabecalhos {
+/**
+ * O que dá acesso à plataforma não chega ao código da sala, que não é confiável: o cookie da sessão e o Basic, que o
+ * navegador de quem entrou antes de haver sessão ainda manda sozinho, com uma senha que pode ser a de hoje.
+ */
+function semCredenciaisDaPlataforma(cabecalhos: Cabecalhos): Cabecalhos {
   const mantidos: Cabecalhos = [];
   for (let i = 0; i < cabecalhos.length; i += 2) {
     const [nome, valor] = [cabecalhos[i]!, cabecalhos[i + 1]!];
+    if (nome.toLowerCase() === 'authorization' && /^\s*basic(\s|$)/i.test(valor)) continue;
     if (nome.toLowerCase() !== 'cookie' || !valor.includes(COOKIE_DA_SESSAO)) {
       mantidos.push(nome, valor);
       continue;
