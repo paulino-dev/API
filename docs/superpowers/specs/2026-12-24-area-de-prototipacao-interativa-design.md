@@ -27,13 +27,13 @@ O ganho esperado é o cliente decidir olhando para a tela, e a equipe receber pe
 ### Não-objetivos do MVP
 
 - **Uso por clientes reais.** Ficam de fora: consentimento e prazo de guarda das conversas (LGPD), backup do banco da plataforma, recuperação depois de reinício da workstation, redefinição de senha e proteção contra uso mal-intencionado. **[decisão]**
-- Outras stacks além da do primeiro projeto. O desenho precisa permitir, mas só uma será entregue. **[decisão]**
+- ~~Outras stacks além da do primeiro projeto.~~ Em 25/12/2026 passou a ser objetivo, a partir da fatia 4: ver o [desenho dela](2026-12-25-fatia-4-conhecimento-e-preparo-design.md). **[decisão]**
 - Abertura rápida de sala por snapshot ou cache (issue #1 do repositório `paulino-dev/API`), exceto os pacotes e a primeira compilação, que passam a vir na imagem base. **[decisão]** A exceção entrou em 24/12/2026, na fatia 2: as medições da fatia 1 mostraram que cerca de 75% da espera estava aí.
 - Memória com busca semântica e banco vetorial (issue #2). **[decisão]**
 - Outras LLMs além da Anthropic. **[decisão]**
 - Mais de uma pessoa na mesma sala ao mesmo tempo. **[proposta]**
 - Aplicações que não sejam web. **[proposta]**
-- O agente publicar branch ou pull request no repositório do projeto. A chave do GitHub só lê o código e cria issues. **[decisão]**
+- O agente publicar pull request no repositório do projeto. **[decisão]** Em 25/12/2026, a branch com as alterações da sala passou a ser objetivo: quem a envia é a plataforma, quando a chave do GitHub permite gravar ([fatia 4](2026-12-25-fatia-4-conhecimento-e-preparo-design.md)). **[decisão]**
 
 ### Anti-objetivos
 
@@ -331,7 +331,7 @@ Seis fatias, cada uma utilizável e verificável sozinha. **[proposta]**
 **Ponto de validação.** Aqui o dono do produto decide se a solução é viável, com base no que viu: o tempo para a sala abrir, o tempo de cada alteração, a qualidade do que o agente faz e o custo por sala. As fatias seguintes só começam depois dessa decisão. Nas fatias 1 e 2 não há login nem cadastro: o projeto, as chaves e um único usuário vêm de configuração.
 
 3. **Plataforma.** Login, administrador, projetos, clientes, chaves cifradas, portão da LLM, ciclo de vida da sala e teto de gasto.
-4. **Observações.** Gravação com branch e commit e entrega às salas novas.
+4. **Conhecimento, preparo e branch da sala.** O conhecimento do produto e o técnico, o projeto que a plataforma aprende a rodar no cadastro e a branch com as alterações da sala. O [desenho da fatia 4](2026-12-25-fatia-4-conhecimento-e-preparo-design.md) substitui, no que divergir, as seções 5.3 e 5.9. **[decisão]** Serviços sem tela e programas Windows vêm depois, nesta ordem.
 5. **Pontos definidos e issues.**
 6. **Dados.** Escolha entre vazio e fictício, inserção pelos três caminhos, apontar e pedir, fluxo na tela.
 

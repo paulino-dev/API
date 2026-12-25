@@ -1,6 +1,6 @@
 # Fatia 4: conhecimento, preparo do projeto e branch da sala — desenho
 
-Data: 25/12/2026. Estado: aguardando aprovação do dono do produto.
+Data: 25/12/2026. Estado: aprovado pelo dono do produto em 25/12/2026.
 
 Complementa o [desenho do MVP](2026-12-24-area-de-prototipacao-interativa-design.md). Onde os dois divergirem, vale este. **[decisão]** é o que o dono do produto disse; **[proposta]** é escolha de quem escreveu, que ele ainda pode corrigir.
 
@@ -9,6 +9,8 @@ Complementa o [desenho do MVP](2026-12-24-area-de-prototipacao-interativa-design
 Até a fatia 3, a plataforma só roda um projeto, com uma receita escrita à mão. A ideia é que ela funcione com tecnologias e linguagens diferentes. Para isso ela precisa **aprender a rodar** cada projeto, guardar o que aprendeu e usar isso no seguinte. **[decisão]**
 
 Ao fim do cadastro de um projeto, um agente sobe a aplicação numa VM e garante que ela roda. O que ele aprende vai para duas tabelas: conhecimento técnico, que serve a outros projetos, e conhecimento do produto, que é só daquele. **[decisão]** E a equipe passa a receber o código de cada sala numa branch do repositório. **[decisão]**
+
+**A plataforma roda sempre uma versão de teste (sandbox), nunca a de produção.** Quem cadastra o projeto é responsável por indicar a branch de uma versão de teste ou homologação. **[decisão]**
 
 **Pronto quando:** o dono do produto cadastra um segundo projeto, um site de tecnologia diferente do primeiro, sem ninguém escrever receita; ele fica pronto; um cliente abre uma sala nele e pede uma mudança; a mudança aparece na tela e na branch da sala.
 
@@ -181,7 +183,8 @@ Uma aba nova, **Conhecimento**, com as duas listas e filtro por projeto ou tecno
 
 ## 8. Segurança
 
-- **Segredos que a aplicação exige**, como a senha de um repositório de pacotes ou uma chave de teste: **em aberto, à espera do dono do produto.** As chaves do GitHub e da Anthropic do projeto continuam fora da VM em qualquer caso.
+- **Só versão de teste.** O cadastro diz, ao lado do campo da branch, que ela deve ser a de teste ou homologação, e o campo deixa de vir preenchido com `main`. A plataforma não tem como saber se uma branch é de produção: a responsabilidade é de quem cadastra. **[decisão]**
+- **Segredos que a aplicação exige**, como a senha de um repositório de pacotes ou a chave de teste de um serviço: aceitos só os de teste, num campo próprio do cadastro, com nome e valor. **[decisão]** Ficam cifrados no banco e entram na VM do preparo, na imagem base e nas salas do projeto, onde um cliente insistente poderia descobri-los; a tela diz isso ao lado do campo. O agente conhece o nome deles, e não o valor pela conversa. **[proposta]** A plataforma recusa anotação, receita ou commit de sala que traga o valor de um deles, e os tira dos registros. As chaves do GitHub e da Anthropic do projeto continuam fora da VM em qualquer caso.
 
 - A VM do preparo tem o mesmo isolamento de rede da sala. O gasto passa pelo portão da LLM, com conta própria.
 - A receita aprendida só roda dentro de VMs, nunca na workstation. Caminhos, porta e expressões que ela traz são conferidos antes do uso, porque vêm de um agente que leu um repositório.
