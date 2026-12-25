@@ -3,7 +3,6 @@ import { fileURLToPath } from 'node:url';
 import { PORTA_DO_AGENTE } from '../agente/src/servidor.ts';
 import { Chat } from './chat/chat.js';
 import { ClienteDoAgente, tokenDoAgente } from './chat/cliente-do-agente.js';
-import { obterSegredo } from './chat/segredo.js';
 import { executarProcesso } from './comando.js';
 import { carregarConfiguracao, conferirDadosFicticios } from './config.js';
 import { verificarProntidao } from './prontidao.js';
@@ -12,6 +11,7 @@ import { empacotarAgente, montarAmbienteDoAgente } from './salas/agente.js';
 import { obterCodigo } from './salas/codigo.js';
 import { GerenteIncus } from './salas/gerente-incus.js';
 import { ClienteIncus } from './salas/incus.js';
+import { obterSegredo } from './seguranca/segredo.js';
 import { criarServidor } from './servidor.js';
 
 const CAMINHO_DO_PROJETO = 'config/projeto.json';
@@ -26,7 +26,7 @@ try {
   const { porta, projeto, tokenDoGitHub, chaveDaAnthropic, pastaDeDados } = configuracao;
   const receita = lerReceita(projeto.receita);
   conferirDadosFicticios(projeto, receita);
-  const segredo = obterSegredo(pastaDeDados);
+  const segredo = obterSegredo(pastaDeDados, 'segredo-do-agente');
   const clienteDoAgente = (host: string, salaId: string) =>
     new ClienteDoAgente({ host, porta: PORTA_DO_AGENTE }, tokenDoAgente(segredo, salaId));
   const chat = new Chat({ pastaDeDados, conectar: (sala, { host }) => clienteDoAgente(host, sala.id) });

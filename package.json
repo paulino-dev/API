@@ -14,10 +14,14 @@
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
+    "@types/pg": "8.23.1",
     "@types/ws": "^8.18.2",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2",
     "ws": "^8.23.4"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
   }
 }

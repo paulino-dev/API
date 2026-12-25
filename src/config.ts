@@ -21,6 +21,7 @@ export interface Configuracao {
   senha: string;
   tokenDoGitHub: string;
   chaveDaAnthropic: string;
+  banco: string;                      // URL do PostgreSQL, com a senha
   pastaDeDados: string;
   projeto: Projeto;
   demonstracao?: Demonstracao;        // o conteúdo de `projeto.demonstracao`
@@ -40,6 +41,7 @@ export function carregarConfiguracao(ambiente: NodeJS.ProcessEnv, caminhoDoProje
     senha: exigirVariavel(ambiente, 'API_SENHA'),
     tokenDoGitHub: exigirVariavel(ambiente, 'GITHUB_TOKEN'),
     chaveDaAnthropic: exigirVariavel(ambiente, 'ANTHROPIC_API_KEY'),
+    banco: exigirVariavel(ambiente, 'API_BANCO'),
     pastaDeDados: ambiente.API_DADOS || PASTA_DE_DADOS_PADRAO,
     projeto: lerProjeto(caminhoDoProjeto),
   };

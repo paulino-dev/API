@@ -23,6 +23,7 @@ const configuracao: Configuracao = {
   tokenDoGitHub: 'token',
   pastaDeDados: './dados',
   chaveDaAnthropic: 'chave',
+  banco: 'postgres://banco',
   projeto: {
     id: 'demo', nome: 'Projeto Demonstração', repositorio: 'r', branch: 'main', receita: 'r.json',
     modelo: 'claude-opus-5-6', tetoPorSalaUsd: 10,

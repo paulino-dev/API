@@ -1,0 +1,8 @@
+# O nome próprio não deixa o Compose confundir este projeto com os outros da máquina.
+name: api-plataforma
+
+# O Compose só leria um .env ao lado deste arquivo. O `include` aponta o da raiz e o usa apenas para preencher
+# banco.yaml: os outros segredos não entram no contêiner.
+include:
+  - path: banco.yaml
+    env_file: ../.env

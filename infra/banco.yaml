@@ -1,0 +1,22 @@
+services:
+  banco:
+    image: postgres:17-alpine
+    container_name: api-banco
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: plataforma
+      POSTGRES_DB: plataforma
+      POSTGRES_PASSWORD: ${API_BANCO_SENHA:?informe API_BANCO_SENHA no .env}
+    ports:
+      - 127.0.0.1:5471:5432
+    volumes:
+      - banco:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -U, plataforma, -d, plataforma]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  banco:
+    name: api-banco

@@ -4,7 +4,13 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { carregarConfiguracao, conferirDadosFicticios } from '../src/config.js';
 
-const ambienteMinimo = { API_USUARIO: 'equipe', API_SENHA: 'segredo', GITHUB_TOKEN: 't', ANTHROPIC_API_KEY: 'chave' };
+const ambienteMinimo = {
+  API_USUARIO: 'equipe',
+  API_SENHA: 'segredo',
+  GITHUB_TOKEN: 't',
+  ANTHROPIC_API_KEY: 'chave',
+  API_BANCO: 'postgres://banco',
+};
 
 const projeto = {
   id: 'atividades',
@@ -41,6 +47,7 @@ describe('carregarConfiguracao', () => {
       tokenDoGitHub: 't',
       pastaDeDados: '/var/api',
       chaveDaAnthropic: 'chave',
+      banco: 'postgres://banco',
       projeto: { ...projeto, modelo: 'claude-opus-5-6', tetoPorSalaUsd: 10 },
     });
   });
@@ -51,7 +58,7 @@ describe('carregarConfiguracao', () => {
     expect(c.pastaDeDados).toBe('./dados');
   });
 
-  it.each(['API_USUARIO', 'API_SENHA', 'GITHUB_TOKEN', 'ANTHROPIC_API_KEY'])(
+  it.each(['API_USUARIO', 'API_SENHA', 'GITHUB_TOKEN', 'ANTHROPIC_API_KEY', 'API_BANCO'])(
     'recusa a falta de %s, citando a variável na mensagem',
     (variavel) => {
       const caminho = arquivo(projeto);

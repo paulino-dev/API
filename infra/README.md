@@ -74,7 +74,15 @@ Para desenvolver a plataforma, `npm run tipos` confere também o serviço do age
 npm ci --prefix agente --ignore-scripts
 ```
 
-## 4. Subir a plataforma e o túnel
+## 4. Subir o banco, a plataforma e o túnel
+
+O banco é um PostgreSQL próprio da plataforma, o contêiner `api-banco`, que só escuta em `127.0.0.1:5471`. No `.env`, `API_BANCO_SENHA` é a senha com que ele é criado, e `API_BANCO` é o endereço completo, com a mesma senha. Gere uma com `openssl rand -hex 24`. Depois:
+
+```bash
+docker compose -f infra/compose.yaml up -d
+```
+
+Ele volta sozinho quando a máquina reinicia. Os testes (`npm test`) também o usam, cada um num esquema temporário.
 
 ```bash
 npm run iniciar
@@ -126,6 +134,8 @@ incus exec <sala> -- systemctl restart api-agente             # reiniciar; um pe
 
 **Login.** Depois de 10 senhas erradas em 5 minutos, a origem fica bloqueada até as falhas saírem dessa janela. Reiniciar a plataforma também libera.
 
+**Chave mestra.** `dados/chave-mestra` cifra as chaves do GitHub e da Anthropic cadastradas nos projetos. Guarde uma cópia fora desta máquina e separada da cópia do banco. **Se ela for perdida, as chaves cadastradas não podem mais ser lidas**, e é preciso cadastrá-las de novo.
+
 **Segredo do agente.** O token de cada sala sai de `dados/segredo-do-agente`, criado na primeira subida. Se ele for apagado, a plataforma cria outro, e o agente das salas já abertas fica indisponível: encerre-as e abra de novo.
 
 ## 6. Apagar
@@ -151,6 +161,12 @@ O Incus, o QEMU e o ZFS continuam instalados. Fora do Incus, sobra o seguinte:
 
 ```bash
 rm -rf dados
+```
+
+**O banco da plataforma.** Também não tem volta; o `-v` apaga os dados:
+
+```bash
+docker compose -f infra/compose.yaml down -v
 ```
 
 **As regras de firewall**, se o preparo foi rodado com `--liberar-firewall`. As do `ufw` são as que citam `apibr0`; apague uma por vez, pois os números mudam a cada remoção:

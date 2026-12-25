@@ -2,21 +2,24 @@ import { randomBytes } from 'node:crypto';
 import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const NOME = 'segredo-do-agente';
+// O que fazer quando o arquivo se estraga. Apagar a chave mestra perderia as chaves dos projetos.
+const CONSERTO = {
+  'segredo-do-agente':
+    'Apague-o para a plataforma criar outro. As salas abertas precisarão ser encerradas e abertas de novo.',
+  'chave-mestra': 'Restaure a cópia dele: sem ela, as chaves cadastradas nos projetos não podem mais ser lidas.',
+};
 const FORMATO = /^[0-9a-f]{64}\n?$/; // 32 bytes
 
 /**
- * O segredo de onde saem os tokens das salas, criado na primeira subida. Não pode ser a senha de login: quem lê o
- * token dentro da VM testaria senhas contra ele, sem limite de tentativas.
+ * Um segredo da plataforma, criado na primeira subida. Do `segredo-do-agente` saem os tokens das salas; ele não pode
+ * ser uma senha de login, porque quem lê o token dentro da VM testaria senhas contra ele, sem limite de tentativas.
+ * A `chave-mestra` cifra as chaves cadastradas nos projetos.
  */
-export function obterSegredo(pastaDeDados: string): Buffer {
-  const arquivo = join(pastaDeDados, NOME);
+export function obterSegredo(pastaDeDados: string, nome: keyof typeof CONSERTO): Buffer {
+  const arquivo = join(pastaDeDados, nome);
   const conteudo = ler(arquivo) ?? criar(pastaDeDados, arquivo);
   if (!FORMATO.test(conteudo)) {
-    throw new Error(
-      `O arquivo do segredo do agente está vazio ou inválido: ${arquivo}. Apague-o para a plataforma criar outro. ` +
-        'As salas abertas precisarão ser encerradas e abertas de novo.',
-    );
+    throw new Error(`O arquivo "${nome}" está vazio ou inválido: ${arquivo}. ${CONSERTO[nome]}`);
   }
   return Buffer.from(conteudo.trim(), 'hex');
 }
