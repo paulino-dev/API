@@ -25,6 +25,7 @@ import {
   nomeDaInstancia,
   paraConfiguracao,
   resumirFalha,
+  temAlteracoes,
   type InstanciaDeSala,
 } from './configuracao-da-sala.js';
 import type {
@@ -67,8 +68,6 @@ const INTERVALO_DA_REMOCAO_MS = 1000;
 
 const ROTEIRO_NA_VM = '/srv/iniciar-aplicacao.sh';
 const UNIDADE_DA_APLICACAO = 'api-app';
-
-const COM_ALTERACOES: EstadoDaSala[] = ['pronta', 'pausada', 'desligada'];
 
 const RENOVAR_ENDERECO = 'for placa in /sys/class/net/en*; do networkctl renew "${placa##*/}"; done';
 
@@ -235,7 +234,7 @@ export class GerenteIncus implements GerenteDeSalas {
   guardarAlteracoes(id: string, destino: string, desistir?: AbortSignal): Promise<boolean> {
     return this.usandoVm(id, async () => {
       const instancia = await this.localizar(id);
-      if (!instancia?.sala || this.montagens.has(id) || !COM_ALTERACOES.includes(instancia.sala.estado)) return false;
+      if (!instancia?.sala || this.montagens.has(id) || !temAlteracoes(instancia.sala)) return false;
       const { nome, status } = instancia;
       desistir?.throwIfAborted();
       try {

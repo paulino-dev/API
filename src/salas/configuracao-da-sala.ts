@@ -143,6 +143,11 @@ function lerObjeto(valor: string | undefined): Record<string, unknown> {
   }
 }
 
+/** Só a que ficou pronta pode ter o que guardar: antes disso, ninguém mexeu no código dela. */
+export function temAlteracoes({ estado }: Sala): boolean {
+  return estado === 'pronta' || estado === 'pausada' || estado === 'desligada';
+}
+
 // Mantém a primeira linha, que diz o que falhou, e o fim, onde costuma estar a causa.
 export function resumirFalha(erro: unknown): string {
   const texto = (erro instanceof Error ? erro.message : String(erro))

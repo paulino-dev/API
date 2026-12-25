@@ -4,7 +4,7 @@ import { ErroDoBanco, type Banco } from '../banco/banco.js';
 import { comLimite } from '../com-limite.js';
 import type { Projeto, Projetos } from '../projetos/projetos.js';
 import type { Usuario } from '../usuarios/usuarios.js';
-import { eIdDeSala, resumirFalha } from './configuracao-da-sala.js';
+import { eIdDeSala, resumirFalha, temAlteracoes } from './configuracao-da-sala.js';
 import { Destinos } from './destinos.js';
 import type { Endereco, GerenteDeSalas, Panorama, Sala, SalaPronta } from './gerente.js';
 
@@ -101,6 +101,7 @@ const PRAZO_DA_CONSULTA_MS = 10_000;
 // A tela espera 120 s pelo encerramento. O que sobra fica para a resposta chegar.
 const PRAZO_PARA_ENCERRAR_MS = 115_000;
 const PRAZO_PARA_GUARDAR_MS = 75_000;
+const MINIMO_PARA_GUARDAR_MS = 60_000; // com menos que isso não se tenta, porque a sala é destruída mesmo se não der certo
 const RESERVA_PARA_REMOVER_MS = 25_000; // a VM que estava ligando pode recusar a remoção por até 15 s
 const VALIDADE_DO_INICIO_MS = 2000;
 const SEM_DONO = 'sem dono';
@@ -195,29 +196,53 @@ export class Salas {
     return administrador ? [...delas, ...[...porId.values()].map(semLinha)] : delas;
   }
 
-  /** Todas as etapas cabem num prazo só, contado do pedido. Se ele vencer, a sala fica, e pode-se tentar de novo. */
+  /** Todas as etapas cabem num prazo só, contado do pedido. Se não couberem, a sala fica, e pode-se tentar de novo. */
   async encerrar(usuario: Usuario, id: string): Promise<void> {
     const inicio = performance.now();
     const restaMs = () => PRAZO_PARA_ENCERRAR_MS - (performance.now() - inicio);
+    let estavaAberta = false;
     const tarefa = async () => {
-      if (!(await this.podeAcessar(usuario, id)) && !(await this.obter(usuario, id))) throw new ErroDeAcesso(SALA_NAO_ENCONTRADA);
+      estavaAberta = await this.podeAcessar(usuario, id);
+      if (!estavaAberta && !(await this.obter(usuario, id))) throw new ErroDeAcesso(SALA_NAO_ENCONTRADA);
       this.operacoes.get(id)?.desistir();
       await this.naVezDa(id, () => this.encerrarNoPrazo(id, restaMs));
     };
-    await comLimite(PRAZO_PARA_ENCERRAR_MS, tarefa, () => {
-      console.error('A sala %s não foi encerrada em %d s.', id, PRAZO_PARA_ENCERRAR_MS / 1000);
-      throw new ErroDeEncerramento();
-    });
+    try {
+      await comLimite(PRAZO_PARA_ENCERRAR_MS, tarefa, () => {
+        console.error('A sala %s não foi encerrada em %d s.', id, PRAZO_PARA_ENCERRAR_MS / 1000);
+        throw new ErroDeEncerramento();
+      });
+    } catch (erro) {
+      // Outro pedido, ou o prazo dela, pode tê-la encerrado enquanto este esperava.
+      if (erro instanceof ErroDeEncerramento && estavaAberta && !(await this.podeAcessar(usuario, id).catch(() => true))) return;
+      throw erro;
+    }
   }
 
   private async encerrarNoPrazo(id: string, restaMs: () => number): Promise<void> {
     await this.d.gerente.aguardarParada(id);
     const guardarMs = Math.min(PRAZO_PARA_GUARDAR_MS, restaMs() - RESERVA_PARA_REMOVER_MS);
-    // A espera gastou o tempo de guardar: destruir agora perderia as alterações sem nem tentar.
-    if (guardarMs <= 0) {
-      console.error('A sala %s não foi encerrada: a espera pela VM gastou o prazo.', id);
-      throw new ErroDeEncerramento();
+    if (guardarMs >= MINIMO_PARA_GUARDAR_MS) await this.tentarGuardar(id, guardarMs);
+    else {
+      const sala = await this.d.gerente.obter(id).catch((erro: unknown) => this.naoEncerrou(id, erro));
+      if (!sala) return; // o pedido anterior já a encerrou
+      if (temAlteracoes(sala) || restaMs() <= 0) this.naoEncerrou(id, 'a espera pela VM gastou o tempo de guardar as alterações');
     }
+    try {
+      await this.destruir(id, restaMs());
+    } catch (erro) {
+      if (erro instanceof ErroDoBanco) throw erro;
+      this.naoEncerrou(id, erro);
+    }
+  }
+
+  private naoEncerrou(id: string, motivo: unknown): never {
+    console.error('A sala %s não pôde ser encerrada: %s', id, resumirFalha(motivo));
+    throw new ErroDeEncerramento();
+  }
+
+  /** A falha não impede de encerrar pelo botão: fica no log. */
+  private async tentarGuardar(id: string, guardarMs: number): Promise<void> {
     const desistencia = new AbortController();
     const prazo = setTimeout(() => desistencia.abort(new Error(`Não terminou em ${Math.round(guardarMs / 1000)} s.`)), guardarMs);
     try {
@@ -226,13 +251,6 @@ export class Salas {
       console.error('As alterações da sala %s não puderam ser guardadas antes de encerrá-la: %s', id, resumirFalha(erro));
     } finally {
       clearTimeout(prazo);
-    }
-    try {
-      await this.destruir(id, restaMs());
-    } catch (erro) {
-      if (erro instanceof ErroDoBanco) throw erro;
-      console.error('A sala %s não pôde ser encerrada: %s', id, resumirFalha(erro));
-      throw new ErroDeEncerramento();
     }
   }
 

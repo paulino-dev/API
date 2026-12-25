@@ -778,17 +778,111 @@ describe('pausa e retomada', () => {
       expect(destruir.mock.calls).toEqual([[A, 40_000]]);
     });
 
-    it('a espera pela VM que está parando sai do tempo de guardar, e nunca do reservado para remover', async () => {
-      const { aguardarParada, guardar, destruir, encerrar } = await preparar();
-      aguardarParada.mockImplementation(() => dormir(60_000));
-      guardar.mockReturnValue(PRESA);
+    /** Um pedido depois de `esperaMs` parado na VM, com um guardar que precisa de `guardarMs`. */
+    async function comEspera(esperaMs: number, guardarMs: number) {
+      const montado = await preparar();
+      const { gerente, aguardarParada, guardar, encerrar } = montado;
+      const guardarDeVerdade = GerenteFalso.prototype.guardarAlteracoes.bind(gerente);
+      aguardarParada.mockImplementationOnce(() => dormir(esperaMs));
+      guardar.mockImplementation(async (id, destino, desistir) => {
+        await dormir(guardarMs);
+        return desistir!.aborted ? false : guardarDeVerdade(id, destino);
+      });
       const pedido = encerrar();
       await ate(() => aguardarParada.mock.calls.length);
-      await passar(60_000);
-      await ate(() => guardar.mock.calls.length);
-      await passar(30_000);
+      await passar(esperaMs);
+      await ate(() => pedido.fim ?? guardar.mock.calls.length);
+      return { ...montado, pedido };
+    }
+
+    it('com a espera de 60 s não sobra o mínimo para guardar: erro, nada é destruído, e repetir guarda e encerra', async () => {
+      const { gerente, pedido, guardar, destruir, encerrar, listadas } = await comEspera(60_000, 35_000);
+      await passar(35_000);
       await ate(() => pedido.fim);
-      expect([pedido.fim, pedido.durouMs, destruir.mock.calls]).toEqual(['encerrada', 90_000, [[A, 25_000]]]);
+      expect(pedido.fim).toEqual(new ErroDeEncerramento());
+      expect([destruir.mock.calls.length, await listadas()]).toEqual([0, [A]]);
+
+      const segundo = encerrar();
+      const chamadas = guardar.mock.calls.length;
+      await ate(() => guardar.mock.calls.length > chamadas);
+      await passar(35_000);
+      await ate(() => segundo.fim);
+      expect([segundo.fim, gerente.guardadas.map(({ id }) => id), await listadas()]).toEqual(['encerrada', [A], []]);
+    });
+
+    it('no limite exato do mínimo de 60 s, guarda e encerra; um instante a menos, não', async () => {
+      const noLimite = await comEspera(30_000, 59_999);
+      await passar(59_999);
+      await ate(() => noLimite.pedido.fim);
+      expect([noLimite.pedido.fim, noLimite.gerente.guardadas.length, noLimite.destruir.mock.calls]).toEqual(['encerrada', 1, [[A, 25_001]]]);
+
+      await banco.consultar('TRUNCATE sessoes, salas');
+      const semTempo = await comEspera(30_001, 0);
+      await ate(() => semTempo.pedido.fim);
+      expect([semTempo.pedido.fim, semTempo.destruir.mock.calls.length]).toEqual([new ErroDeEncerramento(), 0]);
+    });
+
+    it.each(['falhou', 'criando'] as const)('a que nunca ficou pronta (%s) não tem o que guardar, e não depende do mínimo', async (estado) => {
+      const { gerente, aguardarParada, encerrar, listadas } = await preparar();
+      gerente.mudar(A, estado);
+      aguardarParada.mockImplementationOnce(() => dormir(95_000));
+      const pedido = encerrar();
+      await ate(() => aguardarParada.mock.calls.length);
+      await passar(95_000);
+      await ate(() => pedido.fim);
+      expect([pedido.fim, await listadas()]).toEqual(['encerrada', []]);
+    });
+
+    it('duas abas: o segundo pedido, que esperou o primeiro encerrar, também dá certo', async () => {
+      const { gerente, acesso, guardar, destruir, encerrar } = await preparar();
+      guardar.mockImplementation(async () => { await dormir(50_000); return true; });
+      const primeiro = encerrar();
+      await ate(() => guardar.mock.calls.length);
+      const segundo = encerrar();
+      await ate(() => acesso.mock.settledResults[1]?.type === 'fulfilled');
+      await passar(50_000);
+      await ate(() => primeiro.fim && segundo.fim);
+      expect([primeiro.fim, segundo.fim]).toEqual(['encerrada', 'encerrada']);
+      expect([destruir.mock.calls.length, gerente.salas]).toEqual([1, []]);
+    });
+
+    it('vencido o prazo com a sala já encerrada por outra operação, também', async () => {
+      const { gerente, salas, acesso, destruir, encerrar } = await preparar();
+      const removida = Promise.withResolvers<void>();
+      const destruirDeVerdade = GerenteFalso.prototype.destruir.bind(gerente);
+      destruir.mockImplementationOnce(async (id) => { await removida.promise; return destruirDeVerdade(id); });
+      const porPrazo = salas.encerrarPorPrazo(A, async () => true);
+      await ate(() => destruir.mock.calls.length);
+      const pedido = encerrar();
+      await ate(() => acesso.mock.settledResults[0]?.type === 'fulfilled');
+      await passar(100_000);
+      vi.spyOn(gerente, 'obter').mockReturnValue(PRESA); // o Incus parou de responder
+      removida.resolve();
+      await porPrazo;
+      await passar(15_000);
+      await ate(() => pedido.fim);
+      expect(pedido.fim).toBe('encerrada');
+    });
+
+    it('a VM que nunca termina de ligar para guardar ainda pode ser encerrada', async () => {
+      const incus = incusFalso(([operacao]) => (operacao === 'start' ? PRESA : undefined));
+      incus.instancias.set(`sala-demo-${A}`, { status: 'Stopped', config: {
+        'user.api.projeto': 'demo', 'user.api.branch': 'main', 'user.api.estado': 'pausada', 'user.api.portao': '1',
+        'user.api.criada-em': '2026-12-24T10:00:00.000Z', 'user.api.aplicacao': '{"porta":5000,"caminho":"/","status":200}',
+      } });
+      await inserirSala(A, ana);
+      const gerente = new GerenteIncus({
+        incus: incus.cliente, lerReceita: () => expect.unreachable(), obterCodigo: () => expect.unreachable(), verificarProntidao: async () => 200,
+        agente: { empacotar: async () => {}, montarAmbiente: async () => '', responde: async () => true }, aoConhecerEndereco: () => {},
+      });
+      let fim: unknown;
+      montar(gerente).salas.encerrar(ana, A).then(() => (fim = 'encerrada'), (erro: unknown) => (fim = erro));
+      await ate(() => incus.chamadas.some(([operacao]) => operacao === 'start'));
+      await passar(75_000);
+      await ate(() => incus.chamadas.length && vi.getTimerCount());
+      await passar(15_000);
+      await ate(() => fim);
+      expect([fim, incus.instancias.size, (await linhas())[0]!.aberta]).toEqual(['encerrada', 0, false]);
     });
 
     it('se só a espera já gastou o tempo, dá erro sem destruir o que não tentou guardar, e tentar de novo funciona', async () => {
