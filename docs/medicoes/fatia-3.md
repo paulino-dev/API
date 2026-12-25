@@ -86,9 +86,15 @@ Numa das simulações, a VM foi desligada à força segundos depois de um commit
 - **A máquina muito ocupada** e mais de três salas ao mesmo tempo.
 - **O roteiro "Atualizar da fatia 2"**, do `infra/README.md`, nunca foi executado em sequência. O encerramento de uma sala antiga, com as alterações guardadas, foi provado com um Incus simulado e com uma sala atual sem dono e sem a marca do portão, não com uma da fatia 2.
 - **A sala em remoção, vista na tela da administração.** A janela é curta demais para ser vista; só os testes a cobrem.
-- **O acesso pela internet**, por ngrok, e o uso por pessoas de verdade: é o teste do dono do produto.
+- **O acesso pela internet**, por ngrok, não foi medido aqui: foi conferido no teste do dono do produto (abaixo).
 
 ## Limites conhecidos
 
 - **Queda da VM nos segundos seguintes a uma publicação.** A última publicação pode se perder (medição acima). Como o repositório volta inteiro, no commit anterior, a plataforma não tem como saber, e **não avisa**: guarda o que restou. Se o repositório ficar danificado, o prazo mantém a sala e avisa a administração, e o botão a encerra sem a cópia e avisa quem encerrou.
 - **Consulta ao Incus.** Uma consulta passou de 10 s durante uma abertura, e outras falharam enquanto uma VM era removida. A seguinte deu certo, sem efeito visto nas salas. A causa da primeira não foi encontrada.
+
+## Teste do dono do produto, em 25/12/2026
+
+Aprovado: o roteiro da Task 9 (Step 6 do plano), do cadastro do cliente à conversa e ao gasto vistos pelo administrador, funcionou.
+
+A primeira abertura de sala falhou, com "could not read Username for 'https://github.com'": o campo da chave do GitHub do projeto guardava a chave da Anthropic. Corrigido no cadastro, a sala abriu. A tela não avisa quando uma chave é colada no campo errado.
