@@ -78,6 +78,19 @@ O teto por sala é de US$ 10 e pode ser mudado na configuração.
 
 A chave da Anthropic não apareceu em processos, registros, eventos nem arquivos da sala, fora o `/etc/api-agente.env`.
 
+## Teste do dono do produto, em 25/12/2026
+
+Foram duas salas. A primeira mostrou dois problemas, corrigidos no mesmo dia: o agente não fazia o login na tela do cliente, e uma mudança de CSS não aparecia em navegador que já tinha a versão antiga guardada. Na segunda, aprovada:
+
+| Pedido | Tempo | Custo (US$) |
+|---|---|---|
+| Fazer o login | 7 s | 0,06 |
+| Pôr um card ao lado de outro na tela inicial | 2 min 3 s, com duas publicações | 0,37 |
+
+A segunda sala abriu em 146 s, com a carga da máquina perto de 50; só os dados fictícios levaram 77 s, contra 0,7 s na medição anterior. Durante a abertura, seis consultas à sala passaram do prazo de 10 s, e a tela se recuperou sozinha.
+
+O dono do produto não pediu um campo novo nessas salas. Esse caso, que faz parte do critério de pronto, foi conferido só nos dez pedidos acima.
+
 ## O que os números mostram
 
 - Mudanças de texto ficam prontas em cerca de um minuto; as que mexem no banco, em dois a três minutos e meio.

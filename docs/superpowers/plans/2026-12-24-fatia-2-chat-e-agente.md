@@ -89,12 +89,12 @@ construirImagemBase(incus, projetoId, receita, obterCodigo: () => Promise<Codigo
 export const COMANDO_DE_ATUALIZACAO: string; // usado pela imagem base e pelo gerente
 ```
 
-- [ ] **Step 1: Testes de receita e configuração.** Receita sem `aquecimento` ou sem qualquer campo de `agente` é recusada citando o campo (`agente.compilar`); `reiniciarQuando` que não é expressão regular válida é recusada; `tetoPorSalaUsd` 0, negativo ou texto é recusado; sem `modelo` e teto, valem os padrões; sem `ANTHROPIC_API_KEY`, o erro cita só o nome da variável. Ver falhar, implementar, ver passar.
-- [ ] **Step 2: Testes da imagem base** (executor falso). A ordem é: preparo → pasta `/srv` → envio do pacote → extração em `/srv/projeto` → `git worktree add -b rascunho /srv/rascunho` → cada comando de `aquecimento` como `sala` → limpeza → parada → snapshot. O pacote local é apagado mesmo quando um passo falha.
-- [ ] **Step 3: Testes da atualização do código no gerente.** Na sala, o pacote é extraído em `/srv/chegada`, e `/srv/projeto` e `/srv/rascunho` recebem `git reset --hard` para o commit que chegou, com `git clean -fd` (sem `-x`, para manter `bin` e `obj`), e `/srv/chegada` é removida. Assim só os arquivos que mudaram ganham data nova, e a compilação aproveita a da imagem. Um commit da imagem que não existe mais no repositório não atrapalha. Cobrir com um teste que usa `git` de verdade em pastas temporárias: arquivo igual mantém a data, arquivo mudado muda, arquivo removido some, `obj/` fica.
-- [ ] **Step 4: Receita real.** Ao preparo, acrescentar: Node 24 do nodejs.org em `/usr/local/node`, conferido pelo `SHASUMS256.txt`; `sala` no grupo `systemd-journal`; `/etc/sudoers.d/api-app`, 440, com a única permissão `sala ALL=(root) NOPASSWD: /usr/bin/systemctl restart api-app`, validado com `visudo -cf`. `aquecimento`: compilar em `/srv/projeto` e em `/srv/rascunho` e `dotnet tool restore`. `agente.compilar`: `dotnet build src/AtividadesJuridicas.Web -v q`. `agente.reiniciarQuando`: `/Migrations/`. `agente.desfazerBanco`: `dotnet ef database update <última migration de COMMIT_ANTERIOR>`, com a conexão lida do `appsettings.Development.json` em tempo de execução, nunca escrita na receita.
-- [ ] **Step 5 [workstation]:** `npm run imagem-base` e uma abertura de sala. Anotar os dois tempos; a etapa `aplicacao` deve cair bem abaixo dos 90 s da fatia 1. Se não cair, investigar antes de seguir.
-- [ ] **Step 6: Commit.** `feat(salas): imagem base com pacotes e primeira compilação`
+- [x] **Step 1: Testes de receita e configuração.** Receita sem `aquecimento` ou sem qualquer campo de `agente` é recusada citando o campo (`agente.compilar`); `reiniciarQuando` que não é expressão regular válida é recusada; `tetoPorSalaUsd` 0, negativo ou texto é recusado; sem `modelo` e teto, valem os padrões; sem `ANTHROPIC_API_KEY`, o erro cita só o nome da variável. Ver falhar, implementar, ver passar.
+- [x] **Step 2: Testes da imagem base** (executor falso). A ordem é: preparo → pasta `/srv` → envio do pacote → extração em `/srv/projeto` → `git worktree add -b rascunho /srv/rascunho` → cada comando de `aquecimento` como `sala` → limpeza → parada → snapshot. O pacote local é apagado mesmo quando um passo falha.
+- [x] **Step 3: Testes da atualização do código no gerente.** Na sala, o pacote é extraído em `/srv/chegada`, e `/srv/projeto` e `/srv/rascunho` recebem `git reset --hard` para o commit que chegou, com `git clean -fd` (sem `-x`, para manter `bin` e `obj`), e `/srv/chegada` é removida. Assim só os arquivos que mudaram ganham data nova, e a compilação aproveita a da imagem. Um commit da imagem que não existe mais no repositório não atrapalha. Cobrir com um teste que usa `git` de verdade em pastas temporárias: arquivo igual mantém a data, arquivo mudado muda, arquivo removido some, `obj/` fica.
+- [x] **Step 4: Receita real.** Ao preparo, acrescentar: Node 24 do nodejs.org em `/usr/local/node`, conferido pelo `SHASUMS256.txt`; `sala` no grupo `systemd-journal`; `/etc/sudoers.d/api-app`, 440, com a única permissão `sala ALL=(root) NOPASSWD: /usr/bin/systemctl restart api-app`, validado com `visudo -cf`. `aquecimento`: compilar em `/srv/projeto` e em `/srv/rascunho` e `dotnet tool restore`. `agente.compilar`: `dotnet build src/AtividadesJuridicas.Web -v q`. `agente.reiniciarQuando`: `/Migrations/`. `agente.desfazerBanco`: `dotnet ef database update <última migration de COMMIT_ANTERIOR>`, com a conexão lida do `appsettings.Development.json` em tempo de execução, nunca escrita na receita.
+- [x] **Step 5 [workstation]:** `npm run imagem-base` e uma abertura de sala. Anotar os dois tempos; a etapa `aplicacao` deve cair bem abaixo dos 90 s da fatia 1. Se não cair, investigar antes de seguir.
+- [x] **Step 6: Commit.** `feat(salas): imagem base com pacotes e primeira compilação`
 
 ### Task 2: Protocolo e servidor do serviço
 
@@ -122,9 +122,9 @@ export function criarServidorDoAgente(conversa: ConversaDoServico, token: string
 export const PORTA_DO_AGENTE = 5190;
 ```
 
-- [ ] **Step 1: Testes, com servidor de verdade em porta efêmera e conversa falsa.** `Authorization: Bearer <token>` obrigatório em tudo, comparado em tempo constante (401). `POST /pedidos {texto}`: 202, 409 quando `ocupado`, 402 quando `teto`, 400 para texto vazio ou acima de 8.000 caracteres, 413 para corpo acima de 64 KB. `POST /interromper`: 204. `GET /eventos?desde=N`: `application/x-ndjson`, um evento por linha, linha vazia a cada 15 s para manter a conexão, e a assinatura é cancelada quando o cliente sai. `GET /saude`: 200.
-- [ ] **Step 2: Implementar e ver passar.** Só `node:http`.
-- [ ] **Step 3: Commit.** `feat(agente): protocolo e servidor do serviço`
+- [x] **Step 1: Testes, com servidor de verdade em porta efêmera e conversa falsa.** `Authorization: Bearer <token>` obrigatório em tudo, comparado em tempo constante (401). `POST /pedidos {texto}`: 202, 409 quando `ocupado`, 402 quando `teto`, 400 para texto vazio ou acima de 8.000 caracteres, 413 para corpo acima de 64 KB. `POST /interromper`: 204. `GET /eventos?desde=N`: `application/x-ndjson`, um evento por linha, linha vazia a cada 15 s para manter a conexão, e a assinatura é cancelada quando o cliente sai. `GET /saude`: 200.
+- [x] **Step 2: Implementar e ver passar.** Só `node:http`.
+- [x] **Step 3: Commit.** `feat(agente): protocolo e servidor do serviço`
 
 ### Task 3: Publicação
 
@@ -153,9 +153,9 @@ export class Publicador {
 
 Regras: `publicar` compila no rascunho (limite de 180 s), faz commit como `sala` com `resumo` na mensagem e leva `/srv/projeto` ao commit com `git merge --ff-only`. Se algum caminho alterado casa com `reiniciarQuando`, roda `sudo systemctl restart api-app` e espera responder por até 120 s; senão, espera 15 s e, se não responder, reinicia. Se ainda assim não subir, guarda as 40 últimas linhas do registro, desfaz e devolve `nao-subiu`. `erros` traz até 20 linhas distintas com `error`. `desfazer` só vai até o commit com que a sala abriu, gravado na referência `refs/sala/inicio`; quando a alteração casa com `reiniciarQuando`, roda `desfazerBanco` **antes** de mexer no código e, se ele falhar, não muda nada. O histórico desfeito sai da branch, para o diff da equipe ficar limpo.
 
-- [ ] **Step 1: Testes com `git` de verdade em pasta temporária** e `executar` que simula só a compilação, o `systemctl` e `desfazerBanco`: publica mudança simples sem reiniciar; publica migration com reinício; não compila → `/srv/projeto` intacto e rascunho preservado; não sobe → os dois voltam ao commit anterior e o banco é desfeito antes; sem mudança; desfazer duas vezes, de trás para frente; desfazer no início → `nada-a-desfazer`; `desfazerBanco` falha → nada muda; descartar remove arquivo novo e alterado, mas mantém `obj/` ignorado.
-- [ ] **Step 2: Implementar e ver passar.**
-- [ ] **Step 3: Commit.** `feat(agente): publicação com volta automática`
+- [x] **Step 1: Testes com `git` de verdade em pasta temporária** e `executar` que simula só a compilação, o `systemctl` e `desfazerBanco`: publica mudança simples sem reiniciar; publica migration com reinício; não compila → `/srv/projeto` intacto e rascunho preservado; não sobe → os dois voltam ao commit anterior e o banco é desfeito antes; sem mudança; desfazer duas vezes, de trás para frente; desfazer no início → `nada-a-desfazer`; `desfazerBanco` falha → nada muda; descartar remove arquivo novo e alterado, mas mantém `obj/` ignorado.
+- [x] **Step 2: Implementar e ver passar.**
+- [x] **Step 3: Commit.** `feat(agente): publicação com volta automática`
 
 ### Task 4: Conversa e ferramentas
 
@@ -185,11 +185,11 @@ Decisões:
 - As instruções cobrem: a regra da conversa (seção 5.5 do desenho, incluindo a resposta a perguntas técnicas); trabalhar só no rascunho; `publicar` como único caminho até a tela; não rodar nem escrever testes; perguntar antes só quando houver dúvida real; simular integração externa e dizer que é simulação; conferir com `capturar_tela` mudanças visuais ou de formulário; resposta final curta, dizendo o que mudou e onde ver.
 - `captura.ts` usa o Chromium sem janela, com login pelo usuário de demonstração (`/srv/agente-dados/demonstracao.json`, quando existir), e reaproveita a sessão.
 
-- [ ] **Step 1: Testes da conversa com `consultar` falso.** Eventos na ordem `pedido` → … → `resposta` → `fim`, com `n` crescente e sem buracos; `parcial` e `atividade` não são guardados; segundo pedido durante o primeiro → `ocupado`; interromper → `fim` `interrompido` e rascunho descartado, mesmo com o iterador lançando; o pedido seguinte usa `resume`; o custo soma e o teto bloqueia o próximo pedido; chave recusada → `falhou` com o aviso fixo, e nenhum evento contém a chave nem o texto do erro; reabrir a conversa do disco mantém `n`, custo e sessão; mudança sem publicar gera um único pedido extra.
-- [ ] **Step 2: Testes das ferramentas.** `publicar` devolve ao agente os erros de compilação; `nao-subiu` devolve o registro e diz que a versão anterior voltou; `publicada` e `desfeita` geram evento.
-- [ ] **Step 3: Implementar e ver passar.**
-- [ ] **Step 4 [workstation] [gasta a chave]:** numa sala, rodar o serviço à mão com dois pedidos, uma interrupção e uma retomada. Conferir custo na retomada, `maxBudgetUsd`, captura de tela e que `ps`, log e eventos não mostram a chave.
-- [ ] **Step 5: Commit.** `feat(agente): conversa, instruções e ferramentas`
+- [x] **Step 1: Testes da conversa com `consultar` falso.** Eventos na ordem `pedido` → … → `resposta` → `fim`, com `n` crescente e sem buracos; `parcial` e `atividade` não são guardados; segundo pedido durante o primeiro → `ocupado`; interromper → `fim` `interrompido` e rascunho descartado, mesmo com o iterador lançando; o pedido seguinte usa `resume`; o custo soma e o teto bloqueia o próximo pedido; chave recusada → `falhou` com o aviso fixo, e nenhum evento contém a chave nem o texto do erro; reabrir a conversa do disco mantém `n`, custo e sessão; mudança sem publicar gera um único pedido extra.
+- [x] **Step 2: Testes das ferramentas.** `publicar` devolve ao agente os erros de compilação; `nao-subiu` devolve o registro e diz que a versão anterior voltou; `publicada` e `desfeita` geram evento.
+- [x] **Step 3: Implementar e ver passar.**
+- [x] **Step 4 [workstation] [gasta a chave]:** numa sala, rodar o serviço à mão com dois pedidos, uma interrupção e uma retomada. Conferir custo na retomada, `maxBudgetUsd`, captura de tela e que `ps`, log e eventos não mostram a chave.
+- [x] **Step 5: Commit.** `feat(agente): conversa, instruções e ferramentas`
 
 ### Task 5: Serviço na sala e chat na plataforma
 
@@ -216,11 +216,11 @@ Decisões:
 - Rotas, sob `/_plataforma/`: `GET api/sala/chat/eventos` em SSE, com `id: n` nos guardados, `Last-Event-ID` ou `?desde=` para retomar, e comentário a cada 20 s; `POST api/sala/chat {texto}` → 202, 409, 402, 503; `POST api/sala/chat/interromper` → 204. Mesma proteção de origem das outras rotas de mudança.
 - Limite de tentativas: 10 falhas em 5 minutos por origem → 429 com `Retry-After`, também no upgrade de WebSocket. A origem é o último endereço de `X-Forwarded-For`, que o ngrok acrescenta, ou o da conexão. A primeira visita do navegador, sem `Authorization`, não conta como falha.
 
-- [ ] **Step 1: Testes do histórico e do chat** com um serviço falso de verdade em porta efêmera: queda da conexão com o serviço → retoma do último `n`, sem repetir; duas telas recebem o mesmo; tela que reconecta com `desde` recebe só o que faltou; linha cortada no fim do arquivo é ignorada; plataforma reiniciada continua do ponto certo.
-- [ ] **Step 2: Testes das rotas**, do limite de tentativas (inclusive login certo depois de 9 falhas zera a conta) e de que o SSE termina quando o navegador sai.
-- [ ] **Step 3: Testes do gerente:** ordem dos passos; a chave e o token não aparecem em nenhum argumento registrado pelo executor falso; falha ao iniciar o agente deixa a sala `pronta`; o arquivo temporário é apagado mesmo na falha.
-- [ ] **Step 4: Implementar e ver passar.**
-- [ ] **Step 5: Commit.** `feat(chat): conversa entre a tela e o agente da sala`
+- [x] **Step 1: Testes do histórico e do chat** com um serviço falso de verdade em porta efêmera: queda da conexão com o serviço → retoma do último `n`, sem repetir; duas telas recebem o mesmo; tela que reconecta com `desde` recebe só o que faltou; linha cortada no fim do arquivo é ignorada; plataforma reiniciada continua do ponto certo.
+- [x] **Step 2: Testes das rotas**, do limite de tentativas (inclusive login certo depois de 9 falhas zera a conta) e de que o SSE termina quando o navegador sai.
+- [x] **Step 3: Testes do gerente:** ordem dos passos; a chave e o token não aparecem em nenhum argumento registrado pelo executor falso; falha ao iniciar o agente deixa a sala `pronta`; o arquivo temporário é apagado mesmo na falha.
+- [x] **Step 4: Implementar e ver passar.**
+- [x] **Step 5: Commit.** `feat(chat): conversa entre a tela e o agente da sala`
 
 ### Task 6: Tela do chat
 
@@ -230,10 +230,10 @@ Decisões:
 
 Decisões: no computador, o chat ocupa a coluna da esquerda, abaixo da identificação; abaixo de 760 px, dois botões alternam "Conversa" e "Aplicação", e o botão da aplicação ganha um sinal quando uma mudança é publicada. O iframe nunca é recriado ao alternar. `Enter` envia no computador, `Shift+Enter` quebra linha; no celular, só o botão envia. Durante um pedido, "Enviar" vira "Parar", e a pessoa pode continuar digitando. A lista acompanha o fim só se já estava no fim. O texto do agente entra como texto, nunca como HTML; só parágrafos, listas e negrito são formatados, criando elementos. Rótulos: "Pensando…", "Preparando a mudança…", "Colocando na tela…", "Conferindo…", "Desfazendo…". Depois de `publicada`, o preview recarrega se a aplicação não tiver reiniciado, avisando antes quando há formulário preenchido na tela. Sala sem mensagens mostra uma frase e dois exemplos de pedido. A frase "O chat entra na próxima etapa." sai.
 
-- [ ] **Step 1: Testes de `reduzir`:** parcial some quando chega a resposta; evento repetido (`n` menor ou igual ao último) é ignorado; `fim` libera o envio em todas as situações; recusa por ocupado devolve o texto ao campo; reconexão não duplica.
-- [ ] **Step 2: Implementar e ver passar.**
-- [ ] **Step 3:** conferir com navegador sem janela e serviço falso, a 1366×820 e 390×844, com capturas: vazio, em andamento, longo, erro e teto. Conferir teclado, foco e leitor de tela (`aria-live` só no que é novo).
-- [ ] **Step 4: Commit.** `feat(sala): conversa com o agente`
+- [x] **Step 1: Testes de `reduzir`:** parcial some quando chega a resposta; evento repetido (`n` menor ou igual ao último) é ignorado; `fim` libera o envio em todas as situações; recusa por ocupado devolve o texto ao campo; reconexão não duplica.
+- [x] **Step 2: Implementar e ver passar.**
+- [x] **Step 3:** conferir com navegador sem janela e serviço falso, a 1366×820 e 390×844, com capturas: vazio, em andamento, longo, erro e teto. Conferir teclado, foco e leitor de tela (`aria-live` só no que é novo).
+- [x] **Step 4: Commit.** `feat(sala): conversa com o agente`
 
 ### Task 7: Dados fictícios
 
@@ -241,20 +241,20 @@ Decisões: no computador, o chat ocupa a coluna da esquerda, abaixo da identific
 
 **Interfaces — Produces:** `receita.aplicarDados?: string` (roda como `sala` em `/srv/projeto`, com o script em `/srv/dados-ficticios.sql`); `projeto.dadosFicticios?` e `projeto.demonstracao?` (caminhos); `demonstracao.json`: `{ entrar: { caminho, campoUsuario, campoSenha, botao }, usuarios: [{ perfil, usuario, senha }] }`.
 
-- [ ] **Step 1: Ignorar antes de criar.** Os dois arquivos entram no `.gitignore` e `git check-ignore` confirma, num commit próprio, antes de existirem.
-- [ ] **Step 2: Testes:** a etapa `dados` vem depois de `aplicacao` e antes de o agente iniciar; sem script, é pulada; script que falha deixa a sala `falhou`, com motivo; arquivo configurado que não existe é recusado na subida.
-- [ ] **Step 3: Script fictício.** Um usuário por perfil, com a mesma senha do administrador de desenvolvimento (o script copia o resumo já gravado, sem trazer senha nem resumo no arquivo); cerca de 10 clientes, 15 processos, 30 atividades em situações variadas e 10 eventos, com datas relativas ao dia. Nomes e documentos claramente inventados, com dígitos verificadores válidos. Tudo numa transação.
-- [ ] **Step 4: Tela.** Na sala pronta, "Entrar como" lista os perfis com usuário e senha para copiar.
-- [ ] **Step 5 [workstation]:** abrir uma sala, entrar com cada perfil e percorrer as telas principais sem erro.
-- [ ] **Step 6: Commit.** `feat(salas): dados fictícios e usuários de demonstração`
+- [x] **Step 1: Ignorar antes de criar.** Os dois arquivos entram no `.gitignore` e `git check-ignore` confirma, num commit próprio, antes de existirem.
+- [x] **Step 2: Testes:** a etapa `dados` vem depois de `aplicacao` e antes de o agente iniciar; sem script, é pulada; script que falha deixa a sala `falhou`, com motivo; arquivo configurado que não existe é recusado na subida.
+- [x] **Step 3: Script fictício.** Um usuário por perfil, com a mesma senha do administrador de desenvolvimento (o script copia o resumo já gravado, sem trazer senha nem resumo no arquivo); cerca de 10 clientes, 15 processos, 30 atividades em situações variadas e 10 eventos, com datas relativas ao dia. Nomes e documentos claramente inventados, com dígitos verificadores válidos. Tudo numa transação.
+- [x] **Step 4: Tela.** Na sala pronta, "Entrar como" lista os perfis com usuário e senha para copiar.
+- [x] **Step 5 [workstation]:** abrir uma sala, entrar com cada perfil e percorrer as telas principais sem erro.
+- [x] **Step 6: Commit.** `feat(salas): dados fictícios e usuários de demonstração`
 
 ### Task 8: Ponta a ponta, medições e operação
 
 **Files:** Create `docs/medicoes/fatia-2.md`. Modify `infra/README.md`, `CLAUDE.md`.
 
-- [ ] **Step 1 [workstation]:** refazer a imagem base; três aberturas medidas por etapa.
-- [ ] **Step 2 [workstation] [gasta a chave]:** dez pedidos pela tela, numa mesma sala: dois de texto, dois de campo novo, um de validação, um de layout, um ambíguo, uma pergunta técnica, um de integração externa e um "desfaça" de campo novo. Anotar tempo, custo, se ficou certo e se a resposta respeitou a regra da conversa. Teto deste passo: US$ 5.
-- [ ] **Step 3 [workstation]:** provocar cada item do Review Focus na sala real, inclusive derrubar a conexão no meio de um pedido e reiniciar a plataforma.
-- [ ] **Step 4:** registrar as medições, com o custo por pedido e por sala, e completar o README: chave, teto, log do agente (`journalctl -u api-agente`), onde fica a conversa e quando refazer a imagem.
-- [ ] **Step 5: Commit** `docs(fatia-2): medições e operação`, e revisão final da branch.
-- [ ] **Step 6: Teste do dono do produto pelo celular**, em 4G: uma mudança de texto e um campo novo. **É o critério de pronto da fatia** e a base da decisão de viabilidade.
+- [x] **Step 1 [workstation]:** refazer a imagem base; três aberturas medidas por etapa.
+- [x] **Step 2 [workstation] [gasta a chave]:** dez pedidos pela tela, numa mesma sala: dois de texto, dois de campo novo, um de validação, um de layout, um ambíguo, uma pergunta técnica, um de integração externa e um "desfaça" de campo novo. Anotar tempo, custo, se ficou certo e se a resposta respeitou a regra da conversa. Teto deste passo: US$ 5.
+- [x] **Step 3 [workstation]:** provocar cada item do Review Focus na sala real, inclusive derrubar a conexão no meio de um pedido e reiniciar a plataforma.
+- [x] **Step 4:** registrar as medições, com o custo por pedido e por sala, e completar o README: chave, teto, log do agente (`journalctl -u api-agente`), onde fica a conversa e quando refazer a imagem.
+- [x] **Step 5: Commit** `docs(fatia-2): medições e operação`, e revisão final da branch.
+- [x] **Step 6: Teste do dono do produto pelo celular**, em 4G: uma mudança de texto e um campo novo. **É o critério de pronto da fatia** e a base da decisão de viabilidade.
