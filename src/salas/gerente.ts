@@ -46,5 +46,6 @@ export interface GerenteDeSalas {
   destruir(id: string): Promise<void>; // não lança quando a sala já não existe
   endereco(id: string): Promise<Endereco | undefined>; // só para sala 'pronta'
   arrumar(): Promise<void>;           // para de novo a VM da pausada, ou da desligada, que ficou ligada
+  aguardarParada(id: string): Promise<void>; // da VM que `arrumar` estiver parando; até lá, nada mexe nela
   recuperar(): Promise<void>;         // na subida da plataforma; se falhar, a próxima consulta que der certo a refaz
 }

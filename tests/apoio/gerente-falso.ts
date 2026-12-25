@@ -78,5 +78,6 @@ export class GerenteFalso implements GerenteDeSalas {
     return (await this.consultar()).salas.find(({ sala }) => sala.id === id)?.endereco;
   }
   async arrumar() { this.arrumacoes++; }
+  async aguardarParada(_id: string) {}
   async recuperar() {}
 }

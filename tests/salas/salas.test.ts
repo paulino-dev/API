@@ -704,6 +704,34 @@ describe('pausa e retomada', () => {
     expect(gerente.destruidas).toEqual([A, B]);
   });
 
+  it('pelo botão, o prazo conta do fim da parada em que a VM estava, mas o total tem limite', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const gerente = new GerenteFalso([novaSala({ id: A, estado: 'desligada' }), novaSala({ id: B, estado: 'desligada' })], DESTINO);
+    for (const id of [A, B]) await inserirSala(id, ana);
+    const { salas } = montar(gerente, {}, undefined, 3000);
+    const dormir = (ms: number) => new Promise<void>((resolver) => setTimeout(resolver, ms));
+    let parada = Promise.resolve();
+    let trabalhoMs = 1500;
+    gerente.aguardarParada = () => parada;
+    const guardar = gerente.guardarAlteracoes.bind(gerente);
+    gerente.guardarAlteracoes = async (id, destino, desistir) => {
+      await parada; // o gerente não mexe na VM antes disso
+      await dormir(trabalhoMs);
+      return desistir!.aborted ? false : guardar(id, destino);
+    };
+    parada = dormir(2000);
+    await salas.encerrar(ana, A); // 3,5 s ao todo
+    expect(gerente.guardadas.map(({ id }) => id)).toEqual([A]);
+
+    trabalhoMs = 60_000;
+    parada = dormir(2000);
+    const inicio = performance.now();
+    await salas.encerrar(ana, B);
+    expect(performance.now() - inicio).toBeGreaterThan(3500);
+    expect(performance.now() - inicio).toBeLessThan(4900); // 4 s, que são 100 dos 120 que a tela espera
+    expect(gerente.destruidas).toEqual([A, B]);
+  });
+
   it('dois cliques em encerrar: o segundo não faz o primeiro desistir de guardar', async () => {
     const { gerente, salas } = await comSalas({ [A]: 'pausada' });
     const guardar = gerente.guardarAlteracoes.bind(gerente);

@@ -1,6 +1,7 @@
 import { access, chmod, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { conferirDadosFicticios, type Projeto } from '../projetos/projetos.js';
+import { comLimite } from '../com-limite.js';
 import { comPastaTemporaria } from '../pasta-temporaria.js';
 import type { Receita } from '../receita.js';
 import { gravarAlteracoes } from './alteracoes.js';
@@ -59,6 +60,9 @@ const PRAZO_DA_RETOMADA_MS = 60_000; // depois de descongelada, até a aplicaç�
 const INTERVALO_DA_RETOMADA_MS = 500;
 const PRAZO_DO_RELOGIO_MS = 15_000;
 const PRAZO_PARA_DESLIGAR_MS = 60_000;
+// Com a VM ligando, o Incus pode recusar a remoção. Somado ao de guardar as alterações, precisa caber na espera da tela.
+const PRAZO_PARA_REMOVER_MS = 15_000;
+const INTERVALO_DA_REMOCAO_MS = 1000;
 
 const ROTEIRO_NA_VM = '/srv/iniciar-aplicacao.sh';
 const UNIDADE_DA_APLICACAO = 'api-app';
@@ -113,6 +117,7 @@ export class GerenteIncus implements GerenteDeSalas {
   private readonly emUso = new Map<string, number>(); // as salas cuja VM alguma operação está mudando, e quantas são
   private mudancasDeUso = 0; // quantas vezes uma operação dessas começou ou terminou
   private readonly paradas = new Map<string, Promise<void>>(); // as VMs que `arrumar` está parando
+  private readonly inicios = new Map<string, Promise<void>>(); // as VMs que estão sendo ligadas para guardar as alterações
   private readonly filasDoCodigo = new Map<string, Promise<unknown>>(); // por projeto
 
   constructor(private readonly d: DependenciasDoGerente) {
@@ -235,6 +240,8 @@ export class GerenteIncus implements GerenteDeSalas {
       try {
         await this.descongelar(instancia);
         if (status === DESLIGADA) await this.ligarSemAplicacao(instancia, desistir);
+        // Ligada pelo Incus, ou por quem desistiu de guardar, ela pode ainda estar subindo.
+        if (instancia.sala.estado === 'desligada') await this.incus.aguardarAgente(nome, LIMITE_DO_AGENTE_MS, desistir);
         await gravarAlteracoes(this.incus, nome, destino);
       } finally {
         if (!desistir?.aborted) {
@@ -305,9 +312,13 @@ export class GerenteIncus implements GerenteDeSalas {
     }
   }
 
+  async aguardarParada(id: string): Promise<void> {
+    while (this.paradas.has(id)) await this.paradas.get(id);
+  }
+
   /** Enquanto `acao` mexe na VM da sala, `arrumar` não a toca. */
   private async usandoVm<T>(id: string, acao: () => Promise<T>): Promise<T> {
-    while (this.paradas.has(id)) await this.paradas.get(id);
+    await this.aguardarParada(id);
     this.emUso.set(id, (this.emUso.get(id) ?? 0) + 1);
     this.mudancasDeUso++;
     try {
@@ -320,18 +331,26 @@ export class GerenteIncus implements GerenteDeSalas {
     }
   }
 
-  private async descongelar({ nome, status, estadoGravado }: InstanciaDeSala): Promise<void> {
+  private async descongelar({ id, nome, status, estadoGravado }: InstanciaDeSala): Promise<void> {
     if (status !== CONGELADA) return;
+    // Antes: a que foi congelada sem que isso fosse gravado pareceria pronta ao voltar, com o relógio atrasado.
+    if (estadoGravado !== 'pausada') {
+      try {
+        await this.gravarNaInstancia(nome, { estado: 'pausada' });
+      } catch (erro) {
+        if ((await this.localizar(id))?.estadoGravado !== 'pausada') throw erro; // o Incus pode dar erro depois de gravar
+      }
+    }
     await this.incus.retomar(nome);
-    // A que foi congelada sem que isso fosse gravado não pode parecer pronta enquanto volta.
-    if (estadoGravado !== 'pausada') await this.gravarNaInstancia(nome, { estado: 'pausada' });
   }
 
   /** O estado é gravado antes: se a plataforma parar no meio, a VM ligada não será tomada por uma sala que funciona. */
-  private async ligarSemAplicacao({ nome, estadoGravado }: InstanciaDeSala, desistir?: AbortSignal): Promise<void> {
+  private async ligarSemAplicacao({ id, nome, estadoGravado }: InstanciaDeSala, desistir?: AbortSignal): Promise<void> {
     if (estadoGravado !== 'desligada') await this.gravarNaInstancia(nome, { estado: 'desligada' });
-    await this.incus.iniciar(nome);
-    await this.incus.aguardarAgente(nome, LIMITE_DO_AGENTE_MS, desistir);
+    desistir?.throwIfAborted();
+    // O início continua mesmo que se desista dele, e o Incus recusaria outro.
+    if (!this.inicios.has(id)) this.inicios.set(id, this.incus.iniciar(nome).finally(() => this.inicios.delete(id)));
+    await this.inicios.get(id);
   }
 
   /** A VM congelada volta com a hora em que parou, e pode ter perdido o endereço, que é dela por prazo. */
@@ -691,13 +710,19 @@ export class GerenteIncus implements GerenteDeSalas {
   }
 
   private async removerInstancia(id: string): Promise<void> {
-    const instancia = await this.localizar(id);
-    if (!instancia) return;
-    try {
-      await this.incus.remover(instancia.nome);
-    } catch (erro) {
-      // Outra chamada pode ter removido antes.
-      if (await this.localizar(id)) throw erro;
+    const prazo = this.agora() + PRAZO_PARA_REMOVER_MS;
+    const inicio = this.inicios.get(id);
+    if (inicio) await comLimite(PRAZO_PARA_REMOVER_MS, () => inicio.catch(() => {}), () => {});
+    for (;;) {
+      const instancia = await this.localizar(id);
+      if (!instancia) return;
+      try {
+        return await this.incus.remover(instancia.nome);
+      } catch (erro) {
+        if (!(await this.localizar(id))) return; // outra chamada pode ter removido antes
+        if (!inicio || this.agora() >= prazo) throw erro;
+      }
+      await new Promise((resolver) => setTimeout(resolver, INTERVALO_DA_REMOCAO_MS));
     }
   }
 

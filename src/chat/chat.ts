@@ -49,7 +49,7 @@ interface Conversa {
   conectadoDesde: number;
   ocupada: boolean; // chegou um `pedido` cujo `fim` ainda não chegou
   enviados: number; // pedidos daqui cujo evento `pedido` ainda não chegou
-  aceitos: number; // os que o agente aceitou e cujo `fim` ainda não contou como uso
+  aceito: boolean; // o agente aceitou um pedido, e o `fim` dele ainda não contou como uso; ele atende um por vez
   daqui: boolean; // o que está em andamento é um deles
   atividade?: EventoPassageiro;
   parcial?: EventoPassageiro;
@@ -78,7 +78,7 @@ export class Chat {
     conversa.enviados++; // antes: o evento pode chegar antes da resposta
     const resposta = await conversa.cliente.pedir(texto, saldoUsd);
     if (resposta === 'aceito') {
-      conversa.aceitos++;
+      conversa.aceito = true;
       this.d.usou?.(sala.id);
     } else if (conversa.enviados > 0) conversa.enviados--;
     else conversa.daqui = false;
@@ -162,7 +162,7 @@ export class Chat {
       const historico = new Historico(this.d.pastaDeDados, sala.id, this.d.limiteDoHistorico);
       conversa = {
         endereco, cliente, parar: () => {}, fila: [], historico, telas: new Set(), conectado: false, conectadoDesde: 0,
-        enviados: 0, aceitos: 0, daqui: false,
+        enviados: 0, aceito: false, daqui: false,
         ocupada: historico.eventos.findLast(({ tipo }) => tipo === 'pedido' || tipo === 'fim')?.tipo === 'pedido',
         recebido: historico.ultimo,
         gastoUsd: historico.eventos.findLast((evento) => evento.tipo === 'fim')?.custoDaSalaUsd ?? 0,
@@ -207,8 +207,8 @@ export class Chat {
       if (conversa.daqui) conversa.enviados--;
     } else if (tipo === 'fim') {
       conversa.ocupada = false;
-      if (conversa.daqui && conversa.aceitos > 0) {
-        conversa.aceitos--;
+      if (conversa.daqui && conversa.aceito) {
+        conversa.aceito = false;
         this.d.usou?.(salaId);
       }
       conversa.daqui = false;

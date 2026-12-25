@@ -94,6 +94,7 @@ interface Operacao { fim: Promise<void>; desistir(): void }
 const PRAZO_DA_CONSULTA_MS = 10_000;
 // A tela espera 120 s pelo encerramento, que ainda precisa remover a VM.
 const PRAZO_PARA_GUARDAR_MS = 75_000;
+const LIMITE_COM_A_PARADA = 4 / 3; // do prazo: 100 s, se a VM ainda estava sendo parada
 const SEM_DONO = 'sem dono';
 
 /** De quem é cada sala. O Incus diz o estado e as etapas; o banco, o dono, o projeto, o teto, o gasto e o último uso. */
@@ -169,9 +170,14 @@ export class Salas {
     this.operacoes.get(id)?.desistir();
     await this.naVezDa(id, async () => {
       const prazoMs = this.d.prazoParaGuardarMs ?? PRAZO_PARA_GUARDAR_MS;
-      // A espera pela operação anterior também conta, mas sobra sempre a metade para tentar.
-      const restaMs = Math.max(prazoMs - (performance.now() - inicio), prazoMs / 2);
       try {
+        const inicioDaParada = performance.now();
+        await this.d.gerente.aguardarParada(id);
+        const agora = performance.now();
+        const semAParadaMs = prazoMs - (agora - inicio) + (agora - inicioDaParada);
+        const ateOLimiteMs = prazoMs * LIMITE_COM_A_PARADA - (agora - inicio);
+        // A espera pela operação anterior também conta, mas sobra sempre a metade para tentar.
+        const restaMs = Math.max(Math.min(semAParadaMs, ateOLimiteMs), prazoMs / 2);
         await this.guardarAlteracoes(id, AbortSignal.timeout(Math.ceil(restaMs)));
       } catch (erro) {
         console.error('As alterações da sala %s não puderam ser guardadas antes de encerrá-la: %s', id, resumirFalha(erro));

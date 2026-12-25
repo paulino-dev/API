@@ -1442,6 +1442,161 @@ describe('GerenteIncus: salas existentes', () => {
     });
   });
 
+  describe('VM que ainda está ligando', () => {
+    const DIFF = /diff-tree/;
+    const DE_OUTRA_PARTIDA = { ...configPronta, 'user.api.partida': 'outra' };
+
+    it.each([
+      ['religada pelo Incus', DE_OUTRA_PARTIDA],
+      ['que outra operação ligou', { ...configPronta, 'user.api.estado': 'desligada' }],
+    ])('a desligada, %s: guardar espera o agente da VM', async (_caso, config) => {
+      let tentativas = 0;
+      const { gerente, instalar } = montar({
+        partida: 'esta', interceptar: ([o]) => (o === 'exec' && ++tentativas <= 5 ? falha("VM agent isn't currently running") : undefined),
+      });
+      instalar(NOME, { ...config });
+      let fim: unknown;
+      void gerente.guardarAlteracoes(ID, join(pasta, 'a.patch')).then((v) => (fim = v), (erro: unknown) => (fim = erro));
+      await ate(() => fim !== undefined);
+      expect(fim).toBe(true);
+      expect(readFileSync(join(pasta, 'a.patch'), 'utf8')).toMatch(/^diff/);
+    });
+
+    /** Um `incus start` que só termina com `ligou`; até lá, o Incus recusa mexer na VM. */
+    function comInicioPreso() {
+      const ligou = trava();
+      let ligando = false;
+      const montado = montar({
+        interceptar: async ([o]) => {
+          if (o === 'start' && ligando) return falha('Instance is busy running a "start" operation');
+          if (o === 'start') {
+            ligando = true;
+            await ligou.aberta;
+            ligando = false;
+          }
+          return o === 'delete' && ligando ? falha('Instance is busy running a "start" operation') : undefined;
+        },
+      });
+      montado.instalar(NOME, { ...pausada });
+      montado.instancias.get(NOME)!.status = 'Stopped';
+      const desistencia = new AbortController();
+      const guarda = montado.gerente.guardarAlteracoes(ID, join(pasta, 'a.patch'), desistencia.signal).catch((erro: unknown) => erro);
+      return { ...montado, ligou, guarda, desistencia, ligando: () => ligando };
+    }
+
+    it('encerrar a que se desistiu de guardar no meio do início espera a VM ligar para removê-la', async () => {
+      const { gerente, instancias, ligou, guarda, desistencia, ligando } = comInicioPreso();
+      await ate(ligando);
+      desistencia.abort();
+      let fim: unknown;
+      void gerente.destruir(ID).then(() => (fim = 'removida'), (erro: unknown) => (fim = erro));
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(fim).toBeUndefined();
+      ligou.abrir();
+      await ate(() => fim);
+      expect([fim, instancias.size]).toEqual(['removida', 0]);
+      expect(await guarda).toBeInstanceOf(Error);
+    });
+
+    it('se a VM não termina de ligar, encerrar falha em até 20 s, em vez de esperar para sempre', async () => {
+      const { gerente, ligou, desistencia, ligando } = comInicioPreso();
+      await ate(ligando);
+      desistencia.abort();
+      const inicio = Date.now();
+      let fim: unknown;
+      void gerente.destruir(ID).catch((erro: unknown) => (fim = erro));
+      await ate(() => fim);
+      expect(String(fim)).toContain('busy');
+      expect(Date.now() - inicio).toBeLessThanOrEqual(20_000);
+      ligou.abrir();
+    });
+
+    it('a remoção recusada logo depois do início é repetida', async () => {
+      let recusas = 2;
+      const { gerente, instancias, ligou, desistencia, ligando, cliente } = comInicioPreso();
+      const remover = cliente.remover.bind(cliente);
+      cliente.remover = async (nome) => { if (recusas-- > 0) throw new Error('busy'); return remover(nome); };
+      await ate(ligando);
+      desistencia.abort();
+      let fim: unknown;
+      void gerente.destruir(ID).then(() => (fim = 'removida'), (erro: unknown) => (fim = erro));
+      ligou.abrir();
+      await ate(() => fim);
+      expect([fim, instancias.size]).toEqual(['removida', 0]);
+    });
+
+    it('quem guarda depois de outro ter desistido aproveita o mesmo início', async () => {
+      const { gerente, chamadas, ligou, desistencia, ligando } = comInicioPreso();
+      await ate(ligando);
+      desistencia.abort();
+      let fim: unknown;
+      void gerente.guardarAlteracoes(ID, join(pasta, 'b.patch')).then((v) => (fim = v), (erro: unknown) => (fim = erro));
+      await ate(() => chamadas.filter(([o]) => o === 'query').length >= 2);
+      ligou.abrir();
+      await ate(() => fim !== undefined);
+      expect(fim).toBe(true);
+      expect(chamadas.filter(([o]) => o === 'start')).toHaveLength(1);
+      expect(chamadas.filter((c) => DIFF.test(c.at(-1)!))).toHaveLength(1);
+    });
+
+    it('quem já desistiu não começa a ligar a VM', async () => {
+      const desistencia = new AbortController();
+      const { gerente, instalar, instancias, chamadas } = montar({
+        interceptar: (a) => { if (a.at(-1) === 'user.api.estado=desligada') desistencia.abort(); return undefined; },
+      });
+      instalar(NOME, { ...pausada });
+      instancias.get(NOME)!.status = 'Stopped';
+      await expect(gerente.guardarAlteracoes(ID, join(pasta, 'a.patch'), desistencia.signal)).rejects.toThrow();
+      expect(chamadas.filter(([o]) => o === 'start')).toEqual([]);
+    });
+  });
+
+  it('aguardarParada espera a VM que arrumar está parando, e só ela', async () => {
+    const parou = trava<undefined>();
+    let parando = false;
+    const { gerente, instalar } = montar({ interceptar: ([o]) => { if (o !== 'stop') return undefined; parando = true; return parou.aberta; } });
+    instalar(NOME, { ...configPronta, 'user.api.estado': 'desligada' });
+    await gerente.aguardarParada(ID);
+    const arrumacao = gerente.arrumar();
+    await ate(() => parando);
+    await gerente.aguardarParada('00000002');
+    let livre = false;
+    const espera = gerente.aguardarParada(ID).then(() => (livre = true));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(livre).toBe(false);
+    parou.abrir(undefined);
+    await Promise.all([espera, arrumacao]);
+  });
+
+  it.each(['retomar', 'guardarAlteracoes'] as const)('%s: a VM congelada só volta depois de a sala constar como pausada', async (operacao) => {
+    let recusar = true;
+    const { gerente, instalar, instancias } = montar({
+      interceptar: (a) => (recusar && a.at(-1) === 'user.api.estado=pausada' ? falha('sem espaço') : undefined),
+    });
+    instalar(NOME, { ...configPronta }, '10.77.0.9'); // consta como pronta
+    instancias.get(NOME)!.status = 'Frozen';
+    const agir = () => (operacao === 'retomar' ? gerente.retomar(ID) : gerente.guardarAlteracoes(ID, join(pasta, 'a.patch')));
+    await expect(agir()).rejects.toThrow('sem espaço');
+    expect(instancias.get(NOME)?.status).toBe('Frozen');
+    expect((await gerente.obter(ID))?.estado).toBe('pausada');
+    recusar = false;
+    await agir();
+    expect(instancias.get(NOME)?.status).toBe(operacao === 'retomar' ? 'Running' : 'Frozen');
+  });
+
+  it('o Incus que dá erro depois de gravar não impede a retomada', async () => {
+    const { gerente, instalar, instancias } = montar({
+      interceptar: (a) => {
+        if (a.at(-1) !== 'user.api.estado=pausada') return undefined;
+        instancias.get(NOME)!.config!['user.api.estado'] = 'pausada';
+        return falha('sem agente');
+      },
+    });
+    instalar(NOME, { ...configPronta }, '10.77.0.9');
+    instancias.get(NOME)!.status = 'Frozen';
+    expect(await gerente.retomar(ID)).toMatchObject({ sala: { estado: 'pronta' } });
+  });
+
   describe('guardar as alterações', () => {
     const destino = () => join(pasta, 'dados', 'salas', ID, 'alteracoes.patch');
     const DIFF = 'git -c core.fsmonitor=false diff-tree -p --binary --no-ext-diff --no-textconv refs/sala/inicio HEAD';

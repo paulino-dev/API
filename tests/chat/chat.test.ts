@@ -374,6 +374,17 @@ describe('Chat', () => {
       expect(usos).toHaveLength(2);
     });
 
+    it('a VM que aceita pedidos sem os terminar não junta renovações para depois', async () => {
+      const { chat, usos } = novoChat();
+      const tela = abrirTela(chat);
+      await vi.waitFor(() => expect(conversa.assinantes.size).toBe(1));
+      for (let i = 0; i < 4; i++) expect(await chat.pedir(sala, servico.endereco, 'oi')).toBe('aceito');
+      expect(usos).toHaveLength(4);
+      for (let n = 1; n <= 8; n += 2) conversa.emitir(pedido(n), fim(n + 1));
+      await vi.waitFor(() => expect(tela.eventos).toHaveLength(8));
+      expect(usos).toHaveLength(5);
+    });
+
     it('o que a VM inventa, e o pedido recusado, não contam', async () => {
       const { chat, usos } = novoChat();
       const tela = abrirTela(chat);
