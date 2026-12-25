@@ -1143,6 +1143,36 @@ describe('chat', () => {
     expect(conversa).toMatchObject({ pedidos: [], interrupcoes: 0, desdes: [] });
   });
 
+  it('enquanto a sala é consultada, a troca para outra recebe 409, e o encerramento, 404, sem chegar ao agente', async () => {
+    const { conversa, gerente, servidor } = await montar();
+    const ids = ['11111111', '22222222', '33333333', '44444444', '55555555', '66666666'];
+    const todas = [novaSala(), ...ids.map((id) => novaSala({ id }))];
+    await registrar(todas);
+    const token = await novoToken();
+    const cookie = `plataforma_sessao=${token}`;
+    const casos = [[EVENTOS, 'GET', ''], [CHAT, 'POST', '{"texto":"oi"}'], [INTERROMPER, 'POST', '']] as const;
+    for (const [i, [caminho, method, corpo]] of casos.entries()) {
+      for (const [id, status, erro] of [
+        [ids[2 * i]!, 409, 'Você abriu outra sala neste navegador.'], [ids[2 * i + 1]!, 404, 'Sala não encontrada.'],
+      ] as const) {
+        await sessoes.ativarSala(token, id);
+        const pendente = Promise.withResolvers<Panorama>();
+        const consulta = vi.spyOn(gerente, 'consultar').mockReturnValue(pendente.promise);
+        const resposta = pedir(servidor, caminho.replace(novaSala().id, id), { method, headers: { cookie } }, corpo);
+        await vi.waitFor(() => expect(consulta).toHaveBeenCalled());
+        const saida = status === 409
+          ? await pedir(servidor, `${SALAS}/${novaSala().id}/entrar`, { method: 'POST', headers: { cookie } })
+          : await pedir(servidor, `${SALAS}/${id}`, { method: 'DELETE' });
+        expect(saida.status).toBe(204);
+        pendente.resolve(gerente.panorama(todas));
+        const { status: recebido, texto } = await resposta;
+        expect([recebido, JSON.parse(texto)], `${caminho} ${status}`).toEqual([status, { erro }]);
+        consulta.mockRestore();
+      }
+    }
+    expect(conversa).toMatchObject({ pedidos: [], interrupcoes: 0, desdes: [] });
+  });
+
   it('se a sala não pôde ser encerrada, o chat continua', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const { gerente, servidor } = await montar();

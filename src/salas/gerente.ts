@@ -38,5 +38,5 @@ export interface GerenteDeSalas {
   retomar(id: string): Promise<void>;
   destruir(id: string): Promise<void>; // não lança quando a sala já não existe
   endereco(id: string): Promise<Endereco | undefined>; // só para sala 'pronta'
-  recuperar(): Promise<void>;         // na subida da plataforma
+  recuperar(): Promise<void>;         // na subida da plataforma; se falhar, a próxima consulta que der certo a refaz
 }

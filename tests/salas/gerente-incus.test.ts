@@ -14,6 +14,8 @@ import { GerenteIncus } from '../../src/salas/gerente-incus.js';
 import { COMANDO_DE_ATUALIZACAO } from '../../src/salas/imagem-base.js';
 import { incusFalso } from '../apoio/incus-falso.js';
 
+vi.setConfig({ testTimeout: 60_000 });
+
 const projeto: Projeto = {
   id: 'x', nome: 'X', repositorio: 'https://exemplo.invalid/x.git', branch: 'main', receita: 'r',
   modelo: 'm', tetoPorSalaUsd: 10, ativo: true,
@@ -79,13 +81,14 @@ afterEach(async () => {
   expect(rejeicoes).toEqual([]);
 });
 
-// Avança o relógio falso até a condição valer.
+// Avança o relógio falso até a condição valer. O prazo é de relógio real: com a máquina carregada, o disco demora.
 async function ate(condicao: () => unknown): Promise<void> {
-  for (let i = 0; i < 3000; i++) {
+  const prazo = performance.now() + 25_000;
+  do {
     if (await condicao()) return;
     await new Promise((resolver) => setImmediate(resolver));
     await vi.advanceTimersByTimeAsync(100);
-  }
+  } while (performance.now() < prazo);
   throw new Error('A condição não foi atendida.');
 }
 
@@ -127,7 +130,7 @@ function montar(opcoes: Opcoes = {}) {
     },
     obterCodigo: opcoes.obterCodigo ?? (async () => ({ arquivoTar: existsSync(pacote) ? pacote : novoPacote(), commit: COMMIT })),
     aoObterCodigo: opcoes.aoObterCodigo,
-    aoConhecerEndereco: opcoes.aoConhecerEndereco,
+    aoConhecerEndereco: opcoes.aoConhecerEndereco ?? (() => {}),
     verificarProntidao: opcoes.verificarProntidao ?? (async () => 200),
     agora: opcoes.agora,
     prazoDoServicoMs: opcoes.prazoDoServicoMs,
@@ -711,6 +714,26 @@ describe('GerenteIncus: várias salas', () => {
     expect(chamadas.filter(([operacao]) => operacao === 'delete')).toEqual([['delete', 'sala-x-00000002', '--force']]);
   });
 
+  it('o fim de uma montagem, com ou sem falha, não esquece as outras', async () => {
+    const copia = trava<undefined>();
+    const { gerente, criar, terminar, instancias } = montar({
+      interceptar: (a) => {
+        if (a[0] === 'copy' && a[2] === 'sala-x-00000001') return copia.aberta;
+        return a[1] === 'sala-x-00000002' && a.at(-1) === 'esperar-banco' ? falha('banco recusou') : undefined;
+      },
+    });
+    for (const id of ['00000001', '00000002', '00000003']) {
+      await criar(id);
+      if (id === '00000001') continue;
+      expect((await terminar(id)).estado).toBe(id === '00000002' ? 'falhou' : 'pronta');
+      // Sem instância ainda, ela só existe no registro da montagem.
+      expect(instancias.has('sala-x-00000001')).toBe(false);
+      expect(await gerente.obter('00000001')).toMatchObject({ estado: 'criando', etapa: 'vm' });
+    }
+    copia.abrir(undefined);
+    expect((await terminar('00000001')).estado).toBe('pronta');
+  });
+
   it('o código é obtido um por vez em cada projeto, sem um projeto esperar pelo outro, nem uma falha travar a fila', async () => {
     const pedidos: { projeto: string; responder: (falhou?: boolean) => void }[] = [];
     const { criar, terminar } = montar({
@@ -1172,5 +1195,39 @@ describe('GerenteIncus: salas existentes', () => {
       { estado: 'pronta' },
       { estado: 'pausada' },
     ]);
+  });
+
+  it('com o Incus fora do ar na subida, recuperar vale na primeira consulta que der certo', async () => {
+    let foraDoAr = true;
+    const { gerente, criar, instalar, chamadas } = montar({
+      interceptar: ([operacao]) => (foraDoAr && operacao === 'list' ? falha('sem conexão') : operacao === 'copy' ? new Promise(() => {}) : undefined),
+    });
+    instalar('sala-x-00000001', { ...configPronta, 'user.api.estado': 'criando' });
+    await expect(gerente.recuperar()).rejects.toThrow('sem conexão');
+    await expect(gerente.consultar()).rejects.toThrow('sem conexão');
+    foraDoAr = false;
+    await criar('00000002');
+    const estados = async () => (await gerente.consultar()).salas.map(({ sala }) => [sala.id, sala.estado]);
+    expect(await estados()).toEqual([['00000001', 'falhou'], ['00000002', 'criando']]);
+    // Só uma vez: a que ficar em criação depois disso é de outra história.
+    instalar('sala-x-00000003', { ...configPronta, 'user.api.estado': 'criando' });
+    const antes = chamadas.length;
+    expect(await estados()).toEqual([['00000001', 'falhou'], ['00000003', 'criando'], ['00000002', 'criando']]);
+    expect(chamadas).toHaveLength(antes + 1);
+  });
+
+  it('recuperar não toca na sala cuja criação começou durante a listagem', async () => {
+    const [listagem, vm] = [trava<undefined>(), trava<undefined>()];
+    const { gerente, criar, instancias } = montar({
+      interceptar: ([operacao]) => (operacao === 'list' ? listagem.aberta : operacao === 'start' ? vm.aberta : undefined),
+    });
+    const recuperacao = gerente.recuperar();
+    await criar(ID);
+    await ate(() => instancias.get(NOME)?.config?.['user.api.estado'] === 'criando');
+    listagem.abrir(undefined);
+    await recuperacao;
+    expect(instancias.get(NOME)?.config?.['user.api.estado']).toBe('criando');
+    await gerente.destruir(ID);
+    vm.abrir(undefined);
   });
 });

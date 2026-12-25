@@ -48,7 +48,10 @@ export function rotasDoChat(d: DependenciasDasRotas, req: IncomingMessage, res: 
     const pronta = (await d.salas.destino(id)) ?? (await d.salas.renovarDestino(id));
     // Durante a espera, a sessão pode ter caído ou trocado de sala: quem a perdeu não é mais atendido.
     if (queda.aborted) return void recusar(401, SEM_SESSAO);
-    if (conexao.queda.aborted) return void recusar(409, OUTRA_SALA);
+    if (conexao.queda.aborted) {
+      const existe = await d.salas.podeAcessar(usuario, id); // também cai quando a sala é encerrada
+      return void (existe ? recusar(409, OUTRA_SALA) : recusar(404, SALA_NAO_ENCONTRADA));
+    }
     return pronta ?? void recusar(409, 'Não há sala pronta para conversar.');
   }
 

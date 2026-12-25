@@ -385,6 +385,7 @@ describe('com o gerente de verdade, num Incus falso', () => {
       verificarProntidao: async () => 200,
       agente: { empacotar: async (destino) => writeFileSync(destino, 'agente'), montarAmbiente: async () => '', responde: async () => true },
       aoObterCodigo: (id, commit) => salas.registrarCommit(id, commit),
+      aoConhecerEndereco: (id, endereco) => salas.ocuparEndereco(id, endereco),
     });
     const { salas } = montar(gerente);
     return { gerente, salas };
@@ -422,5 +423,28 @@ describe('com o gerente de verdade, num Incus falso', () => {
     expect(await depois.salas.obter(ana, id)).toMatchObject({ estado: 'falhou', donoNome: 'Ana' });
     await depois.salas.encerrar(ana, id);
     expect([...incus.instancias.keys()]).toEqual(['api-base-demo']);
+  });
+
+  it('o endereço da sala apagada por fora, entregue à VM de outra, deixa de servir a antiga', async () => {
+    let apagar: (() => void) | undefined;
+    const incus = incusFalso(([operacao]) => {
+      if (operacao === 'copy') apagar?.(); // depois da listagem que abriu a segunda: a plataforma ainda não sabe
+      return undefined;
+    });
+    incus.instancias.set('api-base-demo', { status: 'Stopped', config: {} });
+    const { salas, gerente } = subir(incus);
+    const abrir = async (usuario: Usuario) => {
+      const { id } = await salas.abrir(usuario, 'demo');
+      await vi.waitFor(async () => expect((await gerente.obter(id))?.estado).toBe('pronta'), 10_000);
+      return id;
+    };
+    const antiga = await abrir(ana);
+    expect((await salas.destino(antiga))?.endereco.host).toBe('10.77.0.23');
+    apagar = () => incus.instancias.delete(`sala-demo-${antiga}`);
+    const nova = await abrir(bia);
+    vi.spyOn(gerente, 'consultar').mockReturnValue(new Promise(() => {})); // só a memória responde
+    expect(await salas.destino(antiga)).toBeUndefined();
+    vi.mocked(gerente.consultar).mockRestore();
+    expect((await salas.destino(nova))?.endereco.host).toBe('10.77.0.23');
   });
 });

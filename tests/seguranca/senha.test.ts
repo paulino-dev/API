@@ -1,6 +1,8 @@
 import { scryptSync } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { conferirSenha, resumirSenha } from '../../src/seguranca/senha.js';
+
+vi.setConfig({ testTimeout: 30_000 }); // conferir uma senha custa caro de propósito
 
 describe('senha', () => {
   it('confere a certa e recusa a errada e a vazia', async () => {

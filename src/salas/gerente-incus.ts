@@ -69,7 +69,7 @@ export interface DependenciasDoGerente {
   verificarProntidao: (endereco: Endereco, caminho: string) => Promise<number | undefined>; // status HTTP
   agente: ServicoDoAgente;
   aoObterCodigo?: (salaId: string, commit: string) => Promise<void>;
-  aoConhecerEndereco?: (salaId: string, endereco: Endereco) => void; // o endereço passou a ser desta sala
+  aoConhecerEndereco: (salaId: string, endereco: Endereco) => void; // o endereço passou a ser desta sala
   aoFicarPronta?: (sala: Sala, endereco: Endereco) => void;
   agora?: () => number;
   prazoDoServicoMs?: number; // de cada comando de `servicos`
@@ -92,6 +92,7 @@ export class GerenteIncus implements GerenteDeSalas {
   private readonly agora: () => number;
   // Por id. Enquanto existir, vale mais que a configuração da instância.
   private readonly montagens = new Map<string, Montagem>();
+  private faltaRecuperar = false; // o Incus não respondeu na subida
   private readonly filasDoCodigo = new Map<string, Promise<unknown>>(); // por projeto
 
   constructor(private readonly d: DependenciasDoGerente) {
@@ -136,7 +137,11 @@ export class GerenteIncus implements GerenteDeSalas {
 
   async consultar(): Promise<Panorama> {
     const antes = [...this.montagens.values()];
-    const instancias = await this.incus.listar();
+    let instancias = await this.incus.listar();
+    if (this.faltaRecuperar) {
+      await this.recuperar();
+      instancias = await this.incus.listar();
+    }
     // A listagem pode ser de antes de a instância existir, ou de ela ser removida: para as que estavam em montagem
     // quando ela começou, vale o que se sabe agora.
     const emMemoria = new Map([...antes, ...this.montagens.values()].map((montagem) => [montagem.sala.id, montagem]));
@@ -204,8 +209,12 @@ export class GerenteIncus implements GerenteDeSalas {
   }
 
   async recuperar(): Promise<void> {
-    const emMontagem = new Set(this.montagens.keys());
-    for (const { id, nome, sala } of await this.lerInstancias()) {
+    const antes = [...this.montagens.keys()];
+    this.faltaRecuperar = true;
+    const instancias = await this.lerInstancias();
+    this.faltaRecuperar = false;
+    const emMontagem = new Set([...antes, ...this.montagens.keys()]); // também a que começou durante a listagem
+    for (const { id, nome, sala } of instancias) {
       if (sala?.estado !== 'criando' || emMontagem.has(id)) continue;
       try {
         await this.gravarNaInstancia(nome, { estado: 'falhou', motivoDaFalha: 'A plataforma reiniciou durante a criação.' });
@@ -470,7 +479,7 @@ export class GerenteIncus implements GerenteDeSalas {
       const host = await this.incus.ipv4(nome);
       if (!host) return undefined;
       const endereco = { host, porta };
-      this.d.aoConhecerEndereco?.(sala.id, endereco);
+      this.d.aoConhecerEndereco(sala.id, endereco);
       return { endereco, status: await this.d.verificarProntidao(endereco, prontidao.caminho) };
     } catch {
       return undefined;
