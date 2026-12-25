@@ -11,6 +11,7 @@ import { LimiteDeTentativas } from './limite-de-tentativas.js';
 import type { Projetos } from './projetos/projetos.js';
 import { aceitaHtml, criarProxy } from './proxy/proxy.js';
 import { responderJson } from './resposta-json.js';
+import { rotasDaAdministracao } from './rotas/administracao.js';
 import { recusaDaSala, rotasDasSalas, type Saude } from './rotas/salas.js';
 import { rotasDaSessao, tokensDe, type Acesso } from './rotas/sessao.js';
 import { Conexoes } from './salas/conexoes.js';
@@ -21,16 +22,17 @@ import type { Usuarios } from './usuarios/usuarios.js';
 
 export interface DependenciasDoServidor {
   salas: Salas;
-  projetos: Pick<Projetos, 'obter' | 'doUsuario'>;
+  projetos: Projetos;
   chat: Chat;
   usuarios: Usuarios;
   sessoes: Sessoes;
   verificarProntidao: (endereco: Endereco, caminho: string) => Promise<number | undefined>; // status HTTP
   lerDemonstracao: (caminho: string) => Demonstracao;
   usou: (salaId: string) => void; // alguém, e não uma consulta automática
+  porQueNaoGuardou: (salaId: string) => string | undefined; // da sala vencida que por isso não foi encerrada
   pastaPublica: string;
   intervaloDoComentarioMs?: number; // no SSE do chat
-  limite?: LimiteDeTentativas; // de login
+  limite?: LimiteDeTentativas; // de senha
 }
 
 const PREFIXO = '/_plataforma/';
@@ -172,22 +174,25 @@ export function criarServidor(d: DependenciasDoServidor): Server {
   }
 
   function rotasDaApi(recurso: string, req: IncomingMessage, res: ServerResponse, acesso: Acesso): Record<string, Metodos> {
-    const { chat, projetos, sessoes, usou, intervaloDoComentarioMs } = d;
+    const { chat, projetos, usuarios, sessoes, usou, porQueNaoGuardou, intervaloDoComentarioMs } = d;
     return {
       ...rotasDoChat({ chat, salas, acesso, usou, intervaloDoComentarioMs, lerDemonstracao }, req, res),
       ...rotasDasSalas({ salas, projetos, sessoes, conexoes, acesso, aplicacaoPronta, usou }, recurso, req, res),
+      ...rotasDaAdministracao({ salas, projetos, usuarios, chat, limite, acesso, porQueNaoGuardou }, recurso, req, res),
     };
   }
 
   async function atenderPlataforma(
     req: IncomingMessage, res: ServerResponse, recurso: string, acesso?: Acesso,
   ): Promise<void> {
+    // Antes de tudo: quem não é administrador recebe o mesmo que num endereço inexistente, qualquer que seja o método.
+    if (eDaAdministracao(recurso) && acesso?.sessao.usuario.papel !== 'administrador') return naoEncontrado(res);
     const rotas: Record<string, Metodos> = {
       ...rotasDaSessao({ usuarios: d.usuarios, sessoes: d.sessoes, limite, acesso }, req, res),
       ...(acesso && rotasDaApi(recurso, req, res, acesso)),
     };
     const metodos = Object.hasOwn(rotas, recurso) ? rotas[recurso] : await rotaDoArquivo(d.pastaPublica, recurso, res);
-    if (!metodos) return responderJson(res, 404, { erro: 'Não encontrado.' });
+    if (!metodos) return naoEncontrado(res);
 
     // Em HEAD, o próprio Node deixa o corpo de fora.
     const metodo = req.method === 'HEAD' ? 'GET' : req.method!;
@@ -253,6 +258,21 @@ export function criarServidor(d: DependenciasDoServidor): Server {
 /** O login não tem como exigir sessão; consultar e encerrar a que existe, sim. */
 function dispensaSessao({ method }: IncomingMessage, recurso: string): boolean {
   return ARQUIVOS_LIVRES.has(recurso) || (recurso === 'api/sessao' && method === 'POST');
+}
+
+function naoEncontrado(res: ServerResponse): void {
+  responderJson(res, 404, { erro: 'Não encontrado.' });
+}
+
+/** Todo `api/admin/…` e todo arquivo `admin…`, também o que ainda vai ser criado. Os arquivos aceitam o nome codificado. */
+function eDaAdministracao(recurso: string): boolean {
+  let nome = recurso;
+  try {
+    nome = decodeURIComponent(recurso);
+  } catch {
+    // Malformado: não leva a arquivo nenhum.
+  }
+  return /^(api\/)?admin/.test(nome);
 }
 
 function ePagina(req: IncomingMessage, caminho: string): boolean {

@@ -1,11 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { lerCorpo } from '../corpo-do-pedido.js';
 import { eObjeto } from '../json.js';
-import { origemDe, type LimiteDeTentativas } from '../limite-de-tentativas.js';
+import { conferirComLimite, type LimiteDeTentativas } from '../limite-de-tentativas.js';
 import { responderJson } from '../resposta-json.js';
 import type { Conexao } from '../salas/conexoes.js';
 import { COOKIE_DA_SESSAO, type Sessao, type Sessoes } from '../usuarios/sessoes.js';
-import { LIMITE_DO_EMAIL, normalizarEmail, type Conferido, type Usuario, type Usuarios } from '../usuarios/usuarios.js';
+import { LIMITE_DO_EMAIL, normalizarEmail, type Usuario, type Usuarios } from '../usuarios/usuarios.js';
 
 // Quem decide se a sessão vale é o banco. Com 7 dias também no cookie, ele teria de ser reenviado a cada renovação.
 const VALIDADE_DO_COOKIE_S = 400 * 24 * 60 * 60; // o máximo que os navegadores aceitam
@@ -39,35 +39,21 @@ export function rotasDaSessao(d: DependenciasDaSessao, req: IncomingMessage, res
         const credenciais = lerCredenciais(corpo);
         if (!credenciais) return recusar(400, 'Informe o e-mail e a senha.');
 
-        const { limite } = d;
-        const porOrigem = `origem ${origemDe(req)}`;
-        const porEmail = `e-mail ${normalizarEmail(credenciais.email)}`;
-        const espera = Math.max(limite.segundosDeEspera(porOrigem), limite.segundosDeEspera(porEmail));
-        if (espera > 0) {
+        const tentativa = await conferirComLimite(d.limite, req, normalizarEmail(credenciais.email), async () => {
+          const conferido = await d.usuarios.autenticar(credenciais.email, credenciais.senha);
+          const token = conferido && (await d.sessoes.abrir(conferido.usuario.id, conferido.resumo));
+          return token && { usuario: conferido.usuario, token };
+        });
+        if (tentativa.esperaS !== undefined) {
           return recusar(429, 'Muitas tentativas de login. Espere alguns minutos e tente de novo.', {
-            'Retry-After': String(espera),
+            'Retry-After': String(tentativa.esperaS),
           });
         }
-        // Conta antes de conferir, o que demora: senão, muitas tentativas simultâneas passariam juntas pelo limite.
-        limite.falhou(porOrigem);
-        limite.falhou(porEmail);
-        let conferido: Conferido | undefined;
-        let token: string | undefined;
-        try {
-          conferido = await d.usuarios.autenticar(credenciais.email, credenciais.senha);
-          token = conferido && (await d.sessoes.abrir(conferido.usuario.id, conferido.resumo));
-        } catch (erro) {
-          limite.desfazer(porOrigem);
-          limite.desfazer(porEmail);
-          throw erro;
-        }
-        if (!conferido || !token) return recusar(401, 'E-mail ou senha incorretos.');
-        // As outras falhas da origem continuam: quem tem uma conta não pode zerá-las para testar as dos outros.
-        limite.desfazer(porOrigem);
-        limite.acertou(porEmail);
+        if (!tentativa.resultado) return recusar(401, 'E-mail ou senha incorretos.');
+        const { usuario, token } = tentativa.resultado;
 
         for (const anterior of tokensDe(req)) await d.sessoes.encerrar(anterior); // o navegador vai esquecê-la
-        responderJson(res, 200, paraTela(conferido.usuario), { 'Set-Cookie': montarCookie(req, token, VALIDADE_DO_COOKIE_S) });
+        responderJson(res, 200, paraTela(usuario), { 'Set-Cookie': montarCookie(req, token, VALIDADE_DO_COOKIE_S) });
       },
       async DELETE() {
         // Todas as cópias: a que sobrasse valendo manteria a pessoa dentro.

@@ -53,6 +53,36 @@ export class LimiteDeTentativas {
   }
 }
 
+/** `esperaS`: a origem ou o e-mail já falhou demais, e nada foi conferido. Sem ele, `resultado` só falta se a senha estiver errada. */
+export type Tentativa<T> = { esperaS: number } | { esperaS?: undefined; resultado: T | undefined };
+
+/** Confere uma senha, contando as falhas pela origem e pelo e-mail. `conferir` devolve `undefined` se ela estiver errada. */
+export async function conferirComLimite<T>(
+  limite: LimiteDeTentativas, req: IncomingMessage, email: string, conferir: () => Promise<T | undefined>,
+): Promise<Tentativa<T>> {
+  const porOrigem = `origem ${origemDe(req)}`;
+  const porEmail = `e-mail ${email}`;
+  const esperaS = Math.max(limite.segundosDeEspera(porOrigem), limite.segundosDeEspera(porEmail));
+  if (esperaS > 0) return { esperaS };
+  // Conta antes de conferir, o que demora: senão, muitas tentativas simultâneas passariam juntas pelo limite.
+  limite.falhou(porOrigem);
+  limite.falhou(porEmail);
+  let resultado: T | undefined;
+  try {
+    resultado = await conferir();
+  } catch (erro) {
+    limite.desfazer(porOrigem);
+    limite.desfazer(porEmail);
+    throw erro;
+  }
+  if (resultado !== undefined) {
+    // As outras falhas da origem continuam: quem tem uma conta não pode zerá-las para testar as dos outros.
+    limite.desfazer(porOrigem);
+    limite.acertou(porEmail);
+  }
+  return { resultado };
+}
+
 /**
  * O último endereço de X-Forwarded-For é o que o túnel acrescentou; os anteriores, quem pede escolhe. Só dá para
  * confiar nele porque a plataforma escuta em 127.0.0.1: de fora, ninguém chega aqui sem passar pelo túnel.

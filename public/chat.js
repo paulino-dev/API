@@ -1,7 +1,7 @@
 import {
   aoClicarNoBotao, botaoDoEnvio, conexaoMorreu, estadoInicial, mostrarExemplos, podeEnviar, reduzir, ROTULOS,
 } from './chat-estado.js';
-import { interpretar } from './chat-texto.js';
+import { criarMensagem, formatar } from './chat-mensagens.js';
 import { escrever } from './escrever.js';
 import { lerResposta } from './resposta.js';
 import { formatarTempo } from './sala-tempo.js';
@@ -20,7 +20,6 @@ const DISTANCIA_DO_FIM_PX = 40;
 const SEM_RESPOSTA = 'Não foi possível enviar. Confira a conexão e tente de novo.';
 const SEM_CONFIRMACAO = 'O agente não confirmou o pedido. Tente de novo em instantes.';
 const PARAR_SEM_RESPOSTA = 'Não foi possível parar. Confira a conexão e tente de novo.';
-const AUTORES = { cliente: 'Você: ', agente: 'Agente: ', aviso: 'Aviso: ', erro: 'Aviso: ' };
 
 /**
  * A conversa da sala. `agora` é a hora do servidor; `conferirSala` a consulta de novo, porque ela pode ter
@@ -241,7 +240,7 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminar, aoEntra
   function desenhar() {
     desenhoMarcado = false;
     const { enviando, parcial, ocupado } = estado;
-    mensagens.append(...estado.mensagens.slice(mensagens.childElementCount).map(criarMensagem));
+    mensagens.append(...estado.mensagens.slice(mensagens.childElementCount).map((mensagem) => criarMensagem(mensagem, 'Você')));
     porId('vazio').hidden = !carregada || Boolean(estado.mensagens.length || enviando);
     porId('exemplos').hidden = !mostrarExemplos(estado);
 
@@ -309,39 +308,4 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminar, aoEntra
 /** O toque é o que importa: um computador com a janela estreita continua com teclado. */
 function noCelular() {
   return matchMedia('(pointer: coarse)').matches;
-}
-
-function criarMensagem({ de, texto }) {
-  const mensagem = document.createElement('div');
-  mensagem.className = `mensagem ${de}`;
-  const autor = document.createElement('span');
-  autor.className = 'so-leitor';
-  autor.textContent = AUTORES[de];
-  mensagem.append(autor, ...(de === 'agente' ? formatar(texto) : [texto]));
-  return mensagem;
-}
-
-/** Cria os elementos um a um: o texto de fora nunca é interpretado como HTML. */
-function formatar(texto) {
-  return interpretar(texto).map((bloco) => {
-    const elemento = document.createElement(bloco.tipo);
-    if (bloco.tipo === 'p') {
-      elemento.append(...bloco.trechos.map(criarTrecho));
-    } else {
-      if (bloco.tipo === 'ol') elemento.start = bloco.inicio;
-      for (const trechos of bloco.itens) {
-        const item = document.createElement('li');
-        item.append(...trechos.map(criarTrecho));
-        elemento.append(item);
-      }
-    }
-    return elemento;
-  });
-}
-
-function criarTrecho({ texto, negrito }) {
-  if (!negrito) return texto;
-  const forte = document.createElement('strong');
-  forte.textContent = texto;
-  return forte;
 }

@@ -43,7 +43,7 @@ function aberturaParaDistinguir(sala, salas) {
   return `aberta em ${repetida ? dataEHora(criadaEm, true) : texto}`;
 }
 
-function dataEHora(iso, comSegundos = false) {
+export function dataEHora(iso, comSegundos = false) {
   const data = new Date(iso);
   const juntar = (separador, ...numeros) => numeros.map((numero) => String(numero).padStart(2, '0')).join(separador);
   const hora = juntar(':', data.getHours(), data.getMinutes(), ...(comSegundos ? [data.getSeconds()] : []));
@@ -55,10 +55,13 @@ export function nomeLido({ projeto, abertura }) {
   return abertura ? `${projeto}, ${abertura}` : projeto;
 }
 
+export function emDolares(valor) {
+  return `US$ ${valor.toFixed(2).replace('.', ',')}`;
+}
+
 /** Vazio para o cliente: a plataforma nem lhe manda estes dados. */
 function paraEquipe({ gastoUsd, tetoUsd, branch, commit }) {
   if (gastoUsd === undefined) return '';
-  const emDolares = (valor) => `US$ ${valor.toFixed(2).replace('.', ',')}`;
   return [`${emDolares(gastoUsd)} de ${emDolares(tetoUsd)}`, branch && `branch ${branch}`, commit?.slice(0, 7)].filter(Boolean).join(' · ');
 }
 

@@ -355,6 +355,25 @@ describe('encerramento por prazo', () => {
     expect(gerente.destruidas).toEqual([B, A]);
   });
 
+  it('diz por que a vencida não foi encerrada, até alguém a usar ou ela poder ser guardada', async () => {
+    const { gerente, ciclo } = await montar({ [A]: 'pausada', [B]: 'pausada', [C]: 'pausada' });
+    const guardar = gerente.guardarAlteracoes.bind(gerente);
+    gerente.guardarAlteracoes = async () => { throw new Error('git quebrou'); };
+    vi.spyOn(gerente, 'destruir').mockRejectedValue(new Error('incus quebrou'));
+    const motivos = () => [A, B, C].map((id) => ciclo.porQueNaoGuardou(id));
+    expect(motivos()).toEqual([undefined, undefined, undefined]);
+    hora = INICIO + 7 * DIA;
+    await ciclo.conferir();
+    expect(motivos()).toEqual(Array(3).fill('git quebrou'));
+    ciclo.usou(A);
+    expect(motivos()).toEqual([undefined, 'git quebrou', 'git quebrou']);
+    // Guardada, mas a VM não pôde ser removida: o aviso já não é verdade.
+    gerente.guardarAlteracoes = guardar;
+    hora += DIA;
+    await ciclo.conferir();
+    expect(motivos()).toEqual([undefined, undefined, undefined]);
+  });
+
   it('com outra operação em andamento, tenta no minuto seguinte, e não no outro dia', async () => {
     const { gerente, salas, ciclo } = await montar({ [A]: 'pausada' });
     const demora = Promise.withResolvers<void>();

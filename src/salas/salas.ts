@@ -20,6 +20,11 @@ export interface SalaDoUsuario extends Sala {
   demonstracao?: string;              // caminho do arquivo do projeto
 }
 
+/** Para o administrador. Sem `estado`, o Incus não pôde ser consultado. */
+export type SalaAberta = Omit<SalaDoUsuario, 'estado'> & { estado?: Sala['estado'] };
+export type SalaEncerrada = Pick<SalaDoUsuario, 'id' | 'projetoNome' | 'donoNome' | 'branch' | 'commit' | 'criadaEm' | 'tetoUsd' | 'gastoUsd'> &
+  { encerradaEm: string };
+
 export interface Limites {
   ativas: number;                     // em criação, prontas ou sendo retomadas
   total: number;                      // tudo o que ocupa a máquina: a pausada mantém a memória
@@ -62,6 +67,14 @@ export class ErroDeEncerramento extends Error {
     super('Não foi possível encerrar a sala agora. Tente de novo em instantes.');
   }
 }
+/** Não vai para a tela do cliente: a mensagem é a da causa. */
+export class ErroAoGuardar extends Error {
+  constructor(causa: unknown) {
+    super(causa instanceof Error ? causa.message : String(causa), { cause: causa });
+  }
+}
+/** A mensagem pode ir para a tela, ao lado do campo. */
+export class ErroDeTeto extends Error {}
 export class ErroDeConsulta extends Error {
   constructor(causa: unknown) {
     super('Não foi possível consultar as salas agora. Tente de novo em instantes.', { cause: causa });
@@ -89,6 +102,7 @@ interface Linha {
   commit: string;
   criadaEm: Date;
   usadaEm: Date;
+  encerradaEm: Date | null;
   tetoUsd: string;                    // o `pg` devolve numeric como texto
   gastoUsd: string;
 }
@@ -105,6 +119,7 @@ const MINIMO_PARA_GUARDAR_MS = 60_000; // com menos que isso não se tenta, porq
 const RESERVA_PARA_REMOVER_MS = 25_000; // a VM que estava ligando pode recusar a remoção por até 15 s
 const VALIDADE_DO_INICIO_MS = 2000;
 const SEM_DONO = 'sem dono';
+const ENCERRADAS_POR_VEZ = 20;
 
 /** De quem é cada sala. O Incus diz o estado e as etapas; o banco, o dono, o projeto, o teto, o gasto e o último uso. */
 export class Salas {
@@ -168,6 +183,82 @@ export class Salas {
 
   /** O que a página de início mostra. Ela fica aberta e se atualiza sozinha: uma consulta ao Incus serve a todas por 2 s. */
   async inicio(usuario: Usuario): Promise<{ salas: SalaDoUsuario[]; semVaga: boolean }> {
+    const consulta = this.consultaRecente();
+    const panorama = await consulta.panorama;
+    const [salas, haVaga] = await Promise.all([
+      this.asDoUsuario(usuario, panorama), this.haVaga(this.d.banco, panorama, consulta.inicio),
+    ]);
+    return { salas, semVaga: !haVaga };
+  }
+
+  /** Todas as abertas, com as sem dono no fim. Com o Incus fora do ar, as do banco, sem o estado. */
+  async abertas(administrador: Usuario): Promise<{ salas: SalaAberta[]; semIncus: boolean }> {
+    const panorama = await this.panoramaSePuder();
+    if (panorama) return { salas: await this.asDoUsuario(administrador, panorama), semIncus: false };
+    const salas = (await this.lerAbertas('true', [])).map((linha) => (
+      { ...juntar({ id: linha.id, commit: '', criadaEm: '', temposMs: {} }, linha), estado: undefined }
+    ));
+    return { salas, semIncus: true };
+  }
+
+  /** Da última encerrada à primeira, em partes: `antes` é o id da última da parte anterior. */
+  async encerradas(antes?: string): Promise<{ salas: SalaEncerrada[]; haMais: boolean }> {
+    const linhas = await this.lerLinhas(
+      `encerrada_em IS NOT NULL
+       AND ($1::text IS NULL OR (encerrada_em, salas.id) < (SELECT encerrada_em, id FROM salas WHERE id = $1))
+       ORDER BY encerrada_em DESC, salas.id DESC LIMIT ${ENCERRADAS_POR_VEZ + 1}`, [antes ?? null],
+    );
+    const salas = linhas.slice(0, ENCERRADAS_POR_VEZ).map(({ id, projetoNome, donoNome, branch, commit, criadaEm, encerradaEm, tetoUsd, gastoUsd }) => ({
+      id, projetoNome, donoNome, branch, commit, criadaEm: criadaEm.toISOString(), encerradaEm: encerradaEm!.toISOString(),
+      tetoUsd: Number(tetoUsd), gastoUsd: Number(gastoUsd),
+    }));
+    return { salas, haMais: linhas.length > ENCERRADAS_POR_VEZ };
+  }
+
+  /** Os projetos com imagem base pronta; `undefined` se não foi possível consultar o Incus. */
+  async imagensProntas(): Promise<string[] | undefined> {
+    return (await this.panoramaSePuder())?.imagens;
+  }
+
+  /** De todas as salas, abertas e encerradas. A soma é do banco, exata; só o total vira número. */
+  async gastoPorProjeto(): Promise<Map<string, number>> {
+    const linhas = await this.d.banco.consultar<{ projetoId: string; gastoUsd: string }>(
+      'SELECT projeto_id AS "projetoId", sum(gasto_usd) AS "gastoUsd" FROM salas GROUP BY projeto_id',
+    );
+    return new Map(linhas.map(({ projetoId, gastoUsd }) => [projetoId, Number(gastoUsd)]));
+  }
+
+  /** Vale no próximo pedido. O gasto pode estar mudando: quem compara é o banco, ao gravar. */
+  async mudarTeto(id: string, tetoUsd: unknown): Promise<void> {
+    if (typeof tetoUsd !== 'number' || !Number.isFinite(tetoUsd) || tetoUsd <= 0) {
+      throw new ErroDeTeto('Informe um valor em dólares maior que zero.');
+    }
+    if (!eIdDeSala(id)) throw new ErroDeAcesso(SALA_NAO_ENCONTRADA);
+    const mudadas = await this.d.banco.consultar(
+      'UPDATE salas SET teto_usd = $2 WHERE id = $1 AND encerrada_em IS NULL AND gasto_usd < $2::numeric RETURNING id', [id, tetoUsd],
+    );
+    if (mudadas.length > 0) return;
+    const conta = await this.conta(id);
+    if (!conta) throw new ErroDeAcesso(SALA_NAO_ENCONTRADA);
+    const gasto = (Math.ceil(conta.gastoUsd * 100) / 100).toFixed(2).replace('.', ','); // para cima: este valor não serve
+    throw new ErroDeTeto(`O teto precisa ser maior que o gasto da sala, que já é de US$ ${gasto}.`);
+  }
+
+  /** Aberta ou encerrada. */
+  async existe(id: string): Promise<boolean> {
+    return eIdDeSala(id) && (await this.d.banco.consultar('SELECT 1 FROM salas WHERE id = $1', [id])).length > 0;
+  }
+
+  private async panoramaSePuder(): Promise<Panorama | undefined> {
+    try {
+      return await this.consultaRecente().panorama;
+    } catch (erro) {
+      if (erro instanceof ErroDeConsulta) return undefined; // já está no log
+      throw erro;
+    }
+  }
+
+  private consultaRecente(): Consulta {
     if (!this.recente || performance.now() >= this.recente.venceEm) {
       const nova: Consulta = { inicio: this.relogio, panorama: this.consultar(), venceEm: Infinity };
       this.recente = nova;
@@ -176,12 +267,7 @@ export class Salas {
         () => { if (this.recente === nova) this.recente = undefined; },
       );
     }
-    const consulta = this.recente;
-    const panorama = await consulta.panorama;
-    const [salas, haVaga] = await Promise.all([
-      this.asDoUsuario(usuario, panorama), this.haVaga(this.d.banco, panorama, consulta.inicio),
-    ]);
-    return { salas, semVaga: !haVaga };
+    return this.recente;
   }
 
   private async asDoUsuario(usuario: Usuario, { salas }: Panorama): Promise<SalaDoUsuario[]> {
@@ -264,7 +350,7 @@ export class Salas {
   async encerrarPorPrazo(id: string, aindaVencida: () => Promise<boolean>): Promise<void> {
     if (this.operacoes.has(id)) return; // fica para a próxima conferência
     await this.naVezDa(id, async (desistir) => {
-      await this.guardarAlteracoes(id, desistir);
+      await this.guardarAlteracoes(id, desistir).catch((erro: unknown) => { throw new ErroAoGuardar(erro); });
       // Quem pediu a retomada enquanto isso está na fila, e quer a sala.
       if ((await aindaVencida()) && !this.retomadas.has(id)) await this.destruir(id);
     });
@@ -545,12 +631,17 @@ export class Salas {
   }
 
   private lerAbertas(condicao: string, parametros: unknown[]): Promise<Linha[]> {
+    return this.lerLinhas(`encerrada_em IS NULL AND ${condicao} ORDER BY usada_em DESC, salas.id`, parametros);
+  }
+
+  private lerLinhas(condicaoEOrdem: string, parametros: unknown[]): Promise<Linha[]> {
     return this.d.banco.consultar<Linha>(
       `SELECT salas.id, projeto_id AS "projetoId", projetos.nome AS "projetoNome", projetos.demonstracao,
          projetos.dados_ficticios IS NOT NULL AS "comDadosFicticios", usuario_id AS "donoId", usuarios.nome AS "donoNome",
-         salas.branch, salas.commit, criada_em AS "criadaEm", usada_em AS "usadaEm", teto_usd AS "tetoUsd", gasto_usd AS "gastoUsd"
+         salas.branch, salas.commit, criada_em AS "criadaEm", usada_em AS "usadaEm", encerrada_em AS "encerradaEm",
+         teto_usd AS "tetoUsd", gasto_usd AS "gastoUsd"
        FROM salas JOIN projetos ON projetos.id = projeto_id JOIN usuarios ON usuarios.id = usuario_id
-       WHERE encerrada_em IS NULL AND ${condicao} ORDER BY usada_em DESC, salas.id`,
+       WHERE ${condicaoEOrdem}`,
       parametros,
     );
   }
@@ -569,7 +660,7 @@ function idsDe({ salas, ocupantes }: Panorama): Set<string> {
   return new Set([...salas.map(({ sala }) => sala.id), ...ocupantes]);
 }
 
-function juntar(sala: Sala, linha: Linha): SalaDoUsuario {
+function juntar<T extends Pick<Sala, 'id' | 'commit' | 'criadaEm' | 'temposMs'>>(sala: T, linha: Linha) {
   const { projetoId, projetoNome, comDadosFicticios, demonstracao, donoId, donoNome, branch, commit } = linha;
   return {
     ...sala, projetoId, projetoNome, comDadosFicticios, donoId, donoNome, branch,

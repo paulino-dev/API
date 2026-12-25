@@ -11,7 +11,7 @@ export function agora() {
   return Date.now() + adiantamentoDoServidor;
 }
 
-/** Só o erro que a plataforma respondeu tem `status`, e a mensagem dele pode ir para a tela. */
+/** Só o erro que a plataforma respondeu tem `status`, e a mensagem dele pode ir para a tela. `campo`: ao lado de qual. */
 export async function pedir(metodo, caminho, limiteMs, dadosDoPedido) {
   const resposta = await fetch(`${API}/${caminho}`, {
     method: metodo,
@@ -25,7 +25,7 @@ export async function pedir(metodo, caminho, limiteMs, dadosDoPedido) {
   if (data) adiantamentoDoServidor = data - Date.now();
   if (ok) return dados;
   if (status === 401) location.replace(enderecoDaEntrada(location)); // a sessão acabou
-  throw Object.assign(new Error(dados.erro), { status });
+  throw Object.assign(new Error(dados.erro), { status, campo: dados.campo });
 }
 
 /** O que dizer quando uma ação da pessoa não deu certo. */

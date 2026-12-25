@@ -25,12 +25,12 @@ async function obterProjeto(id: string | undefined) {
   try {
     const projetos = new Projetos(banco, criarCifra(obterSegredo(pastaDeDados, 'chave-mestra')));
     const projeto = id === undefined ? undefined : await projetos.obter(id);
-    if (projeto) return { projeto, chaves: await projetos.chaves(projeto.id), pastaDeDados };
+    if (projeto) return { projeto, chaves: await projetos.chaves(projeto.id, projeto.repositorio), pastaDeDados };
     const ids = (await projetos.listar()).map((cadastrado) => cadastrado.id);
     throw new Error([
       id === undefined ? 'Uso: npm run imagem-base -- <id>' : `Não há projeto com o id "${id}".`,
       ids.length > 0 ? `Projetos cadastrados: ${ids.join(', ')}`
-        : 'Não há nenhum projeto no banco. Cadastre o seu com: npm run importar-projeto',
+        : 'Não há nenhum projeto no banco. Cadastre o seu em Administração, na plataforma, ou com: npm run importar-projeto',
     ].join('\n'));
   } finally {
     await banco.fechar();

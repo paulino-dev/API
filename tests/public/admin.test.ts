@@ -1,0 +1,333 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { lerPublico, montarPagina, type NoFalso } from '../apoio/pagina-falsa.js';
+
+beforeEach(() => {
+  vi.resetModules();
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+const passar = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+const ATUALIZACAO = 15_000;
+
+const PROJETO = {
+  id: 'loja', nome: 'Loja', repositorio: 'https://github.com/exemplo/loja.git', branch: 'main', receita: 'receitas/loja.json', modelo: 'modelo-a',
+  tetoPorSalaUsd: 2.5, ativo: true, chaves: { github: '…ab12', anthropic: '…cd34' }, gastoUsd: 1, imagemBase: 'pronta',
+};
+const PESSOA = { id: 'p1', nome: 'Bia', email: 'bia@exemplo.com', papel: 'cliente', ativo: true, projetos: ['loja'], voce: false };
+const SALA = {
+  id: 'aaaaaaa1', projetoId: 'loja', projetoNome: 'Loja', donoNome: 'Bia', minha: false, estado: 'pronta', branch: 'main', commit: 'abc',
+  criadaEm: '2026-12-25T10:00:00Z', usadaEm: '2026-12-25T11:00:00Z', tetoUsd: 10, gastoUsd: 1,
+};
+type Resposta = { status?: number; dados?: unknown; texto?: string };
+
+async function abrir(aba: string, mudar: Record<string, any> = {}, respostas: Record<string, Resposta> = {}) {
+  const dados: Record<string, any> = {
+    projetos: [PROJETO], opcoes: { receitas: ['receitas/loja.json', 'receitas/outra.json'], modelos: ['modelo-a', 'modelo-b'] },
+    usuarios: [PESSOA], abertas: [SALA], encerradas: [], haMais: false, semIncus: false, ...mudar,
+  };
+  const fixas: Record<string, () => Resposta> = {
+    'GET sessao': () => ({ dados: { nome: 'Ana', papel: 'administrador' } }),
+    'GET admin/projetos': () => ({ dados: { projetos: dados.projetos, opcoes: dados.opcoes } }),
+    'GET admin/usuarios': () => ({ dados: { usuarios: dados.usuarios, projetos: dados.projetos } }),
+    'GET admin/salas': () => ({ dados: { abertas: dados.abertas, encerradas: dados.encerradas, haMais: dados.haMais, semIncus: dados.semIncus } }),
+  };
+  const pagina = montarPagina(lerPublico('admin.html'), (caminho, metodo) => {
+    const pedido = `${metodo} ${caminho}`;
+    return respostas[pedido] ?? fixas[pedido]?.() ?? { status: 204 };
+  }, `?aba=${aba}`);
+  await import('../../public/admin.js');
+  await passar();
+  const { elemento, pedidos, corpos } = pagina;
+  const linhas = (lista = aba) => elemento(`lista-${lista}`).children;
+  const todos = (no: NoFalso): NoFalso[] => [no, ...no.children.flatMap(todos)];
+  const texto = (no: NoFalso) => todos(no).map(({ textContent }) => textContent).filter(Boolean).join('\n');
+  const botao = (rotulo: string, i = 0, lista = aba) => todos(linhas(lista)[i]!).find((no) => ['button', 'a'].includes(no.nome) && no.textContent === rotulo)!;
+  const clicar = async (no: NoFalso) => { no.focus(); no.emitir('click'); await passar(); };
+  const enviar = async (formulario: string, valores: Record<string, string> = {}) => {
+    for (const [campo, valor] of Object.entries(valores)) elemento(`${formulario}-${campo}`).value = valor;
+    elemento(`${formulario}-formulario`).emitir('submit');
+    await passar();
+  };
+  const confirmar = async (resposta = 'confirmar') => {
+    elemento('confirmacao').returnValue = resposta;
+    elemento('confirmacao').close();
+    await passar();
+  };
+  /** Os que mudam algo, com o corpo. */
+  const mudancas = () => pedidos.flatMap((pedido, i) => (pedido.startsWith('GET') ? [] : [corpos[i] === undefined ? [pedido] : [pedido, corpos[i]]]));
+  return { ...pagina, dados, respostas, linhas, texto, botao, clicar, enviar, confirmar, mudancas };
+}
+
+describe('abas', () => {
+  const visiveis = (elemento: (id: string) => NoFalso) => ['projetos', 'pessoas', 'salas'].filter((aba) => !elemento(`painel-${aba}`).hidden);
+
+  it('a do endereço abre, consulta só o que é dela, e as setas mudam a aba, o foco e o endereço', async () => {
+    const { elemento, documento, local, pedidos } = await abrir('pessoas');
+    expect(visiveis(elemento)).toEqual(['pessoas']);
+    expect(pedidos.filter((pedido) => pedido.includes('admin/'))).toEqual(['GET admin/usuarios']);
+    const estado = (aba: string) => [elemento(`aba-${aba}`).atributos.get('aria-selected'), elemento(`aba-${aba}`).tabIndex];
+    expect([estado('projetos'), estado('pessoas')]).toEqual([['false', -1], ['true', 0]]);
+    elemento('aba-pessoas').emitir('keydown', { key: 'ArrowRight' });
+    await passar();
+    expect([visiveis(elemento), documento.activeElement === elemento('aba-salas'), local.search]).toEqual([['salas'], true, '?aba=salas']);
+    expect(pedidos.at(-1)).toBe('GET admin/salas');
+    elemento('aba-projetos').emitir('click');
+    await passar();
+    expect([visiveis(elemento), local.search, documento.title]).toEqual([['projetos'], '?aba=projetos', 'Projetos: administração']);
+  });
+
+  it('"voltar" do navegador volta de aba', async () => {
+    const { elemento, janela, local } = await abrir('projetos');
+    local.search = '?aba=salas';
+    janela.emitir('popstate');
+    await passar();
+    expect(visiveis(elemento)).toEqual(['salas']);
+  });
+
+  it('a resposta de uma aba que já não é a vista não atrapalha', async () => {
+    const { elemento, linhas } = await abrir('projetos');
+    elemento('aba-salas').emitir('click');
+    elemento('aba-pessoas').emitir('click');
+    await passar();
+    expect([linhas('salas').length, linhas('pessoas').length]).toEqual([0, 1]);
+  });
+
+  it('sem conexão, avisa e mantém o que mostrava', async () => {
+    const { elemento, linhas, respostas } = await abrir('salas');
+    respostas['GET admin/salas'] = { status: 404, texto: '<p>túnel</p>' };
+    await passar(ATUALIZACAO);
+    expect([elemento('aviso').textContent, linhas().length]).toEqual(['Sem conexão com a plataforma. Tentando de novo…', 1]);
+  });
+});
+
+describe('projetos', () => {
+  it('cadastra com os campos de quem administra, e as chaves saem da página ao fechar', async () => {
+    const { elemento, clicar, enviar, mudancas, pedidos } = await abrir('projetos', {}, { 'POST admin/projetos': { status: 201, dados: { id: 'novo' } } });
+    await clicar(elemento('novo-projeto'));
+    expect([elemento('projeto').open, elemento('projeto-area-do-id').hidden, elemento('projeto-branch').value]).toEqual([true, false, 'main']);
+    expect(elemento('projeto-receita').children.map(({ value }) => value)).toEqual(['receitas/loja.json', 'receitas/outra.json']);
+    await enviar('projeto', { id: 'novo', nome: 'Novo', repositorio: 'r', github: 'chave-a', anthropic: 'chave-b', receita: 'receitas/outra.json', tetoPorSalaUsd: '12,50' });
+    expect(mudancas()).toEqual([['POST admin/projetos', {
+      id: 'novo', nome: 'Novo', repositorio: 'r', branch: 'main', github: 'chave-a', anthropic: 'chave-b', receita: 'receitas/outra.json', modelo: 'modelo-a',
+      tetoPorSalaUsd: 12.5, dadosFicticios: '', demonstracao: '',
+    }]]);
+    expect([elemento('projeto').open, elemento('projeto-github').value, elemento('projeto-anthropic').value]).toEqual([false, '', '']);
+    expect(elemento('andamento').textContent).toBe('Projeto cadastrado.');
+    expect(pedidos.filter((pedido) => pedido === 'GET admin/projetos')).toHaveLength(2);
+  });
+
+  it('na edição, as chaves vêm vazias, com o final da cadastrada, e só vai o que mudou', async () => {
+    const { elemento, botao, clicar, enviar, mudancas } = await abrir('projetos');
+    await clicar(botao('Editar'));
+    expect([elemento('projeto-github').value, elemento('projeto-github-dica').textContent]).toEqual(['', 'Cadastrada, termina em ab12. Deixe vazio para manter.']);
+    expect([elemento('projeto-area-do-id').hidden, elemento('projeto-tetoPorSalaUsd').value]).toEqual([true, '2,5']);
+    await enviar('projeto', { nome: 'Loja nova' });
+    expect(mudancas()).toEqual([['PATCH admin/projetos/loja', { nome: 'Loja nova' }]]);
+  });
+
+  it('o erro fica junto do campo, com o foco nele, e some ao tentar de novo', async () => {
+    const recusa = { status: 400, dados: { erro: 'Informe de novo a chave.', campo: 'github' } };
+    const { elemento, botao, clicar, enviar, documento, respostas } = await abrir('projetos', {}, { 'PATCH admin/projetos/loja': recusa });
+    await clicar(botao('Editar'));
+    await enviar('projeto', { repositorio: 'outro' });
+    expect([elemento('projeto').open, elemento('projeto-github-erro').textContent, elemento('projeto-erro').textContent]).toEqual([true, 'Informe de novo a chave.', '']);
+    expect([elemento('projeto-github').atributos.get('aria-invalid'), documento.activeElement === elemento('projeto-github')]).toEqual(['true', true]);
+    respostas['PATCH admin/projetos/loja'] = { status: 503, dados: { erro: 'Sem banco.' } };
+    await enviar('projeto');
+    expect([elemento('projeto-github-erro').textContent, elemento('projeto-github').atributos.has('aria-invalid'), elemento('projeto-erro').textContent]).toEqual(['', false, 'Sem banco.']);
+    expect(elemento('projeto-repositorio').value).toBe('outro');
+  });
+
+  it('a atualização automática não mexe no formulário nem no foco', async () => {
+    const { elemento, botao, clicar, dados, documento, linhas, texto } = await abrir('projetos');
+    await clicar(botao('Editar'));
+    elemento('projeto-nome').value = 'Pela metade';
+    elemento('projeto-nome').focus();
+    dados.projetos = [{ ...PROJETO, nome: 'Mudou lá fora' }];
+    await passar(ATUALIZACAO);
+    expect(texto(linhas()[0]!)).toContain('Mudou lá fora');
+    expect([elemento('projeto-nome').value, documento.activeElement === elemento('projeto-nome'), elemento('projeto').open]).toEqual(['Pela metade', true, true]);
+  });
+
+  it('a imagem que falta mostra o comando, que pode ser copiado, e a plataforma não o executa', async () => {
+    const copiar = vi.fn(async () => {});
+    vi.stubGlobal('navigator', { clipboard: { writeText: copiar } });
+    const { botao, clicar, linhas, texto, mudancas, elemento } = await abrir('projetos', { projetos: [{ ...PROJETO, imagemBase: 'ausente' }] });
+    expect(texto(linhas()[0]!)).toContain('npm run imagem-base -- loja');
+    await clicar(botao('Copiar'));
+    expect(copiar).toHaveBeenCalledExactlyOnceWith('npm run imagem-base -- loja');
+    expect([elemento('andamento').textContent, mudancas()]).toEqual(['Comando copiado.', []]);
+  });
+
+  it('desativar pede confirmação; reativar, não', async () => {
+    const { botao, clicar, confirmar, mudancas, dados } = await abrir('projetos');
+    await clicar(botao('Desativar'));
+    await confirmar('cancelar');
+    expect(mudancas()).toEqual([]);
+    await clicar(botao('Desativar'));
+    dados.projetos = [{ ...PROJETO, ativo: false }];
+    await confirmar();
+    expect(mudancas()).toEqual([['PATCH admin/projetos/loja', { ativo: false }]]);
+    await clicar(botao('Reativar'));
+    expect(mudancas().at(-1)).toEqual(['PATCH admin/projetos/loja', { ativo: true }]);
+  });
+});
+
+describe('pessoas', () => {
+  it('cadastra, e a senha não fica na página', async () => {
+    const { elemento, clicar, enviar, mudancas } = await abrir('pessoas', {}, { 'POST admin/usuarios': { status: 201, dados: { id: 'p2' } } });
+    await clicar(elemento('nova-pessoa'));
+    expect(elemento('pessoa-papel').value).toBe('cliente');
+    await enviar('pessoa', { nome: 'Caio', email: 'caio@exemplo.com', senha: 'senha do caio' });
+    expect(mudancas()).toEqual([['POST admin/usuarios', { nome: 'Caio', email: 'caio@exemplo.com', papel: 'cliente', senha: 'senha do caio' }]]);
+    expect([elemento('pessoa').open, elemento('pessoa-senha').value]).toEqual([false, '']);
+  });
+
+  it('edita o nome e o papel, menos o próprio papel', async () => {
+    const eu = { ...PESSOA, id: 'eu', nome: 'Ana', papel: 'administrador', voce: true };
+    const { elemento, botao, clicar, enviar, mudancas } = await abrir('pessoas', { usuarios: [PESSOA, eu] });
+    await clicar(botao('Editar'));
+    expect([elemento('pessoa-area-do-email').hidden, elemento('pessoa-area-da-senha').hidden, elemento('pessoa-papel').disabled]).toEqual([true, true, false]);
+    await enviar('pessoa', { papel: 'administrador' });
+    expect(mudancas()).toEqual([['PATCH admin/usuarios/p1', { papel: 'administrador' }]]);
+    await clicar(botao('Editar', 1));
+    expect(elemento('pessoa-papel').disabled).toBe(true);
+  });
+
+  it('os projetos são marcados numa lista, e só a diferença é enviada; o que falhou pode ser repetido', async () => {
+    const projetos = [PROJETO, { ...PROJETO, id: 'b', nome: '<b>B</b>' }, { ...PROJETO, id: 'c', nome: 'C' }];
+    const { elemento, botao, clicar, enviar, mudancas, respostas } = await abrir('pessoas', { projetos }, { 'DELETE admin/projetos/loja/clientes/p1': { status: 503, dados: { erro: 'Sem banco.' } } });
+    await clicar(botao('Projetos'));
+    const caixas = elemento('vinculos-opcoes').children.map((opcao) => opcao.children[0]!);
+    expect(caixas.map(({ checked }) => checked)).toEqual([true, false, false]);
+    expect(elemento('vinculos-opcoes').children[1]!.children[1]!.textContent).toBe('<b>B</b>');
+    [caixas[0]!.checked, caixas[1]!.checked] = [false, true];
+    await enviar('vinculos');
+    expect(mudancas()).toEqual([['PUT admin/projetos/b/clientes/p1'], ['DELETE admin/projetos/loja/clientes/p1']]);
+    expect([elemento('vinculos').open, elemento('vinculos-erro').textContent]).toEqual([true, 'Sem banco.']);
+    delete respostas['DELETE admin/projetos/loja/clientes/p1'];
+    await enviar('vinculos');
+    expect([mudancas().slice(2), elemento('vinculos').open]).toEqual([[['DELETE admin/projetos/loja/clientes/p1']], false]);
+  });
+
+  it('a senha de outra pessoa não pede a atual; a própria pede, e leva à entrada', async () => {
+    const eu = { ...PESSOA, id: 'eu', nome: 'Ana', papel: 'administrador', voce: true };
+    const { elemento, botao, clicar, enviar, mudancas, local } = await abrir('pessoas', { usuarios: [PESSOA, eu] });
+    await clicar(botao('Definir nova senha'));
+    expect(elemento('senha-area-da-atual').hidden).toBe(true);
+    await enviar('senha', { senha: 'senha nova da bia' });
+    expect(mudancas()).toEqual([['PATCH admin/usuarios/p1', { senha: 'senha nova da bia' }]]);
+    expect(elemento('senha-senha').value).toBe('');
+    await clicar(botao('Trocar minha senha', 1));
+    expect(elemento('senha-area-da-atual').hidden).toBe(false);
+    await enviar('senha', { senhaAtual: 'a de agora', senha: 'a que vem depois' });
+    expect(mudancas().at(-1)).toEqual(['PATCH admin/usuarios/eu', { senha: 'a que vem depois', senhaAtual: 'a de agora' }]);
+    expect(local.replace).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('/_plataforma/entrar.html?volta='));
+  });
+
+  it('desativar confirma, e a recusa do servidor aparece', async () => {
+    const { elemento, botao, clicar, confirmar } = await abrir('pessoas', {}, { 'PATCH admin/usuarios/p1': { status: 409, dados: { erro: 'É o último.' } } });
+    await clicar(botao('Desativar'));
+    expect(elemento('confirmacao-titulo').textContent).toBe('Desativar Bia?');
+    await confirmar();
+    expect(elemento('erro').textContent).toBe('É o último.');
+  });
+});
+
+describe('salas', () => {
+  it('nomes de fora entram como texto, e "Entrar" é um link para a sala', async () => {
+    const { linhas, texto, botao } = await abrir('salas', { abertas: [{ ...SALA, donoNome: '<img src=x>' }] });
+    expect(texto(linhas()[0]!)).toContain('Loja, de <img src=x>');
+    expect(botao('Entrar').href).toBe('/_plataforma/sala.html?sala=aaaaaaa1');
+    expect(lerPublico('admin.js') + lerPublico('chat-mensagens.js')).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML/);
+  });
+
+  it('encerrar pede confirmação, diz de quem é, e uma sala ocupada não trava as outras', async () => {
+    const outra = { ...SALA, id: 'bbbbbbb2', donoNome: 'Caio', criadaEm: '2026-12-25T09:00:00Z' };
+    const { elemento, botao, clicar, confirmar, mudancas, dados, documento } = await abrir('salas', { abertas: [SALA, outra] });
+    await clicar(botao('Encerrar'));
+    expect(elemento('confirmacao-titulo').textContent).toBe('Encerrar a sala de Bia?');
+    dados.abertas = [outra];
+    elemento('confirmacao').returnValue = 'confirmar';
+    elemento('confirmacao').close();
+    expect([botao('Encerrar').disabled, botao('Encerrar', 1).disabled, elemento('andamento').textContent]).toEqual([true, false, 'Encerrando a sala: Loja, de Bia…']);
+    await passar();
+    expect(mudancas()).toEqual([['DELETE salas/aaaaaaa1']]);
+    expect(elemento('andamento').textContent).toBe('Sala encerrada: Loja, de Bia.');
+    expect(documento.activeElement).toBe(elemento('titulo-salas')); // a linha com o foco sumiu
+    await confirmar('cancelar');
+    expect(mudancas()).toHaveLength(1);
+  });
+
+  it('o teto novo é lido como se escreve aqui, e a recusa fica no campo', async () => {
+    const { elemento, botao, clicar, enviar, mudancas, respostas } = await abrir('salas', {}, { 'PATCH admin/salas/aaaaaaa1': { status: 400, dados: { erro: 'Maior que o gasto.', campo: 'tetoUsd' } } });
+    await clicar(botao('Aumentar teto'));
+    expect(elemento('teto-sala').textContent).toBe('Loja, de Bia: US$ 1,00 de US$ 10,00.');
+    await enviar('teto', { tetoUsd: '0,5' });
+    expect([elemento('teto-tetoUsd-erro').textContent, elemento('teto').open]).toEqual(['Maior que o gasto.', true]);
+    delete respostas['PATCH admin/salas/aaaaaaa1'];
+    await enviar('teto', { tetoUsd: '25,50' });
+    expect(mudancas()).toEqual([['PATCH admin/salas/aaaaaaa1', { tetoUsd: 0.5 }], ['PATCH admin/salas/aaaaaaa1', { tetoUsd: 25.5 }]]);
+    expect(elemento('teto').open).toBe(false);
+  });
+
+  it('a atualização mantém os elementos e o foco, também quando entra uma sala nova na frente', async () => {
+    const { linhas, botao, dados, documento } = await abrir('salas');
+    const [linha, encerrar] = [linhas()[0], botao('Encerrar')];
+    encerrar.focus();
+    dados.abertas = [SALA, { ...SALA, id: 'bbbbbbb2', criadaEm: '2026-12-25T11:00:00Z' }];
+    await passar(ATUALIZACAO);
+    expect([linhas().length, linhas()[1] === linha, documento.activeElement === encerrar]).toEqual([2, true, true]);
+  });
+
+  it('as encerradas vêm em partes, e as já abertas ficam depois da atualização', async () => {
+    const encerrada = (id: string) => ({ ...SALA, id, encerradaEm: '2026-12-25T11:30:00Z' });
+    const { elemento, linhas, clicar, dados } = await abrir('salas', { encerradas: [encerrada('0000000c'), encerrada('0000000b')], haMais: true }, {
+      'GET admin/salas?antes=0000000b': { dados: { encerradas: [encerrada('0000000a')], haMais: false } },
+    });
+    expect([linhas('encerradas').length, elemento('mais-encerradas').hidden]).toEqual([2, false]);
+    await clicar(elemento('mais-encerradas'));
+    expect([linhas('encerradas').length, elemento('mais-encerradas').hidden]).toEqual([3, true]);
+    dados.encerradas = [encerrada('0000000d'), encerrada('0000000c')];
+    await passar(ATUALIZACAO);
+    expect([linhas('encerradas').length, elemento('mais-encerradas').hidden]).toEqual([4, true]);
+  });
+
+  it('a conversa da encerrada abre em partes, só para ler', async () => {
+    const evento = (n: number, tipo: string, texto: string) => ({ n, quando: '2026-12-25T10:00:00Z', tipo, texto });
+    const { elemento, botao, clicar, texto, respostas } = await abrir('salas', { abertas: [], encerradas: [{ ...SALA, encerradaEm: '2026-12-25T11:30:00Z' }] }, {
+      'GET admin/salas/aaaaaaa1/conversa?desde=0': { dados: { eventos: [evento(1, 'pedido', '<script>x</script>'), evento(2, 'resposta', '**Pronto**')], proxima: 99 } },
+      'GET admin/salas/aaaaaaa1/conversa?desde=99': { status: 503, dados: { erro: 'Sem banco.' } },
+    });
+    await clicar(botao('Conversa', 0, 'encerradas'));
+    expect(elemento('conversa-titulo').textContent).toBe('Conversa: Loja, de Bia');
+    const mensagens = elemento('conversa-mensagens');
+    expect(mensagens.children.map(({ className }) => className)).toEqual(['mensagem cliente', 'mensagem agente']);
+    expect(texto(mensagens)).toContain('<script>x</script>');
+    await clicar(elemento('conversa-mais'));
+    expect([elemento('recado-conversa').textContent, elemento('conversa-mais').hidden]).toEqual(['Sem banco.', false]);
+    respostas['GET admin/salas/aaaaaaa1/conversa?desde=99'] = { dados: { eventos: [evento(2, 'resposta', 'repetida'), evento(3, 'resposta', 'Mais')] } };
+    await clicar(elemento('conversa-mais'));
+    expect([mensagens.children.length, elemento('conversa-mais').hidden]).toEqual([3, true]);
+  });
+
+  it('sem conversa, diz; e a de uma sala não aparece na de outra', async () => {
+    const { elemento, botao, clicar } = await abrir('salas', {}, { 'GET admin/salas/aaaaaaa1/conversa?desde=0': { dados: { eventos: [] } } });
+    await clicar(botao('Conversa'));
+    expect([elemento('recado-conversa').textContent, elemento('conversa-mensagens').hidden]).toEqual(['Nenhuma conversa nesta sala.', true]);
+  });
+});
+
+describe('cabeçalho', () => {
+  it.each([['administrador', ['Suas salas', 'Administração']], ['cliente', ['Suas salas']]])('para %s: %j', async (papel, links) => {
+    const pagina = montarPagina(lerPublico('inicio.html'), (caminho) => (
+      caminho === 'sessao' ? { dados: { nome: 'Ana', papel } } : { dados: { salas: [], projetos: [], semVaga: false } }
+    ));
+    await import('../../public/inicio.js');
+    await passar();
+    expect(pagina.elemento('cabecalho').children[0]!.children.map(({ textContent }) => textContent)).toEqual(links);
+  });
+});

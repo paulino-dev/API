@@ -1,4 +1,4 @@
-import { realpathSync, statSync } from 'node:fs';
+import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { join, posix, sep } from 'node:path';
 import type { Banco } from '../banco/banco.js';
 import { lerDemonstracao } from '../demonstracao.js';
@@ -99,6 +99,11 @@ export class Projetos {
       const atual = await this.ler(id, banco, 'FOR UPDATE');
       if (!atual) throw naoEncontrado();
       if (colunas.length === 0) return paraProjeto(atual);
+      // A chave guardada não pode ser enviada a outro repositório, por engano ou por quem usa a sessão de outra pessoa.
+      const mudouDeRepositorio = valores.repositorio !== undefined && valores.repositorio !== atual.repositorio;
+      if (mudouDeRepositorio && atual.github !== null && valores.chave_do_github === undefined) {
+        throw new ErroDeProjeto('Você mudou o repositório: informe de novo a chave do GitHub.', 'github');
+      }
       if (valores.receita !== undefined || valores.dados_ficticios) {
         const { dados_ficticios: dadosFicticios = atual.dadosFicticios } = valores;
         this.conferirComAReceita(valores.receita ?? atual.receita, dadosFicticios);
@@ -130,10 +135,25 @@ export class Projetos {
     }));
   }
 
-  /** Só para obter o código e para o portão da LLM. Nunca em resposta, log ou argumento de processo. */
-  async chaves(id: string): Promise<{ github: string; anthropic: string }> {
+  /** As que podem ser escolhidas no cadastro. O conteúdo só é conferido ao gravar. */
+  receitas(): string[] {
+    try {
+      return readdirSync(join(this.raiz, 'receitas')).filter((nome) => nome.endsWith('.json')).sort().map((nome) => `receitas/${nome}`);
+    } catch {
+      return []; // sem a pasta, o cadastro diz o que falta
+    }
+  }
+
+  /**
+   * Só para obter o código e para o portão da LLM. Nunca em resposta, log ou argumento de processo. `repositorio`: aonde
+   * a do GitHub vai ser enviada; se o cadastro já for de outro, lança.
+   */
+  async chaves(id: string, repositorio?: string): Promise<{ github: string; anthropic: string }> {
     const linha = await this.ler(id);
     if (!linha) throw naoEncontrado();
+    if (repositorio !== undefined && repositorio !== linha.repositorio) {
+      throw new ErroDeProjeto(`O repositório do projeto "${id}" mudou enquanto o código era obtido. Tente de novo.`);
+    }
     const { github, anthropic } = linha;
     if (github === null || anthropic === null) {
       const faltam = [github === null && 'a chave do GitHub', anthropic === null && 'a chave da Anthropic'].filter(Boolean);
@@ -159,6 +179,14 @@ export class Projetos {
     await this.banco.consultar(
       'DELETE FROM clientes_do_projeto WHERE projeto_id = $1 AND usuario_id::text = $2', [id, usuarioId],
     );
+  }
+
+  /** Os projetos de cada cliente, pelo id dele. */
+  async porCliente(): Promise<Map<string, string[]>> {
+    const linhas = await this.banco.consultar<{ usuarioId: string; projetos: string[] }>(
+      `SELECT usuario_id AS "usuarioId", array_agg(projeto_id ORDER BY projeto_id) AS projetos FROM clientes_do_projeto GROUP BY usuario_id`,
+    );
+    return new Map(linhas.map(({ usuarioId, projetos }) => [usuarioId, projetos]));
   }
 
   /** Os ativos que a pessoa pode abrir: o administrador, todos; o cliente, só os dele. */

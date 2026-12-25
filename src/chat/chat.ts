@@ -2,7 +2,7 @@ import type { Evento, EventoGuardado, EventoPassageiro } from '../../agente/src/
 import type { Portao } from '../portao/portao.js';
 import type { Endereco, Sala } from '../salas/gerente.js';
 import type { ClienteDoAgente, RespostaDoPedido } from './cliente-do-agente.js';
-import { Historico } from './historico.js';
+import { Historico, lerParteDaConversa, type ParteDaConversa } from './historico.js';
 
 export interface DependenciasDoChat {
   pastaDeDados: string;
@@ -111,6 +111,11 @@ export class Chat {
     if (conversa.parcial) entregar(tela, conversa.parcial);
     conversa.telas.add(tela);
     return () => void conversa.telas.delete(tela);
+  }
+
+  /** Uma parte da conversa guardada, também de sala encerrada. `desde`: a `proxima` da parte anterior. */
+  lerGuardada(salaId: string, desde: number): Promise<ParteDaConversa> {
+    return lerParteDaConversa(this.d.pastaDeDados, salaId, desde);
   }
 
   /** Se há um pedido em andamento; `undefined` sem ligação com o agente, ou recém-ligado a ele. */

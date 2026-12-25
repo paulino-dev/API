@@ -2,7 +2,7 @@ import type { Banco } from '../banco/banco.js';
 import { comLimite } from '../com-limite.js';
 import { resumirFalha } from './configuracao-da-sala.js';
 import type { EstadoDaSala, GerenteDeSalas } from './gerente.js';
-import type { Salas } from './salas.js';
+import { ErroAoGuardar, type Salas } from './salas.js';
 
 export interface Prazos { pausaAposMin: number; encerrarAposDias: number }
 
@@ -32,6 +32,7 @@ export class CicloDeVida {
   private readonly gravados = new Map<string, number>();
   private readonly tentarDeNovoEm = new Map<string, number>(); // as que não puderam ser encerradas
   private readonly falhas = new Map<string, string>(); // a última de cada sala, para não a registrar a cada minuto
+  private readonly naoGuardadas = new Map<string, string>(); // as vencidas que não puderam ser encerradas por isso
   private encerraDesde = -Infinity;
   private conferencia?: Promise<void>;
 
@@ -43,6 +44,7 @@ export class CicloDeVida {
   usou(salaId: string): void {
     const agora = this.agora();
     this.usos.set(salaId, agora);
+    this.naoGuardadas.delete(salaId); // deixou de estar vencida
     if (agora - (this.gravados.get(salaId) ?? -Infinity) < MINUTO_MS) return;
     this.gravados.set(salaId, agora);
     this.d.banco.consultar(
@@ -51,6 +53,11 @@ export class CicloDeVida {
       this.gravados.delete(salaId); // o próximo uso tenta de novo
       console.error('O uso da sala %s não pôde ser gravado: %s', salaId, resumirFalha(erro));
     });
+  }
+
+  /** Falta na sala que não venceu, ou que ainda não se tentou encerrar desde que a plataforma subiu. */
+  porQueNaoGuardou(salaId: string): string | undefined {
+    return this.naoGuardadas.get(salaId);
   }
 
   /** Nunca rejeita. Chamada durante outra, espera por ela. */
@@ -94,11 +101,15 @@ export class CicloDeVida {
     const limiteMs = this.d.prazos.encerrarAposDias * DIA_MS;
     if (parada() >= limiteMs && this.agora() >= Math.max(this.encerraDesde, this.tentarDeNovoEm.get(id) ?? 0)) {
       try {
-        return await this.d.salas.encerrarPorPrazo(id, async () => {
+        await this.d.salas.encerrarPorPrazo(id, async () => {
           const gravado = (await this.lerUsos(id)).get(id);
           return gravado !== undefined && this.agora() - Math.max(gravado, this.usos.get(id) ?? 0) >= limiteMs;
         });
+        this.naoGuardadas.delete(id);
+        return;
       } catch (erro) {
+        if (erro instanceof ErroAoGuardar && parada() >= limiteMs) this.naoGuardadas.set(id, resumirFalha(erro));
+        else this.naoGuardadas.delete(id);
         this.tentarDeNovoEm.set(id, this.agora() + DIA_MS);
         throw erro;
       }

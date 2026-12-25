@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Administração</title>
+<link rel="stylesheet" href="/_plataforma/comum.css">
+<style>
+main { max-width: 60rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
+h1 { font-size: 1.5rem; line-height: 1.3; }
+h2 { font-size: 1.125rem; line-height: 1.3; }
+h3 { margin: 0; font-size: 1rem; line-height: 1.4; overflow-wrap: anywhere; }
+
+.abas { display: flex; margin-top: 1rem; border-bottom: 1px solid var(--linha); }
+.abas button { padding: 0.5rem 1rem; color: var(--texto-suave); border: 0; border-bottom: 3px solid transparent; border-radius: 0; }
+.abas [aria-selected='true'] { color: var(--destaque); border-bottom-color: var(--destaque); }
+.abas button:focus-visible { outline-offset: -3px; }
+
+/* À vista mesmo com a lista rolada: a ação pode ter partido do fim dela. */
+.recados { position: sticky; top: 0; z-index: 1; background: var(--fundo); }
+.recados p:not(:empty) { padding: 0.75rem 0; border-bottom: 1px solid var(--linha); }
+.suave { color: var(--texto-suave); }
+
+.topo { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; margin-top: 1.5rem; }
+.vazio:not(:empty) { margin-top: 0.75rem; }
+.lista { margin-top: 0.75rem; padding: 0; list-style: none; border-top: 1px solid var(--linha); }
+.lista li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem 1.5rem; padding: 1rem 0; border-bottom: 1px solid var(--linha); }
+.situacao::before { content: ''; display: inline-block; width: 0.625rem; height: 0.625rem; margin-right: 0.5rem; border-radius: 50%; background: var(--texto-suave); }
+[data-estado='criando'] .situacao::before { background: var(--destaque); }
+:is([data-estado='pronta'], [data-estado='ativo']) .situacao::before { background: var(--bom); }
+[data-estado='falhou'] .situacao::before { background: var(--ruim); }
+.linha { font-size: 0.875rem; color: var(--texto-suave); overflow-wrap: anywhere; }
+.aviso-do-item { margin-top: 0.5rem; padding-left: 0.75rem; font-size: 0.875rem; border-left: 3px solid var(--ruim); overflow-wrap: anywhere; }
+.comando { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.5rem; }
+.comando code { padding: 0.5rem 0.75rem; font: 0.8125rem/1.5 ui-monospace, monospace; overflow-wrap: anywhere; background: var(--fundo-do-bloco); border: 1px solid var(--linha); border-radius: 4px; }
+.motivo { max-height: 12rem; margin-top: 0.5rem; padding: 0.75rem; overflow: auto; font: 0.8125rem/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--fundo-do-bloco); border: 1px solid var(--linha); border-radius: 4px; }
+.acoes { display: grid; grid-template-columns: repeat(2, 9rem); align-content: start; gap: 0.5rem; }
+.acoes :is(button, .botao) { padding: 0.375rem 0.5rem; font-size: 0.875rem; }
+.acoes .botao { display: grid; place-items: center; }
+#mais-encerradas { margin-top: 1rem; }
+
+dialog { max-height: calc(100vh - 2rem); max-height: calc(100dvh - 2rem); overflow-y: auto; }
+dialog h2 { overflow-wrap: anywhere; }
+dialog.largo { width: min(40rem, calc(100vw - 2rem)); }
+dialog .formulario { display: block; }
+.formulario p { margin: 0; }
+.campo { margin-top: 1rem; }
+.campo label, .campo legend { display: block; margin-bottom: 0.25rem; padding: 0; font-size: 0.875rem; font-weight: 600; }
+.campo :is(input, select) { width: 100%; min-height: 2.75rem; padding: 0.5rem 0.75rem; font: inherit; color: var(--texto); background: var(--fundo); border: 1px solid var(--borda-do-botao); border-radius: 4px; }
+.campo [aria-invalid='true'] { border-color: var(--ruim); outline-color: var(--ruim); }
+.campo p:not(:empty) { margin-top: 0.25rem; font-size: 0.875rem; }
+fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.opcao { display: flex; align-items: center; gap: 0.75rem; min-height: 2.75rem; overflow-wrap: anywhere; }
+.campo .opcao input { flex: none; width: 1.25rem; min-height: 1.25rem; accent-color: var(--destaque); }
+.campo .opcao label { flex: 1; min-width: 0; margin: 0; padding: 0.5rem 0; font-size: 1rem; font-weight: 400; }
+.formulario > .erro:not(:empty) { margin-top: 1rem; }
+.botoes { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.75rem; margin-top: 1.5rem; }
+
+.conversa { display: flex; flex-direction: column; gap: 0.75rem; max-height: 60vh; margin-top: 1rem; padding: 1rem; overflow-y: auto; border: 1px solid var(--linha); border-radius: 4px; }
+.conversa p { margin: 0; }
+#recado-conversa { margin: 1rem 0 0; }
+
+@media (max-width: 760px) {
+  .lista li { grid-template-columns: minmax(0, 1fr); }
+  .acoes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .abas button { flex: 1; padding: 0.5rem; }
+}
+</style>
+</head>
+<body>
+<header class="cabecalho" id="cabecalho"></header>
+<main>
+  <h1>Administração</h1>
+  <div class="abas" role="tablist" aria-label="Administração">
+    <button type="button" role="tab" id="aba-projetos" aria-controls="painel-projetos">Projetos</button>
+    <button type="button" role="tab" id="aba-pessoas" aria-controls="painel-pessoas">Pessoas</button>
+    <button type="button" role="tab" id="aba-salas" aria-controls="painel-salas">Salas</button>
+  </div>
+  <div class="recados">
+    <p class="suave" id="aviso" role="status"></p>
+    <p id="andamento" role="status"></p>
+    <p class="erro" id="erro" role="alert"></p>
+  </div>
+
+  <section role="tabpanel" id="painel-projetos" aria-labelledby="aba-projetos" hidden>
+    <div class="topo">
+      <h2 id="titulo-projetos" tabindex="-1">Projetos</h2>
+      <button type="button" class="principal" id="novo-projeto" disabled>Cadastrar projeto</button>
+    </div>
+    <p class="vazio suave" id="vazio-projetos">Consultando…</p>
+    <ul class="lista" id="lista-projetos" role="list" aria-labelledby="titulo-projetos" hidden></ul>
+  </section>
+
+  <section role="tabpanel" id="painel-pessoas" aria-labelledby="aba-pessoas" hidden>
+    <div class="topo">
+      <h2 id="titulo-pessoas" tabindex="-1">Pessoas</h2>
+      <button type="button" class="principal" id="nova-pessoa">Cadastrar pessoa</button>
+    </div>
+    <p class="vazio suave" id="vazio-pessoas">Consultando…</p>
+    <ul class="lista" id="lista-pessoas" role="list" aria-labelledby="titulo-pessoas" hidden></ul>
+  </section>
+
+  <section role="tabpanel" id="painel-salas" aria-labelledby="aba-salas" hidden>
+    <div class="topo"><h2 id="titulo-salas" tabindex="-1">Abertas</h2></div>
+    <p class="aviso-do-item" id="sem-incus" hidden>Não foi possível consultar as máquinas agora: a situação das salas é desconhecida, e podem faltar as sem dono.</p>
+    <p class="vazio suave" id="vazio-salas">Consultando…</p>
+    <ul class="lista" id="lista-salas" role="list" aria-labelledby="titulo-salas" hidden></ul>
+    <div class="topo"><h2 id="titulo-encerradas" tabindex="-1">Encerradas</h2></div>
+    <p class="vazio suave" id="vazio-encerradas">Consultando…</p>
+    <ul class="lista" id="lista-encerradas" role="list" aria-labelledby="titulo-encerradas" hidden></ul>
+    <button type="button" id="mais-encerradas" hidden>Mostrar mais encerradas</button>
+  </section>
+</main>
+
+<!-- Os campos têm o id "formulário-campo", e o erro de cada um, "formulário-campo-erro". -->
+<dialog id="projeto" class="largo" aria-labelledby="projeto-titulo">
+  <h2 id="projeto-titulo"></h2>
+  <form class="formulario" id="projeto-formulario" novalidate>
+    <div class="campo" id="projeto-area-do-id">
+      <label for="projeto-id">Identificador</label>
+      <input id="projeto-id" maxlength="20" autocomplete="off" autocapitalize="none" spellcheck="false" required aria-describedby="projeto-id-erro projeto-id-dica">
+      <p class="erro" id="projeto-id-erro"></p>
+      <p class="suave" id="projeto-id-dica">Letras minúsculas, números e hífen, até 20. Não pode ser mudado depois.</p>
+    </div>
+    <div class="campo">
+      <label for="projeto-nome">Nome</label>
+      <input id="projeto-nome" maxlength="100" autocomplete="off" required aria-describedby="projeto-nome-erro">
+      <p class="erro" id="projeto-nome-erro"></p>
+    </div>
+    <div class="campo">
+      <label for="projeto-repositorio">Repositório no GitHub</label>
+      <input id="projeto-repositorio" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://github.com/organizacao/repositorio.git" required aria-describedby="projeto-repositorio-erro">
+      <p class="erro" id="projeto-repositorio-erro"></p>
+    </div>
+    <div class="campo">
+      <label for="projeto-branch">Branch das salas</label>
+      <input id="projeto-branch" autocomplete="off" autocapitalize="none" spellcheck="false" required aria-describedby="projeto-branch-erro">
+      <p class="erro" id="projeto-branch-erro"></p>
+    </div>
+    <div class="campo">
+      <label for="projeto-github">Chave do GitHub</label>
+      <input id="projeto-github" type="password" autocomplete="new-password" aria-describedby="projeto-github-erro projeto-github-dica">
+      <p class="erro" id="projeto-github-erro"></p>
+      <p class="suave"><span id="projeto-github-dica"></span> <span id="projeto-github-repositorio">Se mudar o repositório, informe-a de novo.</span></p>
+    </div>
+    <div class="campo">
+      <label for="projeto-anthropic">Chave da Anthropic</label>
+      <input id="projeto-anthropic" type="password" autocomplete="new-password" aria-describedby="projeto-anthropic-erro projeto-anthropic-dica">
+      <p class="erro" id="projeto-anthropic-erro"></p>
+      <p class="suave" id="projeto-anthropic-dica"></p>
+    </div>
+    <div class="campo">
+      <label for="projeto-receita">Receita</label>
+      <select id="projeto-receita" required aria-describedby="projeto-receita-erro"></select>
+      <p class="erro" id="projeto-receita-erro"></p>
+    </div>
+    <div class="campo">
+      <label for="projeto-modelo">Modelo do agente</label>
+      <select id="projeto-modelo" required aria-describedby="projeto-modelo-erro"></select>
+      <p class="erro" id="projeto-modelo-erro"></p>
+    </div>
+    <div class="campo">
+      <label for="projeto-tetoPorSalaUsd">Teto de gasto por sala, em dólares</label>
+      <input id="projeto-tetoPorSalaUsd" inputmode="decimal" autocomplete="off" required aria-describedby="projeto-tetoPorSalaUsd-erro projeto-tetoPorSalaUsd-dica">
+      <p class="erro" id="projeto-tetoPorSalaUsd-erro"></p>
+      <p class="suave" id="projeto-tetoPorSalaUsd-dica">Vale para as salas novas. O das abertas muda na aba Salas.</p>
+    </div>
+    <div class="campo">
+      <label for="projeto-dadosFicticios">Dados fictícios (opcional)</label>
+      <input id="projeto-dadosFicticios" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="config/dados-ficticios.sql" aria-describedby="projeto-dadosFicticios-erro">
+      <p class="erro" id="projeto-dadosFicticios-erro"></p>
+    </div>
+    <div class="campo">
+      <label for="projeto-demonstracao">Usuários de demonstração (opcional)</label>
+      <input id="projeto-demonstracao" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="config/demonstracao.json" aria-describedby="projeto-demonstracao-erro">
+      <p class="erro" id="projeto-demonstracao-erro"></p>
+    </div>
+    <p class="erro" id="projeto-erro" role="alert"></p>
+    <div class="botoes">
+      <button type="button" id="projeto-cancelar">Cancelar</button>
+      <button class="principal" id="projeto-salvar">Salvar</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="pessoa" aria-labelledby="pessoa-titulo">
+  <h2 id="pessoa-titulo"></h2>
+  <form class="formulario" id="pessoa-formulario" novalidate>
+    <div class="campo">
+      <label for="pessoa-nome">Nome</label>
+      <input id="pessoa-nome" maxlength="100" autocomplete="off" required aria-describedby="pessoa-nome-erro">
+      <p class="erro" id="pessoa-nome-erro"></p>
+    </div>
+    <div class="campo" id="pessoa-area-do-email">
+      <label for="pessoa-email">E-mail</label>
+      <input id="pessoa-email" type="email" maxlength="254" autocomplete="off" required aria-describedby="pessoa-email-erro">
+      <p class="erro" id="pessoa-email-erro"></p>
+    </div>
+    <div class="campo">
+      <label for="pessoa-papel">Papel</label>
+      <select id="pessoa-papel" aria-describedby="pessoa-papel-erro pessoa-papel-dica">
+        <option value="cliente">Cliente</option>
+        <option value="administrador">Administrador</option>
+      </select>
+      <p class="erro" id="pessoa-papel-erro"></p>
+      <p class="suave" id="pessoa-papel-dica"></p>
+    </div>
+    <div class="campo" id="pessoa-area-da-senha">
+      <label for="pessoa-senha">Senha</label>
+      <input id="pessoa-senha" type="password" autocomplete="new-password" required aria-describedby="pessoa-senha-erro pessoa-senha-dica">
+      <p class="erro" id="pessoa-senha-erro"></p>
+      <p class="suave" id="pessoa-senha-dica">De 10 a 200 caracteres. Ela não é mostrada depois: anote-a para passar à pessoa.</p>
+    </div>
+    <p class="erro" id="pessoa-erro" role="alert"></p>
+    <div class="botoes">
+      <button type="button" id="pessoa-cancelar">Cancelar</button>
+      <button class="principal" id="pessoa-salvar">Salvar</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="vinculos" aria-labelledby="vinculos-titulo">
+  <h2 id="vinculos-titulo"></h2>
+  <form class="formulario" id="vinculos-formulario" novalidate>
+    <fieldset class="campo">
+      <legend>Em quais projetos esta pessoa pode abrir salas</legend>
+      <div id="vinculos-opcoes"></div>
+    </fieldset>
+    <p class="suave">Tirar um projeto não encerra as salas que a pessoa já abriu nele.</p>
+    <p class="erro" id="vinculos-erro" role="alert"></p>
+    <div class="botoes">
+      <button type="button" id="vinculos-cancelar">Cancelar</button>
+      <button class="principal" id="vinculos-salvar">Salvar</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="senha" aria-labelledby="senha-titulo">
+  <h2 id="senha-titulo"></h2>
+  <form class="formulario" id="senha-formulario" novalidate>
+    <div class="campo" id="senha-area-da-atual">
+      <label for="senha-senhaAtual">Senha atual</label>
+      <input id="senha-senhaAtual" type="password" autocomplete="current-password" required aria-describedby="senha-senhaAtual-erro">
+      <p class="erro" id="senha-senhaAtual-erro"></p>
+    </div>
+    <div class="campo">
+      <label for="senha-senha">Senha nova</label>
+      <input id="senha-senha" type="password" autocomplete="new-password" required aria-describedby="senha-senha-erro senha-senha-dica">
+      <p class="erro" id="senha-senha-erro"></p>
+      <p class="suave" id="senha-senha-dica"></p>
+    </div>
+    <p class="erro" id="senha-erro" role="alert"></p>
+    <div class="botoes">
+      <button type="button" id="senha-cancelar">Cancelar</button>
+      <button class="principal" id="senha-salvar">Salvar</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="teto" aria-labelledby="teto-titulo">
+  <h2 id="teto-titulo">Aumentar o teto</h2>
+  <form class="formulario" id="teto-formulario" novalidate>
+    <p id="teto-sala"></p>
+    <div class="campo">
+      <label for="teto-tetoUsd">Teto novo, em dólares</label>
+      <input id="teto-tetoUsd" inputmode="decimal" autocomplete="off" required aria-describedby="teto-tetoUsd-erro teto-tetoUsd-dica">
+      <p class="erro" id="teto-tetoUsd-erro"></p>
+      <p class="suave" id="teto-tetoUsd-dica">Precisa ser maior que o gasto. Vale já no próximo pedido.</p>
+    </div>
+    <p class="erro" id="teto-erro" role="alert"></p>
+    <div class="botoes">
+      <button type="button" id="teto-cancelar">Cancelar</button>
+      <button class="principal" id="teto-salvar">Salvar</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="confirmacao" aria-labelledby="confirmacao-titulo" aria-describedby="confirmacao-texto">
+  <h2 id="confirmacao-titulo"></h2>
+  <p id="confirmacao-texto"></p>
+  <form method="dialog">
+    <button value="cancelar" autofocus>Cancelar</button>
+    <button value="confirmar" class="principal" id="confirmacao-confirmar"></button>
+  </form>
+</dialog>
+
+<dialog id="conversa" class="largo" aria-labelledby="conversa-titulo">
+  <h2 id="conversa-titulo"></h2>
+  <div class="conversa" id="conversa-mensagens" role="region" aria-labelledby="conversa-titulo" tabindex="0" hidden></div>
+  <p id="recado-conversa" role="status"></p>
+  <div class="botoes">
+    <button type="button" id="conversa-mais" hidden>Mostrar a continuação</button>
+    <button type="button" class="principal" id="conversa-fechar">Fechar</button>
+  </div>
+</dialog>
+<script type="module" src="/_plataforma/admin.js"></script>
+</body>
+</html>

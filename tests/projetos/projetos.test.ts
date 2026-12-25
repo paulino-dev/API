@@ -222,6 +222,14 @@ describe('chaves', () => {
     await expect(projetos.chaves('outro')).rejects.toThrow('não encontrado');
   });
 
+  it('não são entregues para um repositório que já não é o do projeto', async () => {
+    await projetos.criar({ ...DADOS, ...CHAVES });
+    await projetos.alterar('loja', { repositorio: 'https://github.com/outro/loja', github: 'ghp_outra-chave-falsa-ef56' });
+    const erro: Error = await projetos.chaves('loja', DADOS.repositorio).then(() => expect.unreachable(), (e) => e);
+    expect(erro.message).toBe('O repositório do projeto "loja" mudou enquanto o código era obtido. Tente de novo.');
+    expect(await projetos.chaves('loja', 'https://github.com/outro/loja')).toEqual({ ...CHAVES, github: 'ghp_outra-chave-falsa-ef56' });
+  });
+
   it('com a chave mestra trocada, a lista ainda abre, para poderem ser cadastradas de novo', async () => {
     await projetos.criar({ ...DADOS, ...CHAVES });
     const outra = new Projetos(banco, criarCifra(randomBytes(32)), raiz);

@@ -146,7 +146,7 @@ async function subir(
   await banco.consultar('UPDATE sessoes SET sala_ativa = $2 WHERE usuario_id = $1', [ana.id, gerente.salas[0]?.id ?? null]);
   const salas = new Salas({ banco, projetos, gerente, prazoDaConsultaMs, limites: { ativas: 3, total: 8, ...limites }, pastaDeDados: join(raiz, 'dados') });
   return escutar(criarServidor({
-    salas, projetos, verificarProntidao, pastaPublica, chat: semAgente(), usuarios, sessoes, usou: () => {},
+    salas, projetos, verificarProntidao, pastaPublica, chat: semAgente(), usuarios, sessoes, usou: () => {}, porQueNaoGuardou: () => undefined,
     lerDemonstracao: (caminho) => lerDemonstracao(join(raizDosProjetos, caminho)), ...outras,
   }));
 }
@@ -1662,7 +1662,7 @@ describe('pausa', () => {
     const usos: string[] = [];
     const servidor = await escutar(criarServidor({
       salas, projetos, verificarProntidao: async () => 200, pastaPublica, chat, usuarios, sessoes, lerDemonstracao,
-      usou: (id) => usos.push(id),
+      usou: (id) => usos.push(id), porQueNaoGuardou: () => undefined,
     }));
     return { gerente, salas, servidor, conversa, usos };
   }

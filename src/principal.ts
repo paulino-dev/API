@@ -72,7 +72,7 @@ try {
     lerReceita: ({ receita }) => lerReceita(receita),
     // As chaves são lidas só na hora do uso: uma trocada no cadastro já vale para a próxima sala.
     obterCodigo: async (projeto) =>
-      obterCodigo(executarProcesso, projeto, (await projetos.chaves(projeto.id)).github, pastaDeDados),
+      obterCodigo(executarProcesso, projeto, (await projetos.chaves(projeto.id, projeto.repositorio)).github, pastaDeDados),
     verificarProntidao,
     partida: readFileSync(PARTIDA, 'utf8').trim(),
     agente: {
@@ -95,7 +95,7 @@ try {
   });
   const servidor = criarServidor({
     salas, projetos, chat, usuarios, sessoes, verificarProntidao, lerDemonstracao, pastaPublica: PASTA_PUBLICA,
-    usou: (salaId) => ciclo.usou(salaId),
+    usou: (salaId) => ciclo.usou(salaId), porQueNaoGuardou: (salaId) => ciclo.porQueNaoGuardou(salaId),
   });
 
   let pararPrazos = () => {};
@@ -103,7 +103,7 @@ try {
   await escutar(servidor, porta);
   console.log(`plataforma ouvindo na porta ${porta}`);
   if ((await projetos.listar()).length === 0) {
-    console.warn('Aviso: não há nenhum projeto no banco. Cadastre o seu com: npm run importar-projeto');
+    console.warn('Aviso: não há nenhum projeto no banco. Cadastre o seu em Administração, na plataforma, ou com: npm run importar-projeto');
   }
 
   // Só depois de ocupar a porta: com outra plataforma no ar, a sala que ela está criando seria dada como falha.

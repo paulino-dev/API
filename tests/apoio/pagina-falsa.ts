@@ -53,8 +53,12 @@ export class NoFalso {
   }
   hasAttribute(nome: string) { return this.atributos.has(nome); }
   focus() { (globalThis.document as unknown as NoFalso).activeElement = this; }
-  close() {}
-  showModal() {}
+  close() {
+    if (!this.open) return;
+    this.open = false;
+    this.emitir('close');
+  }
+  showModal() { this.open = true; }
 }
 
 /** `texto`: o corpo tal como vem, para o que não é da plataforma, como as páginas do túnel. */
@@ -76,17 +80,20 @@ export function montarPagina(html: string, responder: (caminho: string, metodo: 
   janela.parent = janela;
   const local = { origin: 'http://sala.invalid', pathname: '/', search, reload: vi.fn(), replace: vi.fn(), assign: vi.fn() };
   const pedidos: string[] = [];
+  const corpos: any[] = []; // o de cada pedido
   vi.stubGlobal('window', janela);
   vi.stubGlobal('document', documento);
   vi.stubGlobal('location', local);
-  vi.stubGlobal('fetch', async (endereco: string, { method = 'GET' }: { method?: string } = {}) => {
+  vi.stubGlobal('history', { pushState: vi.fn((_estado: unknown, _titulo: string, endereco: string) => (local.search = endereco.replace(/^[^?]*/, ''))) });
+  vi.stubGlobal('fetch', async (endereco: string, { method = 'GET', body }: { method?: string; body?: string } = {}) => {
     const caminho = endereco.replace(`${local.origin}/_plataforma/api/`, '');
     pedidos.push(`${method} ${caminho}`);
+    corpos.push(body === undefined ? undefined : JSON.parse(body));
     const { status = 200, dados = null, texto = status === 204 ? '' : JSON.stringify(dados) } = responder(caminho, method);
     return new Response(status === 204 ? null : texto, { status });
   });
   return {
-    janela, documento, local, pedidos,
+    janela, documento, local, pedidos, corpos,
     elemento: (id: string) => elementos.get(id)!,
     usos: () => pedidos.filter((pedido) => pedido.startsWith('POST sala/uso')),
   };

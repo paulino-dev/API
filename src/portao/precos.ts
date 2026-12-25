@@ -16,6 +16,8 @@ const TABELA = new Map<string, Faixa[]>([
   ]],
 ]);
 
+export const MODELOS: readonly string[] = [...TABELA.keys()];
+
 export function modeloTemPreco(modelo: string): boolean {
   return TABELA.has(modelo);
 }

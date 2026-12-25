@@ -1,0 +1,597 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import http, { type IncomingMessage } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buffer } from 'node:stream/consumers';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { abrirBanco, type Banco } from '../../src/banco/banco.js';
+import { Chat } from '../../src/chat/chat.js';
+import { ClienteDoAgente } from '../../src/chat/cliente-do-agente.js';
+import { LimiteDeTentativas } from '../../src/limite-de-tentativas.js';
+import { criarPortao } from '../../src/portao/portao.js';
+import { Projetos } from '../../src/projetos/projetos.js';
+import { ROTAS_DA_ADMINISTRACAO } from '../../src/rotas/administracao.js';
+import type { Sala } from '../../src/salas/gerente.js';
+import { Salas } from '../../src/salas/salas.js';
+import { criarCifra } from '../../src/seguranca/cifra.js';
+import { criarServidor, type DependenciasDoServidor } from '../../src/servidor.js';
+import { Sessoes } from '../../src/usuarios/sessoes.js';
+import { Usuarios, type Usuario } from '../../src/usuarios/usuarios.js';
+import { abrirSessao, criarEsquemaDeTeste, type EsquemaDeTeste } from '../apoio/banco-de-teste.js';
+import { GerenteFalso, novaSala } from '../apoio/gerente-falso.js';
+import { CHAVES, criarRaizDeTeste, DADOS } from '../apoio/projeto-de-teste.js';
+import { ContasFalsas, ConversaFalsa, pedido, subirServico, TOKEN } from '../apoio/servico-falso.js';
+
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 }); // conferir uma senha custa caro de propósito
+
+const SENHA = 'senha inventada da ana';
+const [A, B] = ['aaaaaaa1', 'bbbbbbb2'];
+const ADMIN = '/_plataforma/api/admin';
+const NAO_ENCONTRADO = { status: 404, dados: { erro: 'Não encontrado.' } };
+
+let raiz: string;
+let esquema: EsquemaDeTeste | undefined;
+let banco: Banco;
+let sessoes: Sessoes;
+let usuarios: Usuarios;
+let projetos: Projetos;
+let resumoDaAna: string;
+let ana: Usuario; // administradora
+let bia: Usuario; // cliente
+let cookieDaAna: string;
+let cookieDaBia: string;
+beforeAll(async () => {
+  raiz = criarRaizDeTeste();
+  mkdirSync(join(raiz, 'public'));
+  for (const nome of ['inicio.html', 'admin.html', 'admin.js', 'admin-estado.js', 'cabecalho.js']) writeFileSync(join(raiz, 'public', nome), nome);
+  esquema = await criarEsquemaDeTeste();
+  banco = await abrirBanco(esquema.url);
+  sessoes = new Sessoes(banco);
+  usuarios = new Usuarios(banco, sessoes);
+  projetos = new Projetos(banco, criarCifra(randomBytes(32)), raiz);
+  const { id } = await usuarios.criar({ nome: 'x', email: 'x@exemplo.com', senha: SENHA, papel: 'cliente' });
+  [{ resumo: resumoDaAna }] = await banco.consultar<{ resumo: string }>(
+    'SELECT resumo_da_senha AS resumo FROM usuarios WHERE id = $1', [id]) as [{ resumo: string }];
+});
+afterAll(async () => {
+  await banco?.fechar();
+  await esquema?.apagar();
+  rmSync(raiz, { recursive: true, force: true });
+});
+const novoCookie = async (id: string) => `plataforma_sessao=${await abrirSessao(banco, sessoes, id)}`;
+beforeEach(async () => {
+  await banco.consultar('TRUNCATE usuarios, projetos CASCADE');
+  await projetos.criar({ ...DADOS, ...CHAVES, id: 'demo', nome: 'Demonstração' });
+  [ana, bia] = [await criarUsuario('Ana', 'administrador'), await criarUsuario('Bia', 'cliente')];
+  await projetos.vincular('demo', bia.id);
+  [cookieDaAna, cookieDaBia] = [await novoCookie(ana.id), await novoCookie(bia.id)];
+});
+
+/** Sem calcular o resumo da senha, que custa caro: o de todos é o de `SENHA`. */
+async function criarUsuario(nome: string, papel: Usuario['papel']): Promise<Usuario> {
+  const [usuario] = await banco.consultar<Usuario>(
+    `INSERT INTO usuarios (nome, email, resumo_da_senha, papel) VALUES ($1, lower($1) || '@exemplo.com', $2, $3)
+     RETURNING id, nome, email, papel, ativo`, [nome, resumoDaAna, papel],
+  );
+  return usuario!;
+}
+
+const encerramentos: (() => void)[] = [];
+afterEach(() => {
+  for (const encerrar of encerramentos.splice(0).reverse()) encerrar();
+  vi.restoreAllMocks();
+});
+
+async function subir(gerente = new GerenteFalso(), outras: Partial<DependenciasDoServidor> = {}, donoId = bia.id) {
+  for (const sala of gerente.salas) await gravar(sala, donoId);
+  const pastaDeDados = mkdtempSync(join(raiz, 'dados-'));
+  const salas = new Salas({ banco, projetos, gerente, limites: { ativas: 3, total: 8 }, pastaDeDados });
+  const servidor = criarServidor({
+    salas, projetos, usuarios, sessoes, usou: () => {}, porQueNaoGuardou: () => undefined, verificarProntidao: async () => 200,
+    lerDemonstracao: () => { throw new Error('sem demonstração'); }, pastaPublica: join(raiz, 'public'),
+    chat: new Chat({ pastaDeDados, contas: new ContasFalsas(), conectar: () => { throw new Error('sem agente'); } }), ...outras,
+  });
+  servidor.listen(0, '127.0.0.1');
+  await once(servidor, 'listening');
+  encerramentos.push(() => { servidor.close(); servidor.closeAllConnections(); });
+  const { port } = servidor.address() as AddressInfo;
+  /** O caminho é o que vem depois de `api/admin/`, a não ser que comece por uma barra. */
+  async function pedir(method: string, caminho: string, dados?: unknown, headers: http.OutgoingHttpHeaders = {}) {
+    const corpo = dados === undefined ? '' : typeof dados === 'string' ? dados : JSON.stringify(dados);
+    const pedidoHttp = http.request({
+      host: '127.0.0.1', port, method, path: caminho.startsWith('/') ? caminho : `${ADMIN}/${caminho}`, agent: false,
+      headers: { cookie: cookieDaAna, 'content-length': Buffer.byteLength(corpo), ...headers },
+    });
+    pedidoHttp.end(corpo);
+    const [resposta] = (await once(pedidoHttp, 'response')) as [IncomingMessage];
+    const texto = (await buffer(resposta)).toString();
+    const json = String(resposta.headers['content-type']).startsWith('application/json');
+    return { status: resposta.statusCode, dados: json ? JSON.parse(texto) : texto, cabecalhos: resposta.headers };
+  }
+  return { pedir, salas, pastaDeDados, port };
+}
+
+async function gravar({ id, projetoId, branch }: Pick<Sala, 'id' | 'projetoId' | 'branch'>, donoId = bia.id, gastoUsd = '0') {
+  await banco.consultar(
+    'INSERT INTO salas (id, projeto_id, usuario_id, branch, teto_usd, gasto_usd) VALUES ($1, $2, $3, $4, 10, $5)',
+    [id, projetoId, donoId, branch, gastoUsd],
+  );
+}
+const semCabecalhos = ({ status, dados }: { status?: number; dados: unknown }) => ({ status, dados });
+const comErro = (status: number, erro: unknown, campo?: string) => ({ status, dados: { erro, ...(campo && { campo }) } });
+
+describe('acesso', () => {
+  // Da própria lista: uma rota nova entra aqui sozinha.
+  const rotas = Object.entries(ROTAS_DA_ADMINISTRACAO).flatMap(([padrao, metodos]) => (
+    Object.keys(metodos).map((metodo) => [metodo, padrao] as const)
+  ));
+  const preencher = (padrao: string) => padrao.replace(':projeto', 'demo').replace(':usuario', bia.id).replace(':sala', A);
+
+  it('a lista tem as rotas do plano', () => {
+    expect(rotas.map((rota) => rota.join(' ')).sort()).toEqual([
+      'DELETE projetos/:projeto/clientes/:usuario', 'GET projetos', 'GET salas', 'GET salas/:sala/conversa', 'GET usuarios',
+      'PATCH projetos/:projeto', 'PATCH salas/:sala', 'PATCH usuarios/:usuario', 'POST projetos', 'POST usuarios',
+      'PUT projetos/:projeto/clientes/:usuario',
+    ]);
+  });
+
+  it.each(rotas)('%s %s: 404 de endereço inexistente ao cliente, 401 ao visitante, 403 a outra origem, e nada muda', async (metodo, padrao) => {
+    const { pedir } = await subir(new GerenteFalso([novaSala({ id: A })]));
+    const tudo = async () => JSON.stringify([
+      await banco.consultar('SELECT * FROM usuarios ORDER BY id'), await banco.consultar('SELECT * FROM projetos'),
+      await banco.consultar('SELECT * FROM clientes_do_projeto'), await banco.consultar('SELECT id, teto_usd FROM salas'),
+    ]);
+    const antes = await tudo();
+    const corpo = metodo === 'GET' ? undefined : { nome: 'Invadido', ativo: false, tetoUsd: 99 };
+    const caminho = preencher(padrao);
+    const doCliente = await pedir(metodo, caminho, corpo, { cookie: cookieDaBia });
+    const inexistente = await pedir(metodo, '/_plataforma/api/nao-existe', corpo, { cookie: cookieDaBia });
+    expect(semCabecalhos(doCliente)).toEqual(NAO_ENCONTRADO);
+    delete doCliente.cabecalhos.date;
+    delete inexistente.cabecalhos.date;
+    expect(doCliente).toEqual(inexistente);
+    // Nem o método errado diz que o endereço existe, e nem de outro site.
+    expect(semCabecalhos(await pedir('OPTIONS', caminho, undefined, { cookie: cookieDaBia }))).toEqual(NAO_ENCONTRADO);
+    expect(semCabecalhos(await pedir(metodo, caminho, corpo, { cookie: cookieDaBia, 'sec-fetch-site': 'cross-site' }))).toEqual(NAO_ENCONTRADO);
+    expect((await pedir(metodo, caminho, corpo, { cookie: '' })).status).toBe(401);
+    if (metodo !== 'GET') expect((await pedir(metodo, caminho, corpo, { 'sec-fetch-site': 'same-site' })).status).toBe(403);
+    expect(await tudo()).toBe(antes);
+  });
+
+  it('a página e o que ela carrega: o cliente recebe o mesmo 404, também com o endereço disfarçado, e o visitante vai à entrada', async () => {
+    const { pedir } = await subir();
+    for (const nome of ['admin.html', 'admin.js', 'admin-estado.js', '%61dmin.html', 'admin%2ehtml']) {
+      expect(semCabecalhos(await pedir('GET', `/_plataforma/${nome}`, undefined, { cookie: cookieDaBia })), nome).toEqual(NAO_ENCONTRADO);
+      expect((await pedir('GET', `/_plataforma/${nome}`)).status, nome).toBe(200);
+    }
+    const visitante = await pedir('GET', '/_plataforma/admin.html?aba=salas', undefined, { cookie: '', accept: 'text/html' });
+    expect([visitante.status, visitante.cabecalhos.location]).toEqual([
+      302, `/_plataforma/entrar.html?volta=${encodeURIComponent('/_plataforma/admin.html?aba=salas')}`,
+    ]);
+    expect((await pedir('GET', '/_plataforma/cabecalho.js', undefined, { cookie: cookieDaBia })).status).toBe(200);
+  });
+
+  it('ao administrador, o que não existe é 404, e o método errado, 405', async () => {
+    const { pedir } = await subir();
+    for (const caminho of ['nada', 'projetos/demo/clientes', 'usuarios/a/b', '__proto__', 'constructor']) {
+      expect(semCabecalhos(await pedir('GET', caminho)), caminho).toEqual(NAO_ENCONTRADO);
+    }
+    const errado = await pedir('DELETE', 'projetos');
+    expect([errado.status, errado.cabecalhos.allow]).toEqual([405, 'GET, HEAD, POST']);
+  });
+
+  it.each([['malformado', '{'], ['que não é objeto', '[]'], ['vazio', '']])('corpo %s: 400', async (_caso, corpo) => {
+    const { pedir } = await subir();
+    expect(semCabecalhos(await pedir('POST', 'usuarios', corpo))).toEqual(comErro(400, 'O pedido é inválido.'));
+  });
+
+  it('corpo grande demais: 413', async () => {
+    const { pedir } = await subir();
+    expect((await pedir('POST', 'usuarios', { nome: 'x'.repeat(70_000) })).status).toBe(413);
+  });
+
+  it('quem perde o acesso com o pedido a caminho não é mais atendido', async () => {
+    const { port } = await subir();
+    const caio = await criarUsuario('Caio', 'administrador');
+    const cookie = await novoCookie(caio.id);
+    const obter = vi.spyOn(sessoes, 'obter');
+    const pedidoHttp = http.request({ host: '127.0.0.1', port, method: 'POST', path: `${ADMIN}/usuarios`, agent: false, headers: { cookie } });
+    pedidoHttp.write('{"nome":"Tardio",');
+    await vi.waitFor(() => expect(obter.mock.settledResults[0]?.type).toBe('fulfilled'), 10_000);
+    await usuarios.alterar(caio.id, { ativo: false });
+    pedidoHttp.end(`"email":"tardio@exemplo.com","senha":"${SENHA}","papel":"administrador"}`);
+    const [resposta] = (await once(pedidoHttp, 'response')) as [IncomingMessage];
+    expect(resposta.statusCode).toBe(401);
+    expect((await usuarios.listar()).map(({ nome }) => nome)).not.toContain('Tardio');
+  });
+});
+
+describe('projetos', () => {
+  const NOVO = { ...DADOS, id: 'novo', nome: '<b>Novo</b>', ...CHAVES };
+
+  it('cadastra e lista, com o final das chaves e nunca elas', async () => {
+    const { pedir } = await subir();
+    const criado = await pedir('POST', 'projetos', NOVO);
+    expect(semCabecalhos(criado)).toEqual({ status: 201, dados: { id: 'novo' } });
+    const lista = await pedir('GET', 'projetos');
+    expect(lista.dados.projetos.find(({ id }: { id: string }) => id === 'novo')).toEqual({
+      ...DADOS, id: 'novo', nome: '<b>Novo</b>', ativo: true, chaves: { github: '…ab12', anthropic: '…cd34' }, gastoUsd: 0, imagemBase: 'ausente',
+    });
+    expect(lista.dados.opcoes).toEqual({
+      receitas: ['receitas/incompleta.json', 'receitas/loja.json', 'receitas/sem-dados.json'], modelos: ['claude-opus-5-6', 'claude-haiku-5-5'],
+    });
+    for (const chave of Object.values(CHAVES)) expect(JSON.stringify([criado, lista])).not.toContain(chave);
+  });
+
+  it('a chave curta não é revelada pelo final', async () => {
+    const { pedir } = await subir();
+    await pedir('PATCH', 'projetos/demo', { anthropic: 'curta-1234' });
+    const { dados } = await pedir('GET', 'projetos');
+    expect(dados.projetos[0].chaves).toEqual({ github: '…ab12', anthropic: '…' });
+  });
+
+  it('o que está errado é dito com o campo, sem repetir a chave na resposta nem no console', async () => {
+    const registros = (['log', 'warn', 'error'] as const).map((nome) => vi.spyOn(console, nome).mockImplementation(() => {}));
+    const { pedir } = await subir();
+    const recusas = [
+      ['POST', 'projetos', { ...NOVO, id: 'demo' }, 'id'], ['POST', 'projetos', {}, 'id'],
+      ['POST', 'projetos', { ...NOVO, modelo: 'inventado' }, 'modelo'],
+      ['PATCH', 'projetos/demo', { github: 'segredo inventado' }, 'github'], ['PATCH', 'projetos/demo', { tetoPorSalaUsd: '20' }, 'tetoPorSalaUsd'],
+      ['PATCH', 'projetos/demo', { receita: 'receitas/nada.json' }, 'receita'],
+    ] as const;
+    for (const [metodo, caminho, dados, campo] of recusas) {
+      const resposta = await pedir(metodo, caminho, dados);
+      expect(semCabecalhos(resposta), campo).toEqual(comErro(400, expect.any(String), campo));
+      expect(JSON.stringify(resposta)).not.toContain('segredo inventado');
+    }
+    expect(JSON.stringify(registros.map(({ mock }) => mock.calls))).not.toMatch(/segredo inventado|chave-falsa/);
+    expect(semCabecalhos(await pedir('PATCH', 'projetos/nada', { nome: 'X' }))).toEqual(comErro(404, 'Projeto não encontrado.'));
+  });
+
+  it('chave vazia mantém a atual; mudar o repositório exige a do GitHub de novo', async () => {
+    const { pedir } = await subir();
+    expect((await pedir('PATCH', 'projetos/demo', { nome: 'Outro nome', github: '', anthropic: '', repositorio: DADOS.repositorio })).status).toBe(204);
+    expect(await projetos.chaves('demo')).toEqual(CHAVES);
+    const repositorio = 'https://github.com/outro/loja.git';
+    for (const github of [undefined, '', '  ']) {
+      expect(semCabecalhos(await pedir('PATCH', 'projetos/demo', { repositorio, github })))
+        .toEqual(comErro(400, 'Você mudou o repositório: informe de novo a chave do GitHub.', 'github'));
+    }
+    expect((await projetos.obter('demo'))!.repositorio).toBe(DADOS.repositorio);
+    expect((await pedir('PATCH', 'projetos/demo', { repositorio, github: 'ghp_outra-chave-falsa-ef56' })).status).toBe(204);
+    expect(await projetos.chaves('demo')).toEqual({ ...CHAVES, github: 'ghp_outra-chave-falsa-ef56' });
+  });
+
+  it('desativado, ninguém abre sala nova nele, e a aberta continua', async () => {
+    const { pedir } = await subir(new GerenteFalso([novaSala({ id: A })]));
+    expect((await pedir('PATCH', 'projetos/demo', { ativo: false })).status).toBe(204);
+    for (const cookie of [cookieDaAna, cookieDaBia]) {
+      expect((await pedir('POST', '/_plataforma/api/salas', { projetoId: 'demo' }, { cookie })).status).toBe(404);
+    }
+    expect((await pedir('POST', `/_plataforma/api/salas/${A}/entrar`, undefined, { cookie: cookieDaBia })).status).toBe(204);
+    expect((await pedir('GET', 'projetos')).dados.projetos[0].ativo).toBe(false);
+  });
+
+  it('o teto padrão novo vale para as salas novas, e não para as abertas', async () => {
+    const { pedir } = await subir(new GerenteFalso([novaSala({ id: A })]));
+    await pedir('PATCH', 'projetos/demo', { tetoPorSalaUsd: 33.5 });
+    const { dados: nova } = await pedir('POST', '/_plataforma/api/salas', { projetoId: 'demo' }, { cookie: cookieDaBia });
+    const { dados } = await pedir('GET', 'salas');
+    expect(Object.fromEntries(dados.abertas.map((sala: { id: string; tetoUsd: number }) => [sala.id, sala.tetoUsd]))).toEqual({ [A]: 10, [nova.id]: 33.5 });
+  });
+
+  it('o gasto soma todas as salas, abertas e encerradas, sem erro de ponto flutuante', async () => {
+    await gravar(novaSala({ id: B }), bia.id, '0.1');
+    await gravar(novaSala({ id: 'ccccccc3' }), bia.id, '0.2');
+    await banco.consultar('UPDATE salas SET encerrada_em = now() WHERE id = $1', [B]);
+    const { pedir } = await subir(new GerenteFalso([novaSala({ id: A })]));
+    expect((await pedir('GET', 'projetos')).dados.projetos[0].gastoUsd).toBe(0.3); // em ponto flutuante, 0.30000000000000004
+  });
+
+  it('a imagem base: pronta, ausente ou, com o Incus fora do ar, desconhecida, sem derrubar a lista', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const gerente = new GerenteFalso();
+    const imagem = async () => {
+      const { pedir } = await subir(gerente);
+      const { status, dados } = await pedir('GET', 'projetos');
+      return [status, dados.projetos[0].imagemBase];
+    };
+    expect(await imagem()).toEqual([200, 'pronta']);
+    gerente.imagens = [];
+    expect(await imagem()).toEqual([200, 'ausente']);
+    gerente.consultar = async () => { throw new Error('fora do ar'); };
+    expect(await imagem()).toEqual([200, 'desconhecida']);
+  });
+});
+
+describe('pessoas', () => {
+  const CAIO = { nome: 'Caio', email: 'Caio@Exemplo.com', senha: 'senha do caio', papel: 'cliente' };
+
+  it('cadastra, lista com os projetos de cada um, e vincula e desvincula', async () => {
+    const { pedir } = await subir();
+    const { status, dados: { id } } = await pedir('POST', 'usuarios', CAIO);
+    expect(status).toBe(201);
+    const caio = async () => (await pedir('GET', 'usuarios')).dados.usuarios.find((usuario: Usuario) => usuario.id === id);
+    expect(await caio()).toEqual({ id, nome: 'Caio', email: 'caio@exemplo.com', papel: 'cliente', ativo: true, projetos: [], voce: false });
+    for (let i = 0; i < 2; i++) expect((await pedir('PUT', `projetos/demo/clientes/${id}`)).status).toBe(204);
+    expect((await caio()).projetos).toEqual(['demo']);
+    expect((await pedir('GET', 'usuarios')).dados).toMatchObject({
+      projetos: [{ id: 'demo', nome: 'Demonstração', ativo: true }], usuarios: [{ id: ana.id, voce: true }, { id: bia.id, projetos: ['demo'] }, {}],
+    });
+    expect((await pedir('DELETE', `projetos/demo/clientes/${id}`)).status).toBe(204);
+    expect((await caio()).projetos).toEqual([]);
+    expect(semCabecalhos(await pedir('PUT', `projetos/nada/clientes/${id}`))).toEqual(comErro(404, 'Projeto não encontrado.'));
+    expect(semCabecalhos(await pedir('PUT', `projetos/demo/clientes/${randomUUID()}`))).toEqual(comErro(404, 'Usuário não encontrado.'));
+  });
+
+  it('nenhuma resposta traz a senha ou o resumo dela, e o erro diz o campo', async () => {
+    const registros = (['log', 'warn', 'error'] as const).map((nome) => vi.spyOn(console, nome).mockImplementation(() => {}));
+    const { pedir } = await subir();
+    const respostas = [
+      await pedir('POST', 'usuarios', CAIO), await pedir('GET', 'usuarios'), await pedir('PATCH', `usuarios/${bia.id}`, { senha: 'outra senha longa' }),
+    ];
+    for (const [mudanca, campo] of [
+      [{ nome: ' ' }, 'nome'], [{ nome: 'a\0b' }, 'nome'], [{ nome: 4 }, 'nome'], [{ email: 'x' }, 'email'], [{ email: null }, 'email'], [{ email: 'BIA@exemplo.com' }, 'email'],
+      [{ senha: 'inventada' }, 'senha'], [{ senha: undefined }, 'senha'], [{ papel: 'dono' }, 'papel'], [{ papel: undefined }, 'papel'],
+    ] as const) {
+      const resposta = await pedir('POST', 'usuarios', { ...CAIO, email: 'novo@exemplo.com', ...mudanca });
+      expect(semCabecalhos(resposta), JSON.stringify(mudanca)).toEqual(comErro(400, expect.any(String), campo));
+      respostas.push(resposta);
+    }
+    respostas.push(await pedir('PATCH', `usuarios/${bia.id}`, { ativo: 'não' }));
+    expect(respostas.at(-1)!.dados.campo).toBe('ativo');
+    expect(JSON.stringify([respostas, registros.map(({ mock }) => mock.calls)])).not.toMatch(/scrypt|senha do caio|outra senha longa|inventada/);
+  });
+
+  it('nova senha e desativação derrubam na hora as sessões e as conexões abertas da pessoa', async () => {
+    const { pedir } = await subir();
+    for (const mudanca of [{ senha: 'outra senha longa' }, { ativo: false }]) {
+      const token = await abrirSessao(banco, sessoes, bia.id);
+      const caiu = vi.fn();
+      sessoes.aoCair(token, caiu);
+      expect((await pedir('PATCH', `usuarios/${bia.id}`, mudanca)).status).toBe(204);
+      expect(caiu).toHaveBeenCalledOnce();
+      expect((await pedir('GET', '/_plataforma/api/salas', undefined, { cookie: `plataforma_sessao=${token}` })).status).toBe(401);
+    }
+    expect((await pedir('PATCH', `usuarios/${bia.id}`, { ativo: true })).status).toBe(204);
+    expect(await usuarios.autenticar(bia.email, 'outra senha longa')).toBeDefined();
+  });
+
+  it('mudar o papel de outra pessoa derruba as sessões dela; o nome, não', async () => {
+    const { pedir } = await subir();
+    const caio = await criarUsuario('Caio', 'administrador');
+    const cookie = await novoCookie(caio.id);
+    expect((await pedir('PATCH', `usuarios/${caio.id}`, { nome: 'Caio Silva', papel: 'administrador' })).status).toBe(204);
+    expect((await pedir('GET', 'usuarios', undefined, { cookie })).status).toBe(200);
+    expect((await pedir('PATCH', `usuarios/${caio.id}`, { papel: 'cliente' })).status).toBe(204);
+    expect((await pedir('GET', 'usuarios', undefined, { cookie })).status).toBe(401);
+    expect((await usuarios.listar()).find(({ id }) => id === caio.id)).toMatchObject({ nome: 'Caio Silva', papel: 'cliente' });
+  });
+
+  it('ninguém desativa a si mesmo nem muda o próprio papel, mesmo havendo outro administrador', async () => {
+    const { pedir } = await subir();
+    await criarUsuario('Caio', 'administrador');
+    expect(semCabecalhos(await pedir('PATCH', `usuarios/${ana.id}`, { ativo: false }))).toEqual(comErro(409, 'Você não pode desativar a si mesmo.'));
+    expect(semCabecalhos(await pedir('PATCH', `usuarios/${ana.id}`, { papel: 'cliente' }))).toEqual(comErro(409, 'Você não pode mudar o próprio papel.', 'papel'));
+    expect((await pedir('PATCH', `usuarios/${ana.id.toUpperCase()}`, { ativo: false })).status).toBe(404); // o mesmo id, disfarçado
+    expect((await pedir('PATCH', 'usuarios/nada', { ativo: false })).status).toBe(404);
+    expect((await pedir('PATCH', `usuarios/${ana.id}`, { nome: 'Ana Maria', papel: 'administrador' })).status).toBe(204);
+    expect((await usuarios.listar())[0]).toMatchObject({ nome: 'Ana Maria', papel: 'administrador', ativo: true });
+  });
+
+  it('dois administradores que se desativam, ou se rebaixam, ao mesmo tempo: um sempre fica', async () => {
+    const { pedir } = await subir();
+    for (let i = 0; i < 10; i++) {
+      await banco.consultar('TRUNCATE usuarios CASCADE');
+      const [um, dois] = [await criarUsuario('Um', 'administrador'), await criarUsuario('Dois', 'administrador')];
+      const cookies = [await novoCookie(um.id), await novoCookie(dois.id)];
+      const mudanca = i % 2 ? { ativo: false } : { papel: 'cliente' };
+      const respostas = await Promise.all([
+        pedir('PATCH', `usuarios/${dois.id}`, mudanca, { cookie: cookies[0] }), pedir('PATCH', `usuarios/${um.id}`, mudanca, { cookie: cookies[1] }),
+      ]);
+      const status = respostas.map((resposta) => resposta.status);
+      expect(status.filter((codigo) => codigo === 204), `rodada ${i}: ${status}`).toHaveLength(1);
+      expect((await usuarios.listar()).filter(({ papel, ativo }) => papel === 'administrador' && ativo)).toHaveLength(1);
+    }
+  });
+
+  it('a própria senha exige a atual, e a troca derruba todas as sessões da pessoa', async () => {
+    const { pedir } = await subir();
+    const outra = await novoCookie(ana.id);
+    for (const senhaAtual of [undefined, '', 'errada', 4]) {
+      expect(semCabecalhos(await pedir('PATCH', `usuarios/${ana.id}`, { senha: 'senha nova da ana', senhaAtual })))
+        .toEqual(comErro(400, 'A senha atual não confere.', 'senhaAtual'));
+    }
+    expect(semCabecalhos(await pedir('PATCH', `usuarios/${ana.id}`, { senha: 'curta', senhaAtual: SENHA }))).toEqual(comErro(400, expect.stringContaining('10 a 200'), 'senha'));
+    expect((await pedir('PATCH', `usuarios/${ana.id}`, { senha: 'senha nova da ana', senhaAtual: SENHA })).status).toBe(204);
+    for (const cookie of [cookieDaAna, outra]) expect((await pedir('GET', 'usuarios', undefined, { cookie })).status).toBe(401);
+    expect(await usuarios.autenticar(ana.email, 'senha nova da ana')).toBeDefined();
+  });
+
+  it('as tentativas de senha atual são limitadas, junto com as do login', async () => {
+    const limite = new LimiteDeTentativas(3, 300_000, () => 0);
+    const { pedir } = await subir(undefined, { limite });
+    const entrar = (senha: string) => pedir('POST', '/_plataforma/api/sessao', { email: ana.email, senha });
+    const trocar = (senhaAtual: string) => pedir('PATCH', `usuarios/${ana.id}`, { senha: 'senha nova da ana', senhaAtual });
+    expect((await entrar('errada')).status).toBe(401);
+    for (let i = 0; i < 2; i++) expect((await trocar('errada')).status).toBe(400);
+    const autenticar = vi.spyOn(usuarios, 'autenticar');
+    const bloqueada = await trocar(SENHA);
+    expect([bloqueada.status, bloqueada.cabecalhos['retry-after'], bloqueada.dados]).toEqual([
+      429, '300', { erro: 'Muitas tentativas. Espere alguns minutos e tente de novo.', campo: 'senhaAtual' },
+    ]);
+    expect(autenticar).not.toHaveBeenCalled();
+    expect((await pedir('PATCH', `usuarios/${bia.id}`, { senha: 'outra senha longa' })).status).toBe(204); // a de outra pessoa não é uma tentativa
+  });
+});
+
+describe('salas', () => {
+  it('as abertas trazem dono, situação, gasto e teto; a sem dono e a vencida que não pôde ser guardada são marcadas', async () => {
+    const gerente = new GerenteFalso([novaSala({ id: A, estado: 'falhou', motivoDaFalha: 'docker quebrou' }), novaSala({ id: B, estado: 'pausada' })]);
+    const { pedir } = await subir(gerente, { porQueNaoGuardou: (id) => (id === B ? 'O git falhou.' : undefined) });
+    gerente.salas = [...gerente.salas, novaSala({ id: 'ccccccc3' })];
+    const { status, dados } = await pedir('GET', 'salas');
+    expect(status).toBe(200);
+    const porId = Object.fromEntries(dados.abertas.map((sala: Sala) => [sala.id, sala]));
+    expect(porId[A]).toEqual({
+      id: A, projetoId: 'demo', projetoNome: 'Demonstração', donoNome: 'Bia', minha: false, estado: 'falhou', branch: 'main', commit: 'abc',
+      motivoDaFalha: 'docker quebrou', criadaEm: expect.any(String), usadaEm: expect.any(String), tetoUsd: 10, gastoUsd: 0,
+    });
+    expect(porId[B]).toMatchObject({ estado: 'pausada', naoGuardou: 'O git falhou.' });
+    expect(porId.ccccccc3).toMatchObject({ semDono: true });
+    expect(dados).toMatchObject({ encerradas: [], haMais: false, semIncus: false });
+  });
+
+  it('com o Incus fora do ar, a lista vem do banco e diz que falta a situação', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const gerente = new GerenteFalso([novaSala({ id: A })]);
+    const { pedir } = await subir(gerente);
+    gerente.consultar = async () => { throw new Error('fora do ar'); };
+    const { status, dados } = await pedir('GET', 'salas');
+    expect([status, dados.semIncus, dados.abertas]).toEqual([200, true, [expect.objectContaining({ id: A, donoNome: 'Bia', tetoUsd: 10 })]]);
+    expect(dados.abertas[0]).not.toHaveProperty('estado');
+  });
+
+  it('50 abertas e centenas de encerradas: as encerradas vêm em partes, sem repetir nem pular, e sem consulta por sala', async () => {
+    const abertas = Array.from({ length: 50 }, (_, i) => novaSala({ id: `a00000${String(i).padStart(2, '0')}` }));
+    // Encerradas de dez em dez no mesmo instante, como numa consulta que fecha várias.
+    await banco.consultar(
+      `INSERT INTO salas (id, projeto_id, usuario_id, branch, teto_usd, encerrada_em)
+       SELECT 'e' || lpad(i::text, 7, '0'), 'demo', $1, 'main', 10, now() - (i / 10) * interval '1 day' FROM generate_series(1, 230) AS i`, [bia.id],
+    );
+    const gerente = new GerenteFalso(abertas);
+    const { pedir } = await subir(gerente);
+    const consultar = vi.spyOn(banco, 'consultar');
+    const { dados: primeira } = await pedir('GET', 'salas');
+    expect(consultar.mock.calls.length).toBeLessThan(10);
+    expect([primeira.abertas.length, primeira.encerradas.length, primeira.haMais]).toEqual([50, 20, true]);
+    const ids: string[] = primeira.encerradas.map(({ id }: Sala) => id);
+    for (let haMais = true; haMais;) {
+      const { dados } = await pedir('GET', `salas?antes=${ids.at(-1)}`);
+      expect(dados).not.toHaveProperty('abertas');
+      ids.push(...dados.encerradas.map(({ id }: Sala) => id));
+      haMais = dados.haMais;
+    }
+    expect([ids.length, new Set(ids).size]).toEqual([230, 230]);
+    expect(gerente.consultas).toBe(1);
+    expect(primeira.encerradas[0]).toEqual({
+      id: 'e0000009', projetoNome: 'Demonstração', donoNome: 'Bia', branch: 'main', commit: '', criadaEm: expect.any(String), encerradaEm: expect.any(String),
+      tetoUsd: 10, gastoUsd: 0,
+    });
+    expect((await pedir('GET', 'salas?antes=nada%00')).status).toBe(400);
+  });
+
+  it('encerrar, também a sem dono, usa a rota de sempre', async () => {
+    const gerente = new GerenteFalso([novaSala({ id: A })]);
+    const { pedir } = await subir(gerente);
+    gerente.salas = [...gerente.salas, novaSala({ id: B })];
+    for (const id of [A, B]) expect((await pedir('DELETE', `/_plataforma/api/salas/${id}`)).status).toBe(204);
+    const { dados } = await pedir('GET', 'salas');
+    expect([dados.abertas, dados.encerradas.map(({ id }: Sala) => id)]).toEqual([[], [A]]);
+  });
+});
+
+describe('teto', () => {
+  it('precisa ser um valor maior que o gasto, e a sala precisa estar aberta', async () => {
+    const { pedir } = await subir(new GerenteFalso([novaSala({ id: A })]));
+    await banco.consultar('UPDATE salas SET gasto_usd = 10.004 WHERE id = $1', [A]);
+    for (const tetoUsd of [undefined, '20', 0, -1, null]) {
+      expect(semCabecalhos(await pedir('PATCH', `salas/${A}`, { tetoUsd }))).toEqual(comErro(400, 'Informe um valor em dólares maior que zero.', 'tetoUsd'));
+    }
+    for (const tetoUsd of [10, 10.004]) {
+      expect(semCabecalhos(await pedir('PATCH', `salas/${A}`, { tetoUsd })))
+        .toEqual(comErro(400, 'O teto precisa ser maior que o gasto da sala, que já é de US$ 10,01.', 'tetoUsd'));
+    }
+    expect((await pedir('PATCH', `salas/${A}`, { tetoUsd: 10.5 })).status).toBe(204);
+    await banco.consultar('UPDATE salas SET encerrada_em = now() WHERE id = $1', [A]);
+    for (const id of [A, 'ffffffff', 'nada']) {
+      expect(semCabecalhos(await pedir('PATCH', `salas/${id}`, { tetoUsd: 50 }))).toEqual(comErro(404, 'Sala não encontrada.'));
+    }
+  });
+
+  it('o gasto que entra enquanto o teto é gravado conta', async () => {
+    const { pedir } = await subir(new GerenteFalso([novaSala({ id: A })]));
+    let resposta: ReturnType<typeof pedir>;
+    await banco.transacao(async (outra) => {
+      await outra.consultar('UPDATE salas SET gasto_usd = 30 WHERE id = $1', [A]); // ainda sem confirmar
+      resposta = pedir('PATCH', `salas/${A}`, { tetoUsd: 20 });
+      await vi.waitFor(async () => {
+        const esperando = await banco.consultar(`SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE 'UPDATE salas SET teto_usd%'`);
+        expect(esperando).toHaveLength(1);
+      }, 9000);
+    });
+    expect((await resposta!).status).toBe(400);
+    expect(await banco.consultar('SELECT teto_usd::float AS teto FROM salas')).toEqual([{ teto: 10 }]);
+  });
+
+  it('o novo libera o próximo pedido na mesma sala, sem reiniciar nada', async () => {
+    const conversa = new ConversaFalsa();
+    const servico = await subirServico(conversa);
+    const pastaDeDados = mkdtempSync(join(raiz, 'dados-'));
+    let salas: Salas;
+    const portao = criarPortao({
+      sala: async (id) => { const conta = await salas.conta(id); return conta && { ...conta, chave: 'falsa' }; },
+      registrarGasto: (id, usd) => salas.registrarGasto(id, usd),
+    });
+    const chat = new Chat({
+      pastaDeDados, contas: portao, conectar: () => new ClienteDoAgente(servico.endereco, TOKEN, { esperaInicialMs: 10, esperaMaximaMs: 40 }),
+    });
+    encerramentos.push(() => { chat.encerrar(A); portao.fechar(); void servico.parar().catch(() => {}); });
+    const montada = await subir(new GerenteFalso([novaSala({ id: A })], { host: '10.77.0.5', porta: 5133 }), { chat });
+    salas = montada.salas;
+    const { pedir } = montada;
+    await banco.consultar('UPDATE salas SET gasto_usd = teto_usd WHERE id = $1', [A]);
+    await pedir('POST', `/_plataforma/api/salas/${A}/entrar`, undefined, { cookie: cookieDaBia });
+    const pedirAoAgente = () => pedir('POST', `/_plataforma/api/sala/chat?sala=${A}`, { texto: 'oi' }, { cookie: cookieDaBia });
+    expect((await pedirAoAgente()).status).toBe(402);
+    expect((await pedir('PATCH', `salas/${A}`, { tetoUsd: 12.5 })).status).toBe(204);
+    expect((await pedirAoAgente()).status).toBe(202);
+    expect([conversa.pedidos, conversa.saldos]).toEqual([['oi'], [2.5]]);
+  });
+});
+
+describe('conversa', () => {
+  const linha = (n: number, texto?: string) => `${JSON.stringify(pedido(n, texto))}\n`;
+  function guardar(pastaDeDados: string, id: string, conteudo: string) {
+    mkdirSync(join(pastaDeDados, 'salas', id), { recursive: true });
+    writeFileSync(join(pastaDeDados, 'salas', id, 'eventos.jsonl'), conteudo);
+  }
+
+  it('a da sala encerrada continua lá, e a que não tem nenhuma vem vazia, sem criar nada', async () => {
+    const { pedir, pastaDeDados } = await subir(new GerenteFalso([novaSala({ id: A }), novaSala({ id: B })]));
+    guardar(pastaDeDados, A, linha(1, '<img src=x>') + linha(2) + '{"n":3,"pela met');
+    await banco.consultar('UPDATE salas SET encerrada_em = now()');
+    expect(semCabecalhos(await pedir('GET', `salas/${A}/conversa`))).toEqual({ status: 200, dados: { eventos: [pedido(1, '<img src=x>'), pedido(2)] } });
+    expect((await pedir('GET', `salas/${B}/conversa`)).dados).toEqual({ eventos: [] });
+    expect(() => readFileSync(join(pastaDeDados, 'salas', B, 'eventos.jsonl'))).toThrow('ENOENT');
+  });
+
+  it('a grande vem inteira, em partes, mesmo com uma mensagem maior que a parte', async () => {
+    const { pedir, pastaDeDados } = await subir(new GerenteFalso([novaSala({ id: A })]));
+    const textos = Array.from({ length: 300 }, (_, i) => (i === 7 ? 'ç'.repeat(400_000) : `ação ${i} ${'x'.repeat(5000)}`));
+    guardar(pastaDeDados, A, textos.map((texto, i) => linha(i + 1, texto)).join(''));
+    const lidos: string[] = [];
+    let partes = 0;
+    for (let desde: number | undefined = 0; desde !== undefined; partes++) {
+      const { dados } = await pedir('GET', `salas/${A}/conversa?desde=${desde}`);
+      lidos.push(...dados.eventos.map(({ texto }: { texto: string }) => texto));
+      desde = dados.proxima;
+    }
+    expect(lidos.length).toBe(300);
+    expect(lidos.every((texto, i) => texto === textos[i])).toBe(true);
+    expect(partes).toBeGreaterThan(3);
+  });
+
+  it('id de sala que não existe, ou que levaria a outro arquivo: 404; `desde` inválido: 400', async () => {
+    const { pedir } = await subir(new GerenteFalso([novaSala({ id: A })]));
+    for (const id of ['ffffffff', '..', '%2e%2e', '..%2f..']) {
+      expect((await pedir('GET', `salas/${id}/conversa`)).status, id).toBe(404);
+    }
+    for (const desde of ['-1', 'x', '1.5', '1e3', '99999999999999999999']) {
+      expect((await pedir('GET', `salas/${A}/conversa?desde=${desde}`)).status, desde).toBe(400);
+    }
+  });
+});

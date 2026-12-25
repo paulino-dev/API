@@ -1,10 +1,12 @@
 import { mkdirSync, readFileSync } from 'node:fs';
-import { appendFile, truncate } from 'node:fs/promises';
-import { join } from 'node:path';
+import { appendFile, open, truncate, type FileHandle } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import type { EventoGuardado } from '../../agente/src/protocolo.ts';
+import { eObjeto } from '../json.js';
 import { eIdDeSala } from '../salas/configuracao-da-sala.js';
 
 const LIMITE_EM_BYTES = 20 * 1024 * 1024;
+const PARTE_EM_BYTES = 256 * 1024;
 
 /** A conversa de uma sala, em `<dados>/salas/<id>/eventos.jsonl`. Continua lá depois que a sala é encerrada. */
 export class Historico {
@@ -19,11 +21,9 @@ export class Historico {
   private cheio = false;
 
   constructor(pastaDeDados: string, salaId: string, private readonly limite = LIMITE_EM_BYTES) {
-    if (!eIdDeSala(salaId)) throw new Error('O id de sala é inválido.'); // ele vira caminho
-    const pasta = join(pastaDeDados, 'salas', salaId);
-    this.arquivo = join(pasta, 'eventos.jsonl');
+    this.arquivo = arquivoDaConversa(pastaDeDados, salaId);
     try {
-      mkdirSync(pasta, { recursive: true, mode: 0o700 });
+      mkdirSync(dirname(this.arquivo), { recursive: true, mode: 0o700 });
       this.ler();
     } catch (erro) {
       this.avisar('abrir', erro);
@@ -86,20 +86,62 @@ export class Historico {
     this.tamanho = conteudo.lastIndexOf('\n') + 1;
     this.total = this.tamanho;
     this.cortado = conteudo.length > this.tamanho;
-    for (const linha of conteudo.toString('utf8', 0, this.tamanho).split('\n')) {
-      if (!linha) continue;
-      try {
-        const evento = JSON.parse(linha) as EventoGuardado;
-        if (!(evento.n > this.ultimo)) continue;
-        this.eventos.push(evento);
-        this.ultimo = evento.n;
-      } catch {
-        console.error('Linha ilegível ignorada em %s', this.arquivo);
-      }
+    for (const evento of interpretarLinhas(conteudo.toString('utf8', 0, this.tamanho), this.arquivo)) {
+      if (!(evento.n > this.ultimo)) continue;
+      this.eventos.push(evento);
+      this.ultimo = evento.n;
     }
   }
 
   private avisar(acao: string, erro: unknown): void {
     console.error('Falha ao %s a conversa: %s', acao, erro instanceof Error ? erro.message : String(erro));
   }
+}
+
+/** `proxima`: de onde continuar, em bytes; falta no fim da conversa. */
+export interface ParteDaConversa { eventos: EventoGuardado[]; proxima?: number }
+
+/** Só lê: a sala pode estar aberta, com a conversa crescendo, ou nunca ter tido uma. */
+export async function lerParteDaConversa(
+  pastaDeDados: string, salaId: string, desde: number, parteEmBytes = PARTE_EM_BYTES,
+): Promise<ParteDaConversa> {
+  const caminho = arquivoDaConversa(pastaDeDados, salaId);
+  let arquivo: FileHandle;
+  try {
+    arquivo = await open(caminho);
+  } catch (erro) {
+    if ((erro as NodeJS.ErrnoException).code === 'ENOENT') return { eventos: [] };
+    throw erro;
+  }
+  try {
+    for (let bytes = parteEmBytes; ; bytes *= 2) {
+      const { buffer, bytesRead } = await arquivo.read(Buffer.alloc(bytes), 0, bytes, desde);
+      const fim = buffer.lastIndexOf('\n') + 1; // o que vem depois é uma linha que não coube, ou que ainda está sendo gravada
+      const acabou = bytesRead < bytes;
+      if (fim === 0 && !acabou) continue; // uma linha só, maior que a parte
+      const eventos = interpretarLinhas(buffer.toString('utf8', 0, fim), caminho);
+      return { eventos, ...(!acabou && { proxima: desde + fim }) };
+    }
+  } finally {
+    await arquivo.close();
+  }
+}
+
+function arquivoDaConversa(pastaDeDados: string, salaId: string): string {
+  if (!eIdDeSala(salaId)) throw new Error('O id de sala é inválido.'); // ele vira caminho
+  return join(pastaDeDados, 'salas', salaId, 'eventos.jsonl');
+}
+
+function interpretarLinhas(texto: string, arquivo: string): EventoGuardado[] {
+  return texto.split('\n').flatMap((linha) => {
+    if (!linha) return [];
+    try {
+      const evento: unknown = JSON.parse(linha);
+      if (eObjeto(evento)) return [evento as EventoGuardado];
+      throw new Error('não é um evento');
+    } catch {
+      console.error('Linha ilegível ignorada em %s', arquivo);
+      return [];
+    }
+  });
 }
