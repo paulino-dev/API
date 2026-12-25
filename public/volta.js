@@ -9,10 +9,19 @@ const API = '/_plataforma/api'; // responde dados, e não páginas
 export function destinoDaVolta(consulta, origem) {
   const volta = new URLSearchParams(consulta).get('volta') ?? '';
   const inicio = origem + INICIO;
-  if (!/^\/(?![/\\])/.test(volta) || !URL.canParse(volta, origem)) return inicio;
-  const destino = new URL(volta, origem); // tira tabulações e quebras de linha, que esconderiam a segunda barra
+  const destino = /^\/(?![/\\])/.test(volta) && interpretar(volta, origem);
+  if (!destino) return inicio;
   const caminho = semDisfarce(destino.pathname);
   return destino.origin === origem && caminho !== ENTRADA && !caminho.startsWith(API) ? destino.href : inicio;
+}
+
+/** Tira tabulações e quebras de linha, que esconderiam a segunda barra. `URL.canParse` falta nos navegadores de 2022. */
+function interpretar(volta, origem) {
+  try {
+    return new URL(volta, origem);
+  } catch {
+    return undefined;
+  }
 }
 
 /** O caminho sem codificação, até a repetida, e sem barras de sobra. A malformada fica como está, em vez de lançar. */

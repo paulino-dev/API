@@ -68,7 +68,9 @@ button {
   border: 1px solid var(--destaque);
   cursor: pointer;
 }
-button:hover:enabled { background: color-mix(in srgb, var(--destaque) 88%, var(--texto)); }
+@supports (color: color-mix(in srgb, red, red)) {
+  button:hover:enabled { background: color-mix(in srgb, var(--destaque) 88%, var(--texto)); }
+}
 button:disabled { opacity: 0.6; cursor: default; }
 :focus-visible { outline: 3px solid var(--destaque); outline-offset: 2px; }
 .erro { margin: 0; font-size: 0.875rem; color: var(--ruim); }

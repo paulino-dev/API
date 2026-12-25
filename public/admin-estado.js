@@ -95,7 +95,7 @@ const NO_TETO = 'Chegou ao teto: o agente não atende novos pedidos.';
 /** A ordem não depende do uso: a lista se atualiza sozinha, e uma linha não pode trocar de lugar debaixo do mouse. */
 export function montarSalas(salas, agora) {
   const abertura = ({ criadaEm }) => Date.parse(criadaEm) || 0;
-  return salas.toSorted((a, b) => abertura(b) - abertura(a) || (a.id < b.id ? -1 : 1)).map((sala) => {
+  return [...salas].sort((a, b) => abertura(b) - abertura(a) || (a.id < b.id ? -1 : 1)).map((sala) => {
     const { id, estado, semDono, criadaEm, usadaEm, naoGuardou, motivoDaFalha, gastoUsd, tetoUsd } = sala;
     const uso = ultimoUso(usadaEm, agora);
     return {

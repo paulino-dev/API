@@ -50,7 +50,10 @@ button, .botao {
 .botao { display: inline-block; text-align: center; text-decoration: none; }
 :is(button, .botao):hover:not(:disabled, [aria-disabled]) { background: var(--fundo-do-bloco); }
 :is(button, .botao).principal { color: var(--sobre-destaque); background: var(--destaque); border-color: var(--destaque); }
-:is(button, .botao).principal:hover:not(:disabled, [aria-disabled]) { background: color-mix(in srgb, var(--destaque) 88%, var(--texto)); }
+:is(button, .botao).principal:hover:not(:disabled, [aria-disabled]) { background: var(--destaque); }
+@supports (color: color-mix(in srgb, red, red)) { /* sem isto, no navegador que não a tem o fundo ficaria transparente */
+  :is(button, .botao).principal:hover:not(:disabled, [aria-disabled]) { background: color-mix(in srgb, var(--destaque) 88%, var(--texto)); }
+}
 :is(button:disabled, .botao[aria-disabled]) { opacity: 0.6; cursor: default; }
 
 .cabecalho {
@@ -92,8 +95,11 @@ dialog form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.
   max-width: 88%;
   padding: 0.5rem 0.75rem;
   white-space: pre-wrap;
-  background: color-mix(in srgb, var(--destaque) 14%, var(--fundo));
+  background: var(--fundo-do-bloco);
   border-radius: 10px 10px 2px 10px;
+}
+@supports (color: color-mix(in srgb, red, red)) {
+  .mensagem.cliente { background: color-mix(in srgb, var(--destaque) 14%, var(--fundo)); }
 }
 .mensagem.agente { display: flex; flex-direction: column; gap: 0.625rem; }
 .mensagem.agente p, .mensagem.agente li { white-space: pre-line; }
