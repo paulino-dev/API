@@ -1,6 +1,6 @@
 # Fatia 5: pontos definidos e issues — desenho
 
-Data: 26/12/2026. Estado: em revisão pelo dono do produto.
+Data: 26/12/2026. Estado: aprovado pelo dono do produto em 26/12/2026.
 
 Complementa o [desenho do MVP](2026-12-24-area-de-prototipacao-interativa-design.md) e detalha a seção 5.10 dele. Onde os dois divergirem, vale este. **[decisão]** é o que o dono do produto disse; **[proposta]** é escolha de quem escreveu, que ele ainda pode corrigir.
 
