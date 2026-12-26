@@ -25,10 +25,25 @@ export function incusFalso(interceptar: (argumentos: string[]) => Resposta | Pro
       const network = status === 'Running' ? { enp5s0: { addresses: ipv4 ? [{ family: 'inet', address: ipv4 }] : [] } } : null;
       return { ...sucesso, saida: JSON.stringify({ network }) };
     }
-    if (operacao === 'copy') {
-      instancias.set(destino, { status: 'Stopped', config: {}, ipv4: '10.77.0.23' });
+    if (operacao === 'copy' || operacao === 'launch') {
+      const config = Object.fromEntries(argumentos.flatMap((argumento, i) => {
+        if (argumentos[i - 1] !== '--config') return [];
+        const [chave = '', ...valor] = argumento.split('=');
+        return [[chave, valor.join('=')]];
+      }));
+      if (instancias.has(destino)) return { codigo: 1, saida: '', erro: 'Error: Instance already exists' };
+      instancias.set(destino, { status: operacao === 'copy' ? 'Stopped' : 'Running', config, ipv4: '10.77.0.23' });
       return sucesso;
     }
+    if (operacao === 'rename') {
+      const instancia = instancias.get(alvo);
+      if (!instancia) return inexistente;
+      if (instancias.has(destino)) return { codigo: 1, saida: '', erro: 'Error: Instance already exists' };
+      instancias.delete(alvo);
+      instancias.set(destino, instancia);
+      return sucesso;
+    }
+    if (operacao === 'snapshot') return instancias.has(argumentos[2]!) ? sucesso : inexistente;
     if (operacao === 'file') {
       const enviado = argumentos[3]!;
       const barra = enviado.indexOf('/');

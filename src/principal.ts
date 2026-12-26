@@ -16,12 +16,13 @@ import { conferirAcesso } from './github/acesso.js';
 import { branchExiste, enviarBranch } from './github/branch-da-sala.js';
 import { ligarPortao } from './portao/ligacao.js';
 import { criarPortao } from './portao/portao.js';
+import { montarPreparo } from './preparo/composicao.js';
 import { conferirCadastro } from './projetos/conferencia.js';
 import { Projetos } from './projetos/projetos.js';
 import { verificarProntidao } from './prontidao.js';
 import { empacotarAgente, montarAmbienteDoAgente } from './salas/agente.js';
 import { CicloDeVida } from './salas/ciclo-de-vida.js';
-import { arquivosAlterados, obterCodigo } from './salas/codigo.js';
+import { arquivosAlterados } from './salas/codigo.js';
 import { Espelho } from './salas/espelho.js';
 import { GerenteIncus } from './salas/gerente-incus.js';
 import { ClienteIncus } from './salas/incus.js';
@@ -78,12 +79,13 @@ try {
     },
   });
   const anotacoes = new BuscaDeAnotacoes({ banco, conhecimento, cliente: (salaId) => chat.cliente(salaId) });
+  const incus = new ClienteIncus(executarProcesso);
+  const { trocas, obterCodigo } = montarPreparo({ banco, projetos, incus, pastaDeDados });
   const gerente = new GerenteIncus({
-    incus: new ClienteIncus(executarProcesso),
+    incus,
     lerReceita: ({ id }) => projetos.receita(id),
-    // As chaves são lidas só na hora do uso: uma trocada no cadastro já vale para a próxima sala.
-    obterCodigo: async (projeto) =>
-      obterCodigo(executarProcesso, projeto, (await projetos.chaves(projeto.id, projeto.repositorio)).github, pastaDeDados),
+    obterCodigo,
+    usarImagem: (projetoId, usar) => trocas.usarImagem(projetoId, usar),
     segredosDeTeste: (projetoId) => projetos.segredosDeTeste(projetoId),
     verificarProntidao,
     partida: readFileSync(PARTIDA, 'utf8').trim(),
@@ -143,6 +145,10 @@ try {
   // Só depois de ocupar a porta: com outra plataforma no ar, a sala que ela está criando seria dada como falha.
   await gerente.recuperar().catch((erro: unknown) => {
     console.warn(`Aviso: não foi possível recuperar as salas existentes. ${mensagemDe(erro)}`);
+  });
+  // Sem esperar: apagar uma imagem leva minutos, e a sala que precisar de uma troca que parou no meio a termina antes.
+  void trocas.terminarTrocas().catch((erro: unknown) => {
+    console.warn(`Aviso: não foi possível conferir as imagens dos projetos. ${mensagemDe(erro)}`);
   });
   pararPrazos = ciclo.iniciar();
   void espelho.iniciar(); // antes das conversas, que podem trazer mudanças de quando a plataforma estava parada

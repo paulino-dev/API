@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -16,7 +17,7 @@ const PASTA_DO_PROJETO = 'projeto';
 // primeira vez também é o `fetch`, porque o `clone` ignora a exclusão.
 const BAIXAR = ['fetch', 'origin', '+refs/heads/*:refs/heads/*', '^refs/heads/sala/*', '--prune'];
 
-// Duas chamadas ao mesmo tempo para o mesmo projeto disputariam o cache e o pacote: quem chama enfileira.
+// Duas chamadas ao mesmo tempo para o mesmo projeto disputariam o cache: quem chama enfileira.
 export async function obterCodigo(
   executor: Executor,
   projeto: Projeto,
@@ -58,7 +59,8 @@ export async function obterCodigo(
 
     const pacote = join(trabalho, 'pacote.tar.gz');
     await executar('tar', ['-czf', pacote, '-C', trabalho, PASTA_DO_PROJETO]);
-    const arquivoTar = join(temporarios, `${projeto.id}-${commit}.tar.gz`);
+    // Quem pediu apaga o pacote depois de usá-lo, e outro pode estar usando o do mesmo commit.
+    const arquivoTar = join(temporarios, `${projeto.id}-${commit}-${randomBytes(4).toString('hex')}.tar.gz`);
     await rename(pacote, arquivoTar);
     return { arquivoTar, commit };
   } finally {

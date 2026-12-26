@@ -1,3 +1,4 @@
+import { ateDesistir } from '../com-limite.js';
 import { gravarSaida, type Executor, type Gravador, type Resultado } from '../comando.js';
 
 export const USUARIO_DA_SALA = { nome: 'sala', uid: 1500 } as const;
@@ -10,6 +11,7 @@ const LINHAS_DA_SAIDA_NO_ERRO = 20;
 const LIMITE_DA_LEITURA_MS = 60_000;
 const LIMITE_DA_PAUSA_MS = 60_000; // congelar e descongelar levam menos de um segundo
 const LIMITE_DA_CONFIGURACAO_MS = 30_000; // com a VM congelada, leva uns 4 s
+const LIMITE_DO_NOME_MS = 60_000; // trocar o nome não copia nada
 
 // Depois do limite de um comando: o que ele tem para terminar sozinho antes do SIGKILL e, por
 // fim, o que se espera do `incus exec` antes de encerrá-lo também.
@@ -53,12 +55,33 @@ export class ClienteIncus {
 
   constructor(private readonly executor: Executor, private readonly gravador: Gravador = gravarSaida) {}
 
-  async lancarVm(imagem: string, nome: string): Promise<void> {
-    await this.exigir(['launch', imagem, nome, '--vm', '--profile', PERFIL_DA_SALA]);
+  /**
+   * Um cliente que, ao desistir, não começa mais nada nem espera os comandos em andamento numa VM. O que cria ou muda uma
+   * instância ele espera: até terminar, o Incus recusaria removê-la.
+   */
+  ateDesistir(desistir: AbortSignal): ClienteIncus {
+    return new ClienteIncus(async (...chamada) => {
+      desistir.throwIfAborted();
+      const [, [operacao]] = chamada;
+      if (operacao === 'exec' || operacao === 'file') return ateDesistir(desistir, () => this.executor(...chamada));
+      const resultado = await this.executor(...chamada);
+      desistir.throwIfAborted();
+      return resultado;
+    }, this.gravador);
   }
 
-  async copiar(origem: string, destino: string): Promise<void> {
-    await this.exigir(['copy', origem, destino]);
+  /** `config` já nasce com a instância: se quem a criou parar no meio, ainda se sabe de quem ela é. */
+  async lancarVm(imagem: string, nome: string, config: Record<string, string> = {}): Promise<void> {
+    await this.exigir(['launch', imagem, nome, '--vm', '--profile', PERFIL_DA_SALA, ...argumentosDaConfig(config)]);
+  }
+
+  async copiar(origem: string, destino: string, config: Record<string, string> = {}): Promise<void> {
+    await this.exigir(['copy', origem, destino, ...argumentosDaConfig(config)]);
+  }
+
+  /** Só a instância parada. */
+  async renomear(nome: string, novo: string): Promise<void> {
+    await this.exigir(['rename', nome, novo], LIMITE_DO_NOME_MS);
   }
 
   async criarSnapshot(nome: string, snapshot: string): Promise<void> {
@@ -200,6 +223,9 @@ export class ClienteIncus {
     return new ErroDoIncus(`${motivo} (incus ${argumentos.join(' ')}): ${detalhe}`, resultado);
   }
 }
+
+const argumentosDaConfig = (config: Record<string, string>) =>
+  Object.entries(config).flatMap(([chave, valor]) => ['--config', `${chave}=${valor}`]);
 
 function lerIpv4(estado: EstadoDaCli): string | undefined {
   // A VM também tem loopback e as redes do Docker de dentro dela.

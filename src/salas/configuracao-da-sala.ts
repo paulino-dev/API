@@ -17,6 +17,20 @@ const CHAVE_DA_PARTIDA = 'user.api.partida';
 /** O agente desta sala fala com a Anthropic pela plataforma. Nas de antes, a chave ficava na VM. */
 export const MARCA_DO_PORTAO: [chave: string, valor: string] = [CHAVE_DO_PORTAO, '1'];
 
+// A VM em que uma receita é provada: não é uma sala, mas é montada como uma e ocupa a máquina do mesmo jeito.
+const FORMATO_DO_NOME_DA_PROVA = /^prova-([a-z0-9-]{1,20})-([0-9a-f]{8})$/;
+/** Já vai na cópia: sem ela, a VM não é tida como da plataforma, e nunca é apagada por ela. */
+export const MARCA_DA_PROVA: [chave: string, valor: string] = ['user.api.prova', '1'];
+
+export function nomeDaProva(projetoId: string, id: string): string {
+  return `prova-${projetoId}-${id}`;
+}
+
+export function lerNomeDaProva(nome: string): { projetoId: string; id: string } | undefined {
+  const [, projetoId, id] = FORMATO_DO_NOME_DA_PROVA.exec(nome) ?? [];
+  return projetoId && id ? { projetoId, id } : undefined;
+}
+
 // O `status` do Incus.
 export const LIGADA = 'Running';
 export const CONGELADA = 'Frozen';
@@ -82,14 +96,15 @@ export interface InstanciaDeSala {
   comPortao?: boolean;
 }
 
-/** Devolve undefined quando a instância não é uma sala. `partida`: a atual da workstation. */
-export function lerInstancia({ nome, status, config, ipv4 }: InstanciaIncus, partida?: string): InstanciaDeSala | undefined {
-  const id = FORMATO_DO_NOME.exec(nome)?.[1];
+/** Devolve undefined quando a instância não é uma sala ou, com `prova`, uma VM de prova. `partida`: a atual da workstation. */
+export function lerInstancia({ nome, status, config, ipv4 }: InstanciaIncus, partida?: string, prova = false): InstanciaDeSala | undefined {
+  const id = prova ? lerNomeDaProva(nome)?.id : FORMATO_DO_NOME.exec(nome)?.[1];
   if (!id) return undefined;
   if (!config) return { id, nome, status };
+  if (prova && !config[MARCA_DA_PROVA[0]]) return undefined;
   // O nome não diz de que projeto é: `x-y` também poderia ser o projeto `x`. Vazio, a criação parou antes de gravá-lo.
   const projetoId = config['user.api.projeto'] ?? '';
-  if (projetoId && nome !== nomeDaInstancia(projetoId, id)) return undefined;
+  if (projetoId && nome !== (prova ? nomeDaProva : nomeDaInstancia)(projetoId, id)) return undefined;
   const aplicacao = lerAplicacao(config[CHAVE_DA_APLICACAO]);
   const comPortao = config[CHAVE_DO_PORTAO] === MARCA_DO_PORTAO[1];
   const sala = lerSala(id, projetoId, config);

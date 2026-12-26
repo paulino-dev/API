@@ -22,6 +22,17 @@ const operacoes: [string, (c: ClienteIncus) => Promise<unknown>, string[]][] = [
     ['launch', 'images:ubuntu/24.04', 'api-base-x', '--vm', '--profile', 'api-sala'],
   ],
   [
+    'lancarVm com configuração',
+    (c) => c.lancarVm('images:ubuntu/24.04', 'api-nova-x', { 'user.api.imagem': 'a1' }),
+    ['launch', 'images:ubuntu/24.04', 'api-nova-x', '--vm', '--profile', 'api-sala', '--config', 'user.api.imagem=a1'],
+  ],
+  [
+    'copiar com configuração',
+    (c) => c.copiar('api-nova-x/pronta', 'prova-x-1a2b3c4d', { 'user.api.prova': '1' }),
+    ['copy', 'api-nova-x/pronta', 'prova-x-1a2b3c4d', '--config', 'user.api.prova=1'],
+  ],
+  ['renomear', (c) => c.renomear('api-nova-x', 'api-base-x'), ['rename', 'api-nova-x', 'api-base-x']],
+  [
     'copiar',
     (c) => c.copiar('api-base-x/pronta', 'sala-x-1a2b3c4d'),
     ['copy', 'api-base-x/pronta', 'sala-x-1a2b3c4d'],
@@ -233,7 +244,7 @@ describe('ClienteIncus', () => {
     for (const [, operar] of operacoes) await operar(mudancas.cliente);
     await mudancas.cliente.executar('n', 'true');
     const comLimite = mudancas.chamadas.flatMap(({ argumentos: [operacao] }, i) => (mudancas.limites[i] === undefined ? [] : [operacao]));
-    expect(comLimite.sort()).toEqual(['config', 'pause', 'resume']);
+    expect(comLimite.sort()).toEqual(['config', 'pause', 'rename', 'resume']);
   });
 
   it('listar traz o endereço da rede das salas', async () => {
@@ -298,5 +309,29 @@ describe('ClienteIncus', () => {
     await rejeicao;
     expect(chamadas).toHaveLength(4);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('ateDesistir', () => {
+  it('ao desistir, o comando na VM não é mais esperado, mas o que cria uma instância é, e nenhum outro começa', async () => {
+    const desistencia = new AbortController();
+    const respostas: ((resultado: typeof sucesso) => void)[] = [];
+    const feitas: string[] = [];
+    const cliente = new ClienteIncus((_programa, argumentos) => {
+      feitas.push(argumentos[0]!);
+      return new Promise((resolver) => respostas.push(resolver));
+    }).ateDesistir(desistencia.signal);
+    const comando = cliente.executar('n', 'demorado');
+    const copia = cliente.copiar('a/pronta', 'b');
+    const terminou = vi.fn();
+    copia.catch(terminou);
+    desistencia.abort(new Error('parou'));
+    await expect(comando).rejects.toThrow('parou');
+    await new Promise((resolver) => setImmediate(resolver));
+    expect(terminou).not.toHaveBeenCalled();
+    respostas[1]!(sucesso);
+    await expect(copia).rejects.toThrow('parou');
+    await expect(cliente.executar('n', 'outro')).rejects.toThrow('parou');
+    expect(feitas).toEqual(['exec', 'copy']);
   });
 });

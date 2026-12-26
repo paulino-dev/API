@@ -50,13 +50,15 @@ class NavegadorFalso {
         this.passos.push(`ir ${endereco.slice(BASE.length)}`);
         if (this.travar) await new Promise(() => {});
         ir(endereco.slice(BASE.length));
+        return { status: () => this.status };
       },
+      evaluate: async () => this.conteudo,
       url: () => url,
       setViewportSize: async (t: { width: number; height: number }) => void this.passos.push(`${t.width}x${t.height}`),
       fill: async (campo: string, valor: string) => void this.passos.push(`${campo}=${valor}`),
       click: async (campo: string) => {
         this.passos.push(`clicar ${campo}`);
-        if (this.aceitaLogin) { this.sessoes.add(contexto); url = `${BASE}/`; }
+        if (this.aceitaLogin) { this.sessoes.add(contexto); url = BASE + this.destinoDoLogin; }
       },
       waitForURL: async (serve: (url: URL) => boolean) => { if (!serve(new URL(url))) throw new Error('Timeout'); },
       waitForLoadState: async () => {},
@@ -65,6 +67,9 @@ class NavegadorFalso {
     };
   }
   exigeLogin = true;
+  destinoDoLogin = '/';
+  status = 200;
+  conteudo: unknown = { texto: 'Olá', vazia: false };
 }
 
 let pasta: string;
@@ -183,4 +188,58 @@ it('os caminhos dos processos de apoio vão à porta deles, como no proxy', asyn
 it('sem processos de apoio, nenhum pedido é desviado', async () => {
   await criar().tela('/', 'computador');
   expect(navegador.desviar).toBeUndefined();
+});
+
+describe('leitura da página, para a prova', () => {
+  it('sem entrar, lê o que vê quem acabou de chegar', async () => {
+    navegador.status = 404;
+    expect(await criar().ler('/', { semEntrar: true })).toEqual({ status: 404, texto: 'Olá', vazia: false });
+    expect(navegador.passos).toEqual(['1366x820', 'ir /']);
+  });
+
+  it('entrando, usa a sessão do primeiro usuário, a mesma da captura de tela', async () => {
+    const captura = criar();
+    await captura.tela('/clientes', 'computador');
+    navegador.passos = [];
+    expect(await captura.ler('/clientes')).toMatchObject({ status: 200 });
+    expect(navegador.passos).toEqual(['1366x820', 'ir /clientes']);
+  });
+
+  it('o que a página devolve é conferido e limitado', async () => {
+    const captura = criar({}, null);
+    navegador.conteudo = { texto: 'x'.repeat(300_000), vazia: 'sim', sobreposicao: 'y'.repeat(500) };
+    const lida = await captura.ler('/');
+    expect(lida.texto).toHaveLength(200_000);
+    expect(lida).toMatchObject({ vazia: false, sobreposicao: 'y'.repeat(100) });
+    navegador.conteudo = null;
+    expect(await captura.ler('/')).toEqual({ status: 200, texto: '', vazia: false });
+  });
+
+  it('entra com cada usuário numa sessão nova, e lê a página inicial', async () => {
+    const captura = criar();
+    await captura.lerComo(0);
+    await captura.lerComo(1);
+    expect(navegador.passos.filter((passo) => /^#u|^ir/.test(passo))).toEqual(
+      ['ir /conta/entrar', '#u=ana', 'ir /', 'ir /conta/entrar', '#u=bia', 'ir /']);
+    expect(navegador.contextos).toBe(2);
+    await expect(captura.lerComo(2)).rejects.toThrow('não há usuário de demonstração');
+  });
+
+  it('o usuário que continua na tela de login é falha', async () => {
+    navegador.aceitaLogin = false;
+    await expect(criar().lerComo(1)).rejects.toThrow('o login de demonstração não foi aceito.');
+  });
+
+  it('com o login na página inicial, lê a página a que ele levou', async () => {
+    const captura = criar({}, { ...DEMONSTRACAO, entrar: { ...DEMONSTRACAO.entrar, caminho: '/' } });
+    navegador.exigeLogin = false;
+    navegador.destinoDoLogin = '/painel';
+    expect(await captura.lerComo(0)).toEqual({ texto: 'Olá', vazia: false });
+    expect(navegador.passos.filter((passo) => passo.startsWith('ir'))).toEqual(['ir /']);
+  });
+
+  it('sem demonstração, não há com quem entrar', async () => {
+    await expect(criar({}, null).lerComo(0)).rejects.toThrow('não há usuário de demonstração');
+    expect(navegador.abertos).toBe(0);
+  });
 });

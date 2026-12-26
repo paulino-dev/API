@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { ErroDoBanco, type Banco } from '../banco/banco.js';
-import { comLimite } from '../com-limite.js';
+import { ateDesistir, comLimite } from '../com-limite.js';
 import type { Projeto, Projetos } from '../projetos/projetos.js';
 import { eTetoValido, TETO_INVALIDO } from '../teto.js';
 import type { Usuario } from '../usuarios/usuarios.js';
@@ -730,19 +730,6 @@ export class Salas {
        WHERE ${condicaoEOrdem}`,
       parametros,
     );
-  }
-}
-
-/** Desistir não espera a VM, que pode estar presa. */
-async function ateDesistir<T>(desistir: AbortSignal, tarefa: () => Promise<T>): Promise<T> {
-  const desistencia = Promise.withResolvers<never>();
-  const aoDesistir = () => desistencia.reject(desistir.reason);
-  desistir.addEventListener('abort', aoDesistir);
-  if (desistir.aborted) aoDesistir();
-  try {
-    return await Promise.race([tarefa(), desistencia.promise]);
-  } finally {
-    desistir.removeEventListener('abort', aoDesistir);
   }
 }
 

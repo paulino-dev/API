@@ -84,7 +84,14 @@ npm run imagem-base -- <id>
 
 Além dos pacotes, a imagem base leva o código do projeto, os pacotes dele já baixados e a primeira compilação, para a sala abrir mais rápido. Ela **contém uma cópia do código privado do projeto**: trate-a como a pasta de dados. Leva também o serviço do agente, com as dependências e o navegador dele.
 
-**Não abra sala enquanto `npm run imagem-base` roda**: ele apaga a imagem anterior logo no começo, e a sala não teria de onde ser copiada.
+O comando constrói uma imagem candidata, `api-nova-<id>`, abre com ela uma VM de prova, `prova-<id>-…`, e só troca a imagem em uso se a prova passar: a página inicial abre sem erro e cada usuário de demonstração consegue entrar. Para provar também que publicar e desfazer funcionam, passe um JSON com uma mudança de teste, **guardado fora deste repositório**, que é público:
+
+```bash
+npm run imagem-base -- <id> /caminho/mudanca.json
+# {"arquivo": "src/inicio.html", "de": "Bem-vindo", "para": "Bem-vindo à prova", "pagina": "/"}
+```
+
+`de` é trocado em todo o arquivo, e `para` tem de aparecer em `pagina`, vista pelo primeiro usuário de demonstração. As salas continuam abrindo com a imagem de antes, e as abertas não mudam; durante a troca, que leva segundos, a sala nova espera. Enquanto constrói ou prova, o comando ocupa uma das vagas de sala ativa e, no disco, até três cópias a mais de uma VM: duas da candidata e uma da prova. A imagem que sai do uso é apagada logo depois da troca. Com `Ctrl+C`, ele apaga o que criou; o que sobrar de uma queda sai na próxima vez, ou na subida da plataforma. **A plataforma que estiver no ar precisa ser desta versão**: a de antes não espera a troca, e uma sala aberta naqueles segundos pode falhar.
 
 Para desenvolver a plataforma, `npm run tipos` confere também o serviço do agente e depende dos pacotes dele:
 
@@ -202,7 +209,7 @@ O registro da sala (`journalctl`) fica só em memória, até 64 MB, e não sobre
 
 **Sala parada em "Subindo a aplicação".** Veja o log da aplicação. Se ela caiu ao iniciar, o `dotnet watch` fica esperando um arquivo mudar e a sala só falha ao fim do prazo da receita (10 minutos). Corrigida a causa antes desse prazo, `systemctl restart api-app` retoma: a plataforma reconhece a aplicação assim que ela responde. Depois que a sala falhou, reiniciar a aplicação não a recupera: use "Tentar de novo" na tela, que apaga a sala e cria outra.
 
-**Imagem base.** Refaça com `npm run imagem-base -- <id>` quando a receita mudar em `preparo`, em `aquecimento` ou em `ajuste`, quando o log da plataforma avisar que as dependências do agente mudaram, ou quando o projeto tiver andado muito desde a última vez: a sala recebe o código atual, mas recompila e baixa tudo o que mudou. Uma imagem criada antes desta versão da plataforma também precisa ser refeita. As `variaveis` são as da aplicação, e também chegam a `servicos`, `aplicarDados` e `aquecimento`; as que o `aquecimento` usa pedem uma imagem nova. Mudanças em `servicos`, `variaveis` e `comando` valem para as próximas salas, sem reiniciar a plataforma. A chave do GitHub também vale para as próximas salas; a da Anthropic, na hora.
+**Imagem base.** Refaça com `npm run imagem-base -- <id>` (seção 3) quando a receita mudar em `preparo`, em `aquecimento` ou em `ajuste`, quando o log da plataforma avisar que as dependências do agente mudaram, ou quando o projeto tiver andado muito desde a última vez: a sala recebe o código atual, mas recompila e baixa tudo o que mudou. Uma imagem criada antes desta versão da plataforma também precisa ser refeita. As `variaveis` são as da aplicação, e também chegam a `servicos`, `aplicarDados` e `aquecimento`; as que o `aquecimento` usa pedem uma imagem nova. Mudanças em `servicos`, `variaveis` e `comando` valem para as próximas salas, sem reiniciar a plataforma. A chave do GitHub também vale para as próximas salas; a da Anthropic, na hora.
 
 **Receita.** O que toda VM precisa (git, o Node do agente, o acesso ao registro e a permissão para reiniciar a aplicação) está em `PREPARO_COMUM`, em `src/salas/imagem-base.ts`; em `preparo` fica só o que é do projeto. O Node do agente não entra no PATH: o projeto que usa Node instala o dele. Em `apoio` ficam os outros processos da aplicação, cada um com a porta dele; se tiver `caminhos`, como `/api`, precisa ouvir em `0.0.0.0`. O `ajuste` é um patch que vira um commit em toda sala; quando o código muda e ele não se aplica mais, a sala não abre, e a falha diz isso.
 
@@ -266,7 +273,7 @@ Uma sala: botão "Encerrar sala" na tela ou, com a plataforma parada, `incus del
 Tudo o que o projeto criou no Incus, com a plataforma parada. **Não tem volta**: apaga todas as salas e a imagem base.
 
 ```bash
-incus list                                  # confira: só devem existir sala-* e api-base-*
+incus list                                  # confira: só devem existir sala-*, api-base-* e, de um preparo que parou no meio, api-nova-*, api-velha-* e prova-*
 incus delete <cada instância> --force
 incus profile delete api-sala
 incus network delete apibr0

@@ -15,6 +15,7 @@ export interface ReceitaDoAgente {
 
 export interface Configuracao {
   token: string;
+  modo: 'conversa' | 'prova'; // na prova da receita não há conversa nem IA
   modelo: string;
   pastaDeDados: string;
   receita: ReceitaDoAgente & AmbienteDaPublicacao['receita'];
@@ -43,12 +44,18 @@ export function lerConfiguracao(ambiente: NodeJS.ProcessEnv): Configuracao {
   );
   return {
     token,
+    modo: lerModo(ambiente.API_AGENTE_MODO),
     modelo: exigir(ambiente, 'API_AGENTE_MODELO'),
     pastaDeDados: ambiente.API_AGENTE_DADOS || PASTA_DE_DADOS_PADRAO,
     receita: lerReceita(exigir(ambiente, 'API_AGENTE_RECEITA')),
     ambienteDoAgente: Object.fromEntries(herdadas),
     segredos,
   };
+}
+
+function lerModo(valor: string | undefined): Configuracao['modo'] {
+  if (valor && valor !== 'prova') throw new Error('Variável de ambiente inválida: API_AGENTE_MODO');
+  return valor ? 'prova' : 'conversa';
 }
 
 function exigir(ambiente: NodeJS.ProcessEnv, nome: string): string {

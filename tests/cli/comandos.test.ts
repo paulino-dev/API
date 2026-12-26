@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -107,4 +107,40 @@ it('a mensagem de erro da imagem base não mostra as senhas de demonstração', 
   expect(codigo).toBe(1);
   expect(erro).toContain('falhou com ***');
   expect(saida + erro).not.toContain('senha-inventada');
+});
+
+it('a mudança de teste que não serve é recusada antes de criar a VM', async () => {
+  writeFileSync(join(raiz, 'mudanca.json'), JSON.stringify({ arquivo: '../fora', de: 'a', para: 'b', pagina: '/' }));
+  const [fora, inexistente] = await Promise.all(['mudanca.json', 'nenhum.json'].map((arquivo) => rodar(IMAGEM_BASE, ['loja', arquivo])));
+  expect(fora).toMatchObject({ codigo: 1, erro: expect.stringContaining('Na mudança de teste, "arquivo"') });
+  expect(inexistente).toMatchObject({ codigo: 1, erro: expect.stringContaining('nenhum.json precisa ser um JSON') });
+});
+
+it('interrompida, apaga a candidata que criou, e a imagem em uso não muda', async () => {
+  const comIncus = join(raiz, 'incus-que-demora');
+  mkdirSync(comIncus);
+  const estado = join(comIncus, 'estado');
+  const feitas = join(comIncus, 'feitas');
+  // Guarda só a candidata: existe entre o \`launch\` e o \`delete\`.
+  writeFileSync(join(comIncus, 'incus'), `#!/bin/bash
+echo "$*" >> ${feitas}
+case "$1" in
+  query) [ -f ${estado} ] && candidata=',{"name":"api-nova-loja","status":"Stopped","config":{"user.api.imagem":"v2"}}'
+    echo '[{"name":"api-base-loja","status":"Stopped","config":{}}'"$candidata"']' ;;
+  launch) : > ${estado} ;;
+  delete) printf '' ; /bin/rm -f ${estado} ;;
+  exec) case "$*" in *apt-get*) exec /bin/sleep 30 ;; esac ;;
+esac
+`, { mode: 0o755 });
+  const processo = spawn(process.execPath, [TSX, resolve(IMAGEM_BASE), 'loja'], { cwd: raiz, env: { ...ambiente(), PATH: comIncus } });
+  let saida = '';
+  for (const fluxo of [processo.stdout, processo.stderr]) fluxo.on('data', (dados) => (saida += dados));
+  const fim = once(processo, 'close');
+  await vi.waitFor(() => expect(saida).toContain('preparando a VM, 2 de'), 40_000);
+  processo.kill('SIGTERM');
+  const [codigo] = await fim;
+  expect(codigo, saida).toBe(1);
+  expect(saida).toContain('A prova foi interrompida.');
+  const comandos = readFileSync(feitas, 'utf8').split('\n').filter((linha) => !/^(query|exec)/.test(linha)).filter(Boolean);
+  expect(comandos).toEqual([expect.stringMatching(/^launch .* api-nova-loja .*user\.api\.imagem=/), 'delete api-nova-loja --force']);
 });

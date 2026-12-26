@@ -1,5 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import { chmod, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { ateDesistir } from '../com-limite.js';
 import { comPastaTemporaria } from '../pasta-temporaria.js';
 import type { Receita } from '../receita.js';
 import { AMBIENTE_DA_APLICACAO, ambienteDaMontagem, enviarAmbienteDaAplicacao } from './ambiente-da-aplicacao.js';
@@ -145,19 +147,38 @@ export const PREPARO_COMUM = [
 
 const COM_O_NODE = `PATH=${PASTA_DO_NODE}/bin:$PATH`;
 
-const PREFIXO_DA_IMAGEM = 'api-base-';
+// A imagem em uso, a candidata, que ainda precisa passar na prova, e a que deixou de ser usada, até ser apagada.
+const PREFIXOS = { base: 'api-base-', nova: 'api-nova-', velha: 'api-velha-' } as const;
+export type PapelDaImagem = keyof typeof PREFIXOS;
 
-export function nomeDaImagemBase(projetoId: string): string {
-  return `${PREFIXO_DA_IMAGEM}${projetoId}`;
+/** A versão com que a imagem foi construída. O banco guarda a que vale, com a receita dela. */
+export const CHAVE_DA_IMAGEM = 'user.api.imagem';
+/** Só a que a troca tirou do uso. */
+export const CHAVE_DA_TROCADA = 'user.api.trocada';
+
+export function nomeDaImagem(papel: PapelDaImagem, projetoId: string): string {
+  return `${PREFIXOS[papel]}${projetoId}`;
 }
 
-/** Ela só fica parada no fim da construção. */
+export const nomeDaImagemBase = (projetoId: string) => nomeDaImagem('base', projetoId);
+
+/** De que projeto é, e em que papel, pelo nome. */
+export function lerNomeDaImagem(nome: string): { papel: PapelDaImagem; projetoId: string } | undefined {
+  for (const papel of Object.keys(PREFIXOS) as PapelDaImagem[]) {
+    if (nome.startsWith(PREFIXOS[papel])) return { papel, projetoId: nome.slice(PREFIXOS[papel].length) };
+  }
+  return undefined;
+}
+
+/** Durante os segundos da troca só existe a que sai do uso: a sala aberta nessa hora espera a outra chegar ao nome dela. */
 export function projetoDaImagemPronta({ nome, status, config }: InstanciaIncus): string | undefined {
-  return nome.startsWith(PREFIXO_DA_IMAGEM) && status === 'Stopped' && config ? nome.slice(PREFIXO_DA_IMAGEM.length) : undefined;
+  const { papel, projetoId } = lerNomeDaImagem(nome) ?? {};
+  return papel && papel !== 'nova' && status === 'Stopped' && config ? projetoId : undefined;
 }
 
+/** Constrói a candidata, que não muda nada para as salas até a troca. Devolve a versão dela. Quem desiste a remove. */
 export async function construirImagemBase(
-  incus: ClienteIncus,
+  cliente: ClienteIncus,
   projetoId: string,
   receita: Receita,
   obterCodigo: () => Promise<CodigoObtido>,
@@ -165,16 +186,21 @@ export async function construirImagemBase(
   aoAvancar: (mensagem: string) => void = () => {},
   segredos: Record<string, string> = {}, // os de teste, para o aquecimento
   senhas: string[] = [], // as de demonstração, também para ele
-): Promise<void> {
-  const nome = nomeDaImagemBase(projetoId);
+  desistir: AbortSignal = new AbortController().signal,
+): Promise<string> {
+  const incus = cliente.ateDesistir(desistir);
+  const nome = nomeDaImagem('nova', projetoId);
+  const versao = randomBytes(8).toString('hex');
 
-  if ((await incus.listar()).some((instancia) => instancia.nome === nome)) {
-    aoAvancar('removendo a imagem base anterior');
+  const sobra = (await incus.listar()).find((instancia) => instancia.nome === nome);
+  if (sobra) {
+    if (!sobra.config?.[CHAVE_DA_IMAGEM]) throw new Error(`Já existe uma VM ${nome}, que não foi criada pela plataforma, ou ainda está sendo criada.`);
+    aoAvancar('removendo o que sobrou de uma construção interrompida');
     await incus.remover(nome);
   }
 
   aoAvancar(`criando a VM a partir de ${receita.imagemBase}`);
-  await incus.lancarVm(receita.imagemBase, nome);
+  await incus.lancarVm(receita.imagemBase, nome, { [CHAVE_DA_IMAGEM]: versao });
   aoAvancar('aguardando o agente da VM');
   await incus.aguardarAgente(nome, LIMITE_DO_AGENTE_MS);
 
@@ -187,7 +213,7 @@ export async function construirImagemBase(
     await incus.executarComSucesso(nome, comando);
   }
 
-  await prepararCodigo(incus, nome, receita, obterCodigo, aoAvancar, segredos, senhas);
+  await prepararCodigo(incus, nome, receita, () => obterCodigoOuDesistir(obterCodigo, desistir), aoAvancar, segredos, senhas);
   await prepararAgente(incus, nome, empacotarAgente, aoAvancar);
 
   aoAvancar('configurando o registro da VM');
@@ -198,7 +224,19 @@ export async function construirImagemBase(
   await incus.parar(nome);
   aoAvancar('criando o snapshot');
   await incus.criarSnapshot(nome, SNAPSHOT_PRONTO);
-  aoAvancar('imagem base pronta');
+  aoAvancar('imagem construída');
+  return versao;
+}
+
+/** Quem desiste não espera o GitHub, e o pacote que chegar depois é apagado. */
+async function obterCodigoOuDesistir(obterCodigo: () => Promise<CodigoObtido>, desistir: AbortSignal): Promise<CodigoObtido> {
+  const codigo = obterCodigo();
+  try {
+    return await ateDesistir(desistir, () => codigo);
+  } catch (erro) {
+    void codigo.then(({ arquivoTar }) => rm(arquivoTar, { force: true })).catch(() => {});
+    throw erro;
+  }
 }
 
 // O código, o rascunho em que o agente trabalha e a primeira compilação, para a sala abrir mais rápido.

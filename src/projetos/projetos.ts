@@ -1,5 +1,6 @@
 import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { join, posix, sep } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type { Tecnologia } from '../../agente/src/protocolo.ts';
 import { formasDe } from '../../agente/src/segredos.ts';
 import type { Banco } from '../banco/banco.js';
@@ -254,16 +255,49 @@ export class Projetos {
   }
 
   /** A que vale para as salas e a imagem base: a que um preparo escreveu ou, sem ela, a do arquivo. Tem senhas de demonstração. */
-  async receita(id: string): Promise<Receita> {
-    const linha = await this.lerAprendida(id);
+  async receita(id: string, banco = this.banco): Promise<Receita> {
+    const linha = await this.lerAprendida(id, banco);
     if (!linha) throw naoEncontrado();
     if (linha.aprendida === null) return this.lerReceita(linha.receita);
     const demonstracao = this.abrirDemonstracao(id, linha.demonstracaoAprendida);
     return { ...lerReceita({ dados: linha.aprendida }), ...(demonstracao && { demonstracao }) };
   }
 
-  /** `dados`: o que o preparo escreveu. É conferido aqui, e nada do que é secreto no projeto pode estar nele. */
-  async guardarReceita(id: string, dados: unknown): Promise<void> {
+  /** A versão da imagem base em uso: `null` na que é de antes de haver versões, e `undefined` se o projeto não existe. */
+  async imagemEmUso(id: string): Promise<string | null | undefined> {
+    const [linha] = await this.banco.consultar<{ imagem: string | null }>('SELECT imagem FROM projetos WHERE id = $1', [id]);
+    return linha?.imagem;
+  }
+
+  /** `receita`: a que valia quando a imagem começou a ser construída. Lança se já não for ela. */
+  async guardarImagem(id: string, receita: Receita, imagem: string): Promise<void> {
+    await this.banco.transacao(async (banco) => {
+      if (!(await this.ler(id, banco, 'FOR UPDATE'))) throw naoEncontrado();
+      if (!isDeepStrictEqual(await this.receita(id, banco), receita)) {
+        throw new ErroDeProjeto('A receita do projeto mudou enquanto a imagem era construída. Construa-a de novo.');
+      }
+      await banco.consultar('UPDATE projetos SET imagem = $2 WHERE id = $1', [id, imagem]);
+    });
+  }
+
+  /** Lança pelo mesmo que `guardarReceita`, sem guardar. */
+  async conferirReceita(id: string, dados: unknown): Promise<void> {
+    await this.exigirReceitaSemSegredos(id, dados, this.banco);
+  }
+
+  /** `dados`: o que o preparo escreveu. É conferido aqui, e nada do que é secreto no projeto pode estar nele. `imagem`: a versão da construída com ela. */
+  async guardarReceita(id: string, dados: unknown, imagem?: string): Promise<void> {
+    await this.banco.transacao(async (banco) => {
+      if (!(await this.ler(id, banco, 'FOR UPDATE'))) throw naoEncontrado();
+      const { demonstracao, ...receita } = await this.exigirReceitaSemSegredos(id, dados, banco);
+      await banco.consultar(
+        'UPDATE projetos SET receita_aprendida = $2, demonstracao_aprendida = $3, imagem = coalesce($4, imagem) WHERE id = $1',
+        [id, JSON.stringify(receita), demonstracao ? this.cifra.cifrar(JSON.stringify(demonstracao)) : null, imagem ?? null],
+      );
+    });
+  }
+
+  private async exigirReceitaSemSegredos(id: string, dados: unknown, banco: Banco): Promise<Receita> {
     let lida: Receita;
     try {
       lida = lerReceita({ dados });
@@ -272,19 +306,14 @@ export class Projetos {
     }
     const { demonstracao, ...receita } = lida;
     recusarSenhaRepetida(receita, demonstracao);
-    await this.banco.transacao(async (banco) => {
-      if (!(await this.ler(id, banco, 'FOR UPDATE'))) throw naoEncontrado();
-      const { projeto, segredos } = await this.comSegredos(id, banco);
-      const textos = JSON.stringify(lida);
-      // No JSON, as aspas e as barras de um segredo aparecem com escape: é uma das formas dele.
-      if (segredos.some((segredo) => formasDe(segredo).some((forma) => textos.includes(forma)))) {
-        throw new ErroDeProjeto('A receita tem uma chave ou um segredo de teste do projeto, que não podem ficar nela.', 'receita');
-      }
-      conferirDadosFicticios(projeto, receita);
-      await banco.consultar('UPDATE projetos SET receita_aprendida = $2, demonstracao_aprendida = $3 WHERE id = $1', [
-        id, JSON.stringify(receita), demonstracao ? this.cifra.cifrar(JSON.stringify(demonstracao)) : null,
-      ]);
-    });
+    const { projeto, segredos } = await this.comSegredos(id, banco);
+    const textos = JSON.stringify(lida);
+    // No JSON, as aspas e as barras de um segredo aparecem com escape: é uma das formas dele.
+    if (segredos.some((segredo) => formasDe(segredo).some((forma) => textos.includes(forma)))) {
+      throw new ErroDeProjeto('A receita tem uma chave ou um segredo de teste do projeto, que não podem ficar nela.', 'receita');
+    }
+    conferirDadosFicticios(projeto, receita);
+    return lida;
   }
 
   /** As do projeto. As que a receita informar tomam o lugar das guardadas. */

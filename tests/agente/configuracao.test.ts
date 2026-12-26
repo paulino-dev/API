@@ -15,7 +15,7 @@ describe('configuração do serviço', () => {
   it('lê tudo e tira o token do ambiente do processo', () => {
     const ambiente = completo();
     expect(lerConfiguracao(ambiente)).toEqual({
-      token: 'token-segredo', modelo: 'modelo-x', pastaDeDados: '/srv/agente-dados',
+      token: 'token-segredo', modo: 'conversa', modelo: 'modelo-x', pastaDeDados: '/srv/agente-dados',
       receita: RECEITA,
       ambienteDoAgente: { PATH: '/bin', HOME: '/home/sala', LANG: 'C.UTF-8', DOTNET_NOLOGO: '1' },
       segredos: {},

@@ -329,3 +329,8 @@ describe('serviço do agente', () => {
     });
   });
 });
+
+it.each(['/prova/publicar', '/prova/desfazer', '/prova/entrar', '/prova/ler'])('numa sala, %s não existe', async (caminho) => {
+  const { pedir } = await subir();
+  expect((await pedir(caminho, { method: 'POST', body: '{}' })).status).toBe(404);
+});

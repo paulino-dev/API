@@ -25,10 +25,13 @@ import {
   CONGELADA,
   DESLIGADA,
   lerInstancia,
+  lerNomeDaProva,
   LIGADA,
+  MARCA_DA_PROVA,
   marcaDaPartida,
   MARCA_DO_PORTAO,
   nomeDaInstancia,
+  nomeDaProva,
   paraConfiguracao,
   portasDaReceita,
   resumirFalha,
@@ -46,11 +49,13 @@ import type {
   SalaPronta,
 } from './gerente.js';
 import {
+  CHAVE_DA_IMAGEM,
   COMANDO_DE_ATUALIZACAO,
   comandoDeExtracao,
   enviarAjuste,
   explicarAjuste,
-  nomeDaImagemBase,
+  lerNomeDaImagem,
+  nomeDaImagem,
   PACOTE_NA_VM,
   PASTA_DA_CHEGADA,
   PASTA_DO_PROJETO,
@@ -59,7 +64,7 @@ import {
   REMOCAO_DA_CHEGADA,
   SNAPSHOT_PRONTO,
 } from './imagem-base.js';
-import { USUARIO_DA_SALA, type ClienteIncus } from './incus.js';
+import { USUARIO_DA_SALA, type ClienteIncus, type InstanciaIncus } from './incus.js';
 
 const LIMITE_DO_AGENTE_MS = 180_000;
 const PRAZO_DO_SERVICO_MS = 300_000;
@@ -109,6 +114,9 @@ export interface DependenciasDoGerente {
   partida?: string; // identifica a partida atual da workstation
   agora?: () => number;
   prazoDoServicoMs?: number; // de cada comando de `servicos`
+  /** Segura a imagem do projeto enquanto a receita é lida e a imagem é copiada, para as duas serem da mesma versão. */
+  usarImagem?: <T>(projetoId: string, usar: () => Promise<T>) => Promise<T>;
+  prova?: boolean; // cuida das VMs de prova, e não das salas: partem da candidata, e o serviço que não inicia é uma falha
 }
 
 // Uma sala que este processo está montando, ou cuja falha não pôde ser gravada na instância.
@@ -145,7 +153,7 @@ export class GerenteIncus implements GerenteDeSalas {
   async criar(projeto: Projeto, id: string): Promise<Sala> {
     const montagem: Montagem = {
       projeto,
-      nome: nomeDaInstancia(projeto.id, id),
+      nome: (this.d.prova ? nomeDaProva : nomeDaInstancia)(projeto.id, id),
       sala: {
         id,
         projetoId: projeto.id,
@@ -191,7 +199,7 @@ export class GerenteIncus implements GerenteDeSalas {
     const emMemoria = new Map([...antes, ...this.montagens.values()].map((montagem) => [montagem.sala.id, montagem]));
     const salas: SalaComEndereco[] = [];
     const ocupantes: string[] = [];
-    for (const instancia of instancias.flatMap((item) => lerInstancia(item, this.d.partida) ?? [])) {
+    for (const instancia of this.asDaqui(instancias)) {
       const { id, sala } = instancia;
       const montagem = emMemoria.get(id);
       const terminou = montagem && !this.montagens.has(id);
@@ -210,7 +218,8 @@ export class GerenteIncus implements GerenteDeSalas {
       salas.push({ sala: structuredClone(sala) });
       if (!ocupantes.includes(id) && (sala.estado !== 'falhou' || instanciaCriada)) ocupantes.push(id);
     }
-    return { salas, ocupantes, imagens: instancias.flatMap((item) => projetoDaImagemPronta(item) ?? []) };
+    if (!this.d.prova) ocupantes.push(...instancias.flatMap((item) => ocupanteDoPreparo(item) ?? []));
+    return { salas, ocupantes, imagens: [...new Set(instancias.flatMap((item) => projetoDaImagemPronta(item) ?? []))] };
   }
 
   pausar(id: string): Promise<void> {
@@ -421,10 +430,9 @@ export class GerenteIncus implements GerenteDeSalas {
   // Nunca rejeita: toda falha termina em 'falhou', e a montagem cancelada só para.
   private async montar(montagem: Montagem): Promise<void> {
     try {
-      const receita = await this.prepararReceita(montagem.projeto);
-      montagem.segredos = await this.d.segredosDeTeste(montagem.projeto.id);
-      montagem.senhas = senhasDaDemonstracao(montagem.projeto.demonstracao, receita.demonstracao);
-      await this.montarVm(montagem, receita);
+      const { usarImagem = (_id, usar) => usar() } = this.d;
+      const { receita, inicio } = await usarImagem(montagem.projeto.id, () => this.copiarImagem(montagem));
+      await this.montarVm(montagem, receita, inicio);
       await this.montarCodigo(montagem, receita);
       await this.montarServicos(montagem, receita);
       const endereco = await this.montarAplicacao(montagem, receita);
@@ -452,13 +460,22 @@ export class GerenteIncus implements GerenteDeSalas {
     return receita;
   }
 
-  private async montarVm(montagem: Montagem, receita: Receita): Promise<void> {
+  private async copiarImagem(montagem: Montagem): Promise<{ receita: Receita; inicio: number }> {
     const { nome, projeto } = montagem;
+    const receita = await this.prepararReceita(projeto);
+    montagem.segredos = await this.d.segredosDeTeste(projeto.id);
+    montagem.senhas = senhasDaDemonstracao(projeto.demonstracao, receita.demonstracao);
     const inicio = this.agora();
-    const origem = `${nomeDaImagemBase(projeto.id)}/${SNAPSHOT_PRONTO}`;
-    montagem.copia = this.passo(montagem, () => this.incus.copiar(origem, nome));
+    const origem = `${nomeDaImagem(this.d.prova ? 'nova' : 'base', projeto.id)}/${SNAPSHOT_PRONTO}`;
+    const marca = this.d.prova ? Object.fromEntries([MARCA_DA_PROVA]) : {};
+    montagem.copia = this.passo(montagem, () => this.incus.copiar(origem, nome, marca));
     await montagem.copia;
     montagem.instanciaCriada = true;
+    return { receita, inicio };
+  }
+
+  private async montarVm(montagem: Montagem, receita: Receita, inicio: number): Promise<void> {
+    const { nome } = montagem;
     await this.passo(montagem, () => this.incus.definirConfig(nome, ...configuracaoDaAplicacao(receita)));
     await this.passo(montagem, () => this.incus.definirConfig(nome, ...MARCA_DO_PORTAO));
     const { partida } = this.d;
@@ -569,7 +586,8 @@ export class GerenteIncus implements GerenteDeSalas {
     await this.gravarTempo(montagem, 'dados', inicio);
   }
 
-  // Uma falha aqui não derruba a sala: a aplicação funciona, e o chat mostra que o agente está indisponível.
+  // Uma falha aqui não derruba a sala: a aplicação funciona, e o chat mostra que o agente está indisponível. Na prova, é o
+  // serviço que publica e lê a tela, e sem ele não há o que provar.
   private async montarAgente(montagem: Montagem, receita: Receita, { host }: Endereco): Promise<void> {
     const { id } = montagem.sala;
     try {
@@ -586,7 +604,7 @@ export class GerenteIncus implements GerenteDeSalas {
       }
       await this.gravarTempo(montagem, 'agente', inicio);
     } catch (erro) {
-      if (montagem.cancelada) throw erro;
+      if (montagem.cancelada || this.d.prova) throw erro;
       console.error('O agente da sala %s não iniciou: %s', id, resumirSemSegredos(montagem, erro));
     }
   }
@@ -807,7 +825,11 @@ export class GerenteIncus implements GerenteDeSalas {
   }
 
   private async lerInstancias(): Promise<InstanciaDeSala[]> {
-    return (await this.incus.listar()).flatMap((item) => lerInstancia(item, this.d.partida) ?? []);
+    return this.asDaqui(await this.incus.listar());
+  }
+
+  private asDaqui(instancias: InstanciaIncus[]): InstanciaDeSala[] {
+    return instancias.flatMap((item) => lerInstancia(item, this.d.partida, this.d.prova) ?? []);
   }
 
   private async exigirEstado(id: string, esperado: EstadoDaSala): Promise<InstanciaDeSala> {
@@ -847,6 +869,14 @@ export function comandoDasPortas(alvos: { host: string; porta: number }[]): stri
     `for alvo in ${alvos.map(({ host, porta }) => `${host}/${porta}`).join(' ')}; do ` +
     `timeout 3 bash -c ": </dev/tcp/$alvo" 2>/dev/null || { echo "\${alvo##*/}"; exit 1; }; done`
   );
+}
+
+/** O que uma construção ou uma prova ocupa da máquina. As duas nunca estão ligadas ao mesmo tempo. */
+function ocupanteDoPreparo({ nome, status, config }: InstanciaIncus): string | undefined {
+  const prova = lerNomeDaProva(nome);
+  if (prova) return !config || config[MARCA_DA_PROVA[0]] ? prova.id : undefined;
+  const candidata = lerNomeDaImagem(nome)?.papel === 'nova' && (!config || config[CHAVE_DA_IMAGEM]) && status !== DESLIGADA;
+  return candidata ? nome : undefined;
 }
 
 function comEndereco({ ipv4, aplicacao, comPortao }: InstanciaDeSala, sala: Sala): SalaComEndereco {

@@ -9,7 +9,7 @@ import type { criarFerramentas } from '../../agente/src/ferramentas.ts';
 
 // O ponto de entrada inteiro, sem abrir porta, navegador nem o SDK.
 const feitos = vi.hoisted(() => ({
-  capturas: [] as unknown[], ferramentas: [] as unknown[][], conversas: [] as unknown[], servidores: [] as string[],
+  capturas: [] as unknown[], ferramentas: [] as unknown[][], conversas: [] as unknown[], servidores: [] as string[], portas: [] as string[],
 }));
 class ServidorFalso extends EventEmitter {
   listen() { queueMicrotask(() => this.emit('listening')); return this; }
@@ -19,7 +19,9 @@ class ServidorFalso extends EventEmitter {
 vi.mock('../../agente/src/servidor.ts', () => ({
   PORTA_DO_AGENTE: 5190, criarServidorDoAgente: () => (feitos.servidores.push('conversa'), new ServidorFalso()),
 }));
-vi.mock('../../agente/src/portao.ts', () => ({ criarPortaLocal: async () => ({ porta: 1, tetoAtingido: () => false, aceitar: () => {} }), ambienteDoSdk: () => ({}) }));
+vi.mock('../../agente/src/portao.ts', () => ({ criarPortaLocal: async () => (feitos.portas.push('local'), { porta: 1, tetoAtingido: () => false, aceitar: () => {} }), ambienteDoSdk: () => ({}) }));
+vi.mock('../../agente/src/prova.ts', () => ({ Prova: class {}, criarServidorDaProva: () => (feitos.servidores.push('prova'), new ServidorFalso()) }));
+vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: () => { throw new Error('o SDK não pode ser usado'); } }));
 vi.mock('../../agente/src/captura.ts', () => ({
   lerDemonstracao: () => undefined,
   CapturaDoNavegador: class { constructor(opcoes: unknown) { feitos.capturas.push(opcoes); } },
@@ -66,5 +68,19 @@ it('os processos de apoio chegam à captura, ao registro que o agente lê e às 
   expect((feitos.ferramentas[0] as Parameters<typeof criarFerramentas>)[6]).toEqual(APOIO);
   const { instrucoes } = feitos.conversas[0] as OpcoesDaConversa;
   expect(instrucoes).toContain('`/api`, `/imagens`');
-  expect(feitos.servidores).toEqual(['conversa']);
+  expect(feitos).toMatchObject({ servidores: ['conversa'], portas: ['local'] }); // a prova só existe quando pedida
+});
+
+it('no modo de prova, só existe o serviço da prova: nem conversa, nem portão, nem ferramentas', async () => {
+  vi.stubEnv('API_AGENTE_MODO', 'prova');
+  await iniciar();
+  expect(saidas).not.toHaveBeenCalled();
+  expect(feitos).toMatchObject({ servidores: ['prova'], portas: [], conversas: [], ferramentas: [] });
+});
+
+it('um modo desconhecido impede o serviço de subir', async () => {
+  vi.stubEnv('API_AGENTE_MODO', 'outro');
+  await iniciar();
+  expect(saidas).toHaveBeenCalledWith(1);
+  expect(feitos.servidores).toEqual([]);
 });

@@ -79,6 +79,12 @@ describe('montarAmbienteDoAgente', () => {
   });
 });
 
+it('o modo de prova só vai para a VM quando pedido', () => {
+  const dados = { token: 't', projeto: { modelo: 'm' }, receita: TELA_E_API };
+  expect(montarAmbienteDoAgente(dados)).not.toContain('API_AGENTE_MODO');
+  expect(montarAmbienteDoAgente({ ...dados, modo: 'prova' })).toContain('API_AGENTE_MODO="prova"\n');
+});
+
 it('o agente recebe os processos de apoio, e nunca o ajuste nem as senhas da demonstração', async () => {
   const receita = { ...TELA_E_API, ajuste: AJUSTE, demonstracao: DEMONSTRACAO };
   const texto = montarAmbienteDoAgente({ token: 't', projeto: { modelo: 'm' }, receita });

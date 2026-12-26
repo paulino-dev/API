@@ -13,6 +13,7 @@ import {
   construirImagemBase,
   nomeDaImagemBase,
   PREPARO_COMUM,
+  projetoDaImagemPronta,
   SNAPSHOT_PRONTO,
 } from '../../src/salas/imagem-base.js';
 import { montarAmbienteDaAplicacao } from '../../src/salas/ambiente-da-aplicacao.js';
@@ -41,15 +42,19 @@ const REGISTRO_EM_MEMORIA =
   "printf '%s\\n' '[Journal]' 'Storage=volatile' 'RuntimeMaxUse=64M' 'RateLimitIntervalSec=0' " +
   '> /etc/systemd/journald.conf.d/sala.conf';
 const semInstancias = listagem([]);
-const comImagemAnterior = listagem([{ name: 'api-base-x', status: 'Stopped', config: {}, state: null }]);
+// A em uso e o que sobrou de uma construção interrompida.
+const comSobra = listagem([
+  { name: 'api-base-x', status: 'Stopped', config: {}, state: null },
+  { name: 'api-nova-x', status: 'Stopped', config: { 'user.api.imagem': 'antiga' }, state: null },
+]);
 
 function comoRoot(comando: string): string[] {
-  return ['exec', 'api-base-x', '--', 'bash', '-lc', comando];
+  return ['exec', 'api-nova-x', '--', 'bash', '-lc', comando];
 }
 
 const ATE_O_AGENTE = [
-  ['launch', 'images:ubuntu/24.04', 'api-base-x', '--vm', '--profile', 'api-sala'],
-  ['exec', 'api-base-x', '--', 'true'],
+  ['launch', 'images:ubuntu/24.04', 'api-nova-x', '--vm', '--profile', 'api-sala', '--config', expect.stringMatching(/^user\.api\.imagem=[0-9a-f]{16}$/)],
+  ['exec', 'api-nova-x', '--', 'true'],
 ];
 
 const comAmbiente = (comando: string) => `set -a; . /etc/api-app.env || exit 1; set +a\n${comando}`;
@@ -80,17 +85,17 @@ const sequencia = () => [
   comoRoot('instalar-sdk'),
   comoRoot('baixar-banco'),
   comoRoot('install -d -o sala -g sala /srv/projeto /srv/rascunho'),
-  ['file', 'push', pacote, 'api-base-x/tmp/projeto.tar.gz'],
+  ['file', 'push', pacote, 'api-nova-x/tmp/projeto.tar.gz'],
   comoRoot('tar -xzf /tmp/projeto.tar.gz -C /srv && chown -R sala:sala /srv/projeto && rm /tmp/projeto.tar.gz'),
   comoSala('git -C /srv/projeto worktree add -q -b rascunho /srv/rascunho'),
   comoRoot('rm -rf /srv/envio-do-ambiente && install -d -m 700 -o root -g root /srv/envio-do-ambiente'),
-  ['file', 'push', AMBIENTE_ENVIADO, 'api-base-x/srv/envio-do-ambiente/api-app.env'],
+  ['file', 'push', AMBIENTE_ENVIADO, 'api-nova-x/srv/envio-do-ambiente/api-app.env'],
   comoRoot('install -m 600 -o sala -g sala /srv/envio-do-ambiente/api-app.env /etc/api-app.env && rm -rf /srv/envio-do-ambiente'),
   comoSala(comAmbiente('compilar')),
   comoSala(comAmbiente('restaurar')),
   comoRoot('rm -f /etc/api-app.env'),
   comoRoot('rm -rf /srv/agente && install -d -m 755 -o root -g root /srv/agente'),
-  ['file', 'push', pacoteDoAgente, 'api-base-x/srv/agente/agente.tar.gz'],
+  ['file', 'push', pacoteDoAgente, 'api-nova-x/srv/agente/agente.tar.gz'],
   noAgente('tar -xzf agente.tar.gz --no-same-owner && rm agente.tar.gz'),
   noAgente('PATH=/usr/local/node/bin:$PATH npm ci --omit=dev'),
   noAgente(
@@ -99,13 +104,13 @@ const sequencia = () => [
   comoRoot('chmod -R u=rwX,go=rX /srv/agente /srv/navegadores && install -d -m 700 -o sala -g sala /srv/agente-dados'),
   comoRoot(REGISTRO_EM_MEMORIA),
   comoRoot(LIMPEZA),
-  ['stop', 'api-base-x'],
-  ['snapshot', 'create', 'api-base-x', 'pronta'],
+  ['stop', 'api-nova-x'],
+  ['snapshot', 'create', 'api-nova-x', 'pronta'],
 ];
 
-const noAgente = (comando: string) => ['exec', 'api-base-x', '--cwd', '/srv/agente', '--', 'bash', '-lc', comando];
+const noAgente = (comando: string) => ['exec', 'api-nova-x', '--cwd', '/srv/agente', '--', 'bash', '-lc', comando];
 const comoSala = (comando: string) => [
-  'exec', 'api-base-x', '--cwd', '/srv/projeto', '--env', 'HOME=/home/sala', '--',
+  'exec', 'api-nova-x', '--cwd', '/srv/projeto', '--env', 'HOME=/home/sala', '--',
   'setpriv', '--reuid', '1500', '--regid', '1500', '--init-groups', 'bash', '-lc', comando,
 ];
 
@@ -161,18 +166,70 @@ describe('imagem base', () => {
       return argumentos[0] === 'query' ? semInstancias : sucesso;
     });
     await construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente, undefined, {}, ['Senha#1', 'outra']);
-    expect(enviados['api-base-x/srv/envio-do-ambiente/api-montagem.env']).toMatch(/DEMONSTRACAO_SENHA_1="Senha#1"\nDEMONSTRACAO_SENHA_2="outra"\n$/);
-    expect(enviados['api-base-x/srv/envio-do-ambiente/api-app.env']).not.toContain('Senha#1');
+    expect(enviados['api-nova-x/srv/envio-do-ambiente/api-montagem.env']).toMatch(/DEMONSTRACAO_SENHA_1="Senha#1"\nDEMONSTRACAO_SENHA_2="outra"\n$/);
+    expect(enviados['api-nova-x/srv/envio-do-ambiente/api-app.env']).not.toContain('Senha#1');
     expect(comandos).toContain('set -a; . /etc/api-montagem.env || exit 1; set +a\ncompilar');
     expect(comandos).toContain('rm -f /etc/api-app.env /etc/api-montagem.env');
     expect(comandos.join('\n')).not.toContain('Senha#1');
   });
 
-  it('remove antes a imagem base que já existe', async () => {
-    const { cliente, chamadas } = executorFalso(comImagemAnterior, sucesso);
+  it('remove antes a candidata que sobrou, e não toca na imagem em uso', async () => {
+    const { cliente, chamadas } = executorFalso(comSobra, sucesso);
     await construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente);
     const [listar, ...resto] = sequencia();
-    expect(argumentosDe(chamadas)).toEqual([listar, ['delete', 'api-base-x', '--force'], ...resto]);
+    expect(argumentosDe(chamadas)).toEqual([listar, ['delete', 'api-nova-x', '--force'], ...resto]);
+  });
+
+  it('não toca numa VM com o nome da candidata que não seja da plataforma', async () => {
+    const { cliente, chamadas } = executorFalso(listagem([{ name: 'api-nova-x', status: 'Stopped', config: {}, state: null }]), sucesso);
+    await expect(construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente)).rejects.toThrow(/api-nova-x.*não foi criada pela plataforma/);
+    expect(chamadas).toHaveLength(1);
+  });
+
+  it('devolve a versão com que a candidata foi marcada, diferente a cada construção', async () => {
+    const versoes = [];
+    for (let vez = 0; vez < 2; vez++) {
+      const { cliente, chamadas } = executorFalso(semInstancias, sucesso);
+      versoes.push(await construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente));
+      expect(chamadas[1]!.argumentos.at(-1)).toBe(`user.api.imagem=${versoes[vez]}`);
+    }
+    expect(versoes[0]).not.toBe(versoes[1]);
+  });
+
+  it('ao desistir, não espera o comando que está rodando nem começa outro, e o pacote do código não sobra', async () => {
+    const desistencia = new AbortController();
+    const feitas: string[][] = [];
+    const cliente = new ClienteIncus(async (_programa, argumentos) => {
+      feitas.push(argumentos);
+      if (argumentos[0] === 'query') return semInstancias;
+      if (argumentos.at(-1) === 'instalar-sdk') return new Promise(() => {});
+      return sucesso;
+    });
+    const construcao = construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente, undefined, {}, [], desistencia.signal);
+    await vi.waitFor(() => expect(feitas.at(-1)!.at(-1)).toBe('instalar-sdk'));
+    desistencia.abort(new Error('parou'));
+    await expect(construcao).rejects.toThrow('parou');
+    expect(feitas.at(-1)!.at(-1)).toBe('instalar-sdk');
+  });
+
+  it('ao desistir enquanto obtém o código, apaga o pacote que chegar depois', async () => {
+    const desistencia = new AbortController();
+    const codigo = Promise.withResolvers<{ arquivoTar: string; commit: string }>();
+    const pedido = vi.fn(() => codigo.promise);
+    const { cliente } = executorFalso(semInstancias, sucesso);
+    const construcao = construirImagemBase(cliente, 'x', receita, pedido, empacotarAgente, undefined, {}, [], desistencia.signal);
+    await vi.waitFor(() => expect(pedido).toHaveBeenCalled());
+    desistencia.abort(new Error('parou'));
+    await expect(construcao).rejects.toThrow('parou');
+    codigo.resolve({ arquivoTar: pacote, commit: 'abc' });
+    await vi.waitFor(() => expect(existsSync(pacote)).toBe(false));
+  });
+
+  it('a imagem é listada como pronta também durante os segundos da troca', () => {
+    const ler = (nome: string, status = 'Stopped', config: Record<string, string> | null = {}) => projetoDaImagemPronta({ nome, status, config });
+    expect(ler('api-base-x')).toBe('x');
+    expect(ler('api-velha-x')).toBe('x');
+    for (const fora of [ler('api-nova-x'), ler('api-base-x', 'Running'), ler('api-base-x', 'Stopped', null)]) expect(fora).toBeUndefined();
   });
 
   it('para no primeiro comando de preparo que falha e lança com o comando e a saída de erro', async () => {
@@ -220,12 +277,12 @@ describe('imagem base', () => {
   });
 
   it('avisa antes de cada etapa e ao terminar', async () => {
-    const { cliente, chamadas } = executorFalso(comImagemAnterior, sucesso);
+    const { cliente, chamadas } = executorFalso(comSobra, sucesso);
     const avisos: [number, string][] = [];
     await construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente, (mensagem) => avisos.push([chamadas.length, mensagem]));
     // O número é o de chamadas ao Incus já feitas quando o aviso chega.
     expect(avisos).toEqual([
-      [1, 'removendo a imagem base anterior'],
+      [1, 'removendo o que sobrou de uma construção interrompida'],
       [2, 'criando a VM a partir de images:ubuntu/24.04'],
       [3, 'aguardando o agente da VM'],
       ...PREPARO_COMUM.map((_, i) => [4 + i, `preparando a VM, ${i + 1} de 6`]),
@@ -246,7 +303,7 @@ describe('imagem base', () => {
       [30, 'limpando a VM'],
       [31, 'parando a VM'],
       [32, 'criando o snapshot'],
-      [33, 'imagem base pronta'],
+      [33, 'imagem construída'],
     ]);
   });
 
@@ -264,9 +321,9 @@ describe('imagem base', () => {
     const { cliente, chamadas } = executorFalso(semInstancias, sucesso);
     await construirImagemBase(cliente, 'x', { ...receita, ajuste: AJUSTE }, obterCodigo, empacotarAgente);
     const feitas = argumentosDe(chamadas);
-    const onde = feitas.findIndex((argumentos) => argumentos[3] === 'api-base-x/srv/ajuste.patch');
+    const onde = feitas.findIndex((argumentos) => argumentos[3] === 'api-nova-x/srv/ajuste.patch');
     expect(feitas.slice(onde - 1, onde + 4).map((argumentos) => argumentos.at(-1))).toEqual([
-      expect.stringContaining('tar -xzf /tmp/projeto.tar.gz'), 'api-base-x/srv/ajuste.patch', COMANDO_DO_AJUSTE, 'rm -f /srv/ajuste.patch',
+      expect.stringContaining('tar -xzf /tmp/projeto.tar.gz'), 'api-nova-x/srv/ajuste.patch', COMANDO_DO_AJUSTE, 'rm -f /srv/ajuste.patch',
       expect.stringContaining('worktree add'),
     ]);
     expect(feitas[onde + 1]).toEqual(comoSala(COMANDO_DO_AJUSTE));

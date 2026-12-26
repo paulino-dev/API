@@ -427,6 +427,40 @@ describe('a receita que um preparo escreveu', () => {
     expect((await guardado()).receita_aprendida).toBeNull();
   });
 
+  it('a versão da imagem é guardada junto com a receita dela, ou nenhuma das duas', async () => {
+    await projetos.criar({ ...SEM_DADOS, receita: 'receitas/sem-dados.json' });
+    expect(await projetos.imagemEmUso('loja')).toBeNull();
+    expect(await projetos.imagemEmUso('nenhum')).toBeUndefined();
+    await projetos.guardarReceita('loja', TELA_E_API, 'v1');
+    expect(await projetos.imagemEmUso('loja')).toBe('v1');
+    expect(await campoRecusado(projetos.guardarReceita('loja', { ...TELA_E_API, porta: 5190 }, 'v2'))).toBe('receita');
+    expect(await projetos.imagemEmUso('loja')).toBe('v1');
+    await projetos.guardarReceita('loja', comDemonstracao); // sem imagem nova, vale a que já havia
+    expect(await projetos.imagemEmUso('loja')).toBe('v1');
+  });
+
+  it('só a imagem muda se a receita com que foi construída ainda vale', async () => {
+    await projetos.criar({ ...SEM_DADOS, receita: 'receitas/sem-dados.json' });
+    const doArquivo = await projetos.receita('loja');
+    await projetos.guardarImagem('loja', doArquivo, 'v1');
+    expect(await projetos.imagemEmUso('loja')).toBe('v1');
+    expect((await guardado()).receita_aprendida).toBeNull(); // a do arquivo não vira aprendida
+    await projetos.guardarReceita('loja', comDemonstracao, 'v2');
+    await expect(projetos.guardarImagem('loja', doArquivo, 'v3')).rejects.toThrow('mudou enquanto a imagem era construída');
+    expect(await projetos.imagemEmUso('loja')).toBe('v2');
+    await projetos.guardarImagem('loja', await projetos.receita('loja'), 'v4');
+    expect(await projetos.imagemEmUso('loja')).toBe('v4');
+    await expect(projetos.guardarImagem('nenhum', doArquivo, 'v1')).rejects.toThrow('Projeto não encontrado');
+  });
+
+  it('a receita pode ser conferida antes, sem ser guardada', async () => {
+    await projetos.criar({ ...SEM_DADOS, ...CHAVES, receita: 'receitas/sem-dados.json' });
+    await projetos.conferirReceita('loja', comDemonstracao);
+    expect((await guardado()).receita_aprendida).toBeNull();
+    expect(await campoRecusado(projetos.conferirReceita('loja', { ...TELA_E_API, porta: 5190 }))).toBe('receita');
+    expect(await campoRecusado(projetos.conferirReceita('loja', { ...TELA_E_API, variaveis: { A: CHAVES.github } }))).toBe('receita');
+  });
+
   it('uma senha da demonstração não pode aparecer no resto dela: a mensagem diz onde está e o que usar', async () => {
     await projetos.criar({ ...SEM_DADOS, receita: 'receitas/sem-dados.json' });
     const usuarios = [{ perfil: 'A', usuario: 'a', senha: 'admin' }, { perfil: 'B', usuario: 'b', senha: 'Demo#"123' }];

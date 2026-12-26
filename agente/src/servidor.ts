@@ -15,6 +15,8 @@ export interface OpcoesDoServidor {
   aceitarPortao?: (socket: Socket) => void; // cada conexão aberta para levar as chamadas do agente à plataforma
 }
 
+export type Rotas = Record<string, { metodo: string; atender(req: IncomingMessage, res: ServerResponse, consulta: URLSearchParams): unknown }>;
+
 export const PORTA_DO_AGENTE = 5190;
 
 const INTERVALO_DA_LINHA_VAZIA_MS = 15_000; // mantém a conexão aberta quando não há eventos
@@ -30,12 +32,7 @@ const RECUSAS = {
 /** Só a plataforma fala com este HTTP. Quem escolhe o endereço e escuta é quem chama. */
 export function criarServidorDoAgente(conversa: ConversaDoServico, token: string, opcoes: OpcoesDoServidor = {}): Server {
   const intervalo = opcoes.intervaloDaLinhaVaziaMs ?? INTERVALO_DA_LINHA_VAZIA_MS;
-  // Os resumos têm sempre o mesmo tamanho, o que a comparação em tempo constante exige.
-  const resumir = (valor: string) => createHash('sha256').update(valor).digest();
-  const esperado = resumir(`Bearer ${token}`);
-
-  const rotas: Record<string, { metodo: string; atender(req: IncomingMessage, res: ServerResponse, consulta: URLSearchParams): unknown }> = {
-    '/saude': { metodo: 'GET', atender: (_req, res) => res.writeHead(200).end() },
+  const rotas: Rotas = {
     '/eventos': { metodo: 'GET', atender: (_req, res, consulta) => transmitir(res, consulta.get('desde') ?? '0') },
     '/anotacoes': { metodo: 'GET', atender: (_req, res, consulta) => entregarAnotacoes(res, consulta.get('desde') ?? '0') },
     '/pedidos': { metodo: 'POST', atender: receberPedido },
@@ -47,19 +44,6 @@ export function criarServidorDoAgente(conversa: ConversaDoServico, token: string
       },
     },
   };
-
-  const autorizado = (req: IncomingMessage) => timingSafeEqual(resumir(req.headers.authorization ?? ''), esperado);
-
-  async function atender(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (!autorizado(req)) {
-      return recusar(res, 401, 'Não autorizado.', { 'www-authenticate': 'Bearer' });
-    }
-    const [caminho = '', ...consulta] = (req.url ?? '').split('?');
-    const rota = rotas[caminho];
-    if (!rota) return recusar(res, 404, 'Rota desconhecida.');
-    if (req.method !== rota.metodo) return recusar(res, 405, 'Método não permitido.', { allow: rota.metodo });
-    await rota.atender(req, res, new URLSearchParams(consulta.join('?')));
-  }
 
   async function receberPedido(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const corpo = await lerCorpo(req);
@@ -112,15 +96,8 @@ export function criarServidorDoAgente(conversa: ConversaDoServico, token: string
     });
   }
 
-  const servidor = createServer((req, res) => {
-    atender(req, res).catch((erro: unknown) => {
-      // Cliente que desistiu no meio do envio não é falha do serviço.
-      if (req.destroyed && !req.complete) return;
-      console.error('Falha no serviço do agente:', erro);
-      if (res.headersSent) res.destroy();
-      else recusar(res, 500, 'Falha no serviço do agente.');
-    });
-  });
+  const autorizado = conferirToken(token);
+  const servidor = criarServidorComRotas(token, rotas);
   servidor.on('upgrade', (req, socket: Socket) => {
     socket.on('error', () => {});
     const fechar = (status: string) => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
@@ -132,16 +109,50 @@ export function criarServidorDoAgente(conversa: ConversaDoServico, token: string
   return servidor;
 }
 
+function conferirToken(token: string): (req: IncomingMessage) => boolean {
+  // Os resumos têm sempre o mesmo tamanho, o que a comparação em tempo constante exige.
+  const resumir = (valor: string) => createHash('sha256').update(valor).digest();
+  const esperado = resumir(`Bearer ${token}`);
+  return (req) => timingSafeEqual(resumir(req.headers.authorization ?? ''), esperado);
+}
+
+/** `/saude` e as rotas dadas, todas só para quem tem o token. */
+export function criarServidorComRotas(token: string, rotas: Rotas): Server {
+  const autorizado = conferirToken(token);
+  const todas: Rotas = { '/saude': { metodo: 'GET', atender: (_req, res) => res.writeHead(200).end() }, ...rotas };
+
+  async function atender(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!autorizado(req)) {
+      return recusar(res, 401, 'Não autorizado.', { 'www-authenticate': 'Bearer' });
+    }
+    const [caminho = '', ...consulta] = (req.url ?? '').split('?');
+    const rota = todas[caminho];
+    if (!rota) return recusar(res, 404, 'Rota desconhecida.');
+    if (req.method !== rota.metodo) return recusar(res, 405, 'Método não permitido.', { allow: rota.metodo });
+    await rota.atender(req, res, new URLSearchParams(consulta.join('?')));
+  }
+
+  return createServer((req, res) => {
+    atender(req, res).catch((erro: unknown) => {
+      // Cliente que desistiu no meio do envio não é falha do serviço.
+      if (req.destroyed && !req.complete) return;
+      console.error('Falha no serviço do agente:', erro);
+      if (res.headersSent) res.destroy();
+      else recusar(res, 500, 'Falha no serviço do agente.');
+    });
+  });
+}
+
 const DESDE_INVALIDO = '`desde` deve ser um número inteiro, a partir de 0.';
 const eNumeroDeOrdem = (valor: string) => /^\d+$/.test(valor) && Number.isSafeInteger(Number(valor));
 
-function recusar(res: ServerResponse, status: number, erro: string, cabecalhos: Record<string, string> = {}): void {
+export function recusar(res: ServerResponse, status: number, erro: string, cabecalhos: Record<string, string> = {}): void {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...cabecalhos });
   res.end(JSON.stringify({ erro }));
 }
 
 /** Devolve `undefined` se passar do limite; lê até o fim mesmo assim, para o cliente receber a resposta. */
-async function lerCorpo(req: IncomingMessage): Promise<string | undefined> {
+export async function lerCorpo(req: IncomingMessage): Promise<string | undefined> {
   const partes: Buffer[] = [];
   let tamanho = 0;
   for await (const parte of req as AsyncIterable<Buffer>) {
@@ -151,9 +162,9 @@ async function lerCorpo(req: IncomingMessage): Promise<string | undefined> {
   return tamanho > LIMITE_DO_CORPO ? undefined : Buffer.concat(partes).toString();
 }
 
-function lerCampos(corpo: string): { texto?: unknown; saldoUsd?: unknown } {
+export function lerCampos(corpo: string): Record<string, unknown> {
   try {
-    return (JSON.parse(corpo) as object | null) ?? {};
+    return (JSON.parse(corpo) as Record<string, unknown> | null) ?? {};
   } catch {
     return {};
   }

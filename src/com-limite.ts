@@ -10,3 +10,16 @@ export async function comLimite<T>(limiteMs: number, tarefa: () => Promise<T>, a
     clearTimeout(prazo);
   }
 }
+
+/** Desistir não espera a tarefa, que pode estar presa. */
+export async function ateDesistir<T>(desistir: AbortSignal, tarefa: () => Promise<T>): Promise<T> {
+  const desistencia = Promise.withResolvers<never>();
+  const aoDesistir = () => desistencia.reject(desistir.reason);
+  desistir.addEventListener('abort', aoDesistir);
+  if (desistir.aborted) aoDesistir();
+  try {
+    return await Promise.race([tarefa(), desistencia.promise]);
+  } finally {
+    desistir.removeEventListener('abort', aoDesistir);
+  }
+}

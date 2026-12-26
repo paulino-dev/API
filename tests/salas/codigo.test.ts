@@ -85,7 +85,9 @@ describe('obterCodigo', () => {
   it('devolve o commit da branch pedida', async () => {
     const { commit, arquivoTar } = await obterCodigo(executarProcesso, projeto, TOKEN, dados);
     expect(commit).toBe(await naOrigem('rev-parse', 'outra'));
-    expect(arquivoTar).toBe(join(dados, 'tmp', `x-${commit}.tar.gz`));
+    expect(arquivoTar.startsWith(join(dados, 'tmp', `x-${commit}-`))).toBe(true);
+    // Outro processo pode ter pedido o mesmo commit, e apaga só o dele.
+    expect((await obterCodigo(executarProcesso, projeto, TOKEN, dados)).arquivoTar).not.toBe(arquivoTar);
   });
 
   it('o pacote traz a pasta projeto/ com os arquivos e o .git', async () => {

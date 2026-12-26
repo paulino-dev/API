@@ -125,6 +125,8 @@ interface Opcoes {
   segredosDeTeste?: (projetoId: string) => Promise<Record<string, string>>;
   projeto?: Partial<Projeto>;
   receita?: Partial<Receita>;
+  prova?: true;
+  usarImagem?: <T>(projetoId: string, usar: () => Promise<T>) => Promise<T>;
 }
 
 function novoPacote(): string {
@@ -158,6 +160,8 @@ function montar(opcoes: Opcoes = {}) {
       conhecimento: opcoes.conhecimento,
     },
     aoFicarPronta: opcoes.aoFicarPronta,
+    prova: opcoes.prova,
+    usarImagem: opcoes.usarImagem,
   });
   const criar = (id = randomBytes(4).toString('hex'), dele: Partial<Projeto> = {}) =>
     gerente.criar({ ...projeto, ...opcoes.projeto, ...dele }, id);
@@ -2102,5 +2106,83 @@ describe('GerenteIncus: salas existentes', () => {
     expect(instancias.get(NOME)?.config?.['user.api.estado']).toBe('criando');
     await gerente.destruir(ID);
     vm.abrir(undefined);
+  });
+});
+
+describe('GerenteIncus: a imagem e a prova', () => {
+  it('a receita é lida e a imagem é copiada na mesma vez, e o resto da montagem já não a segura', async () => {
+    const passos: string[] = [];
+    const { criar, terminar } = montar({
+      usarImagem: async (projetoId, usar) => {
+        passos.push(`pegou ${projetoId}`);
+        const feito = await usar();
+        passos.push('soltou');
+        return feito;
+      },
+      segredosDeTeste: async () => (passos.push('segredos'), {}),
+      interceptar: ([operacao]) => {
+        if (operacao === 'copy' || operacao === 'start') passos.push(operacao);
+        return undefined;
+      },
+    });
+    await terminar((await criar()).id);
+    expect(passos).toEqual(['pegou x', 'segredos', 'copy', 'soltou', 'start']);
+  });
+
+  it('a sala cancelada enquanto espera a imagem não chega a ser copiada', async () => {
+    const vez = trava();
+    const { criar, gerente, chamadas } = montar({ usarImagem: async (_id, usar) => { await vez.aberta; return usar(); } });
+    await criar(ID);
+    await gerente.destruir(ID);
+    vez.abrir();
+    await new Promise((resolver) => setImmediate(resolver));
+    expect(chamadas.filter(([operacao]) => operacao === 'copy')).toEqual([]);
+    expect(await gerente.listar()).toEqual([]);
+  });
+
+  it('a VM de prova parte da candidata, já nasce marcada, e é montada como uma sala', async () => {
+    const { gerente, criar, terminar, chamadas } = montar({ prova: true });
+    await criar(ID);
+    expect(await terminar(ID)).toMatchObject({ estado: 'pronta', projetoId: 'x' });
+    expect(chamadas.find(([operacao]) => operacao === 'copy')).toEqual(['copy', 'api-nova-x/pronta', `prova-x-${ID}`, '--config', 'user.api.prova=1']);
+    expect(await gerente.endereco(ID)).toMatchObject({ host: '10.77.0.23', porta: 5133 });
+    await gerente.destruir(ID);
+    expect(await gerente.listar()).toEqual([]);
+  });
+
+  it('na prova, o serviço que não inicia é uma falha, sem os segredos', async () => {
+    const { criar, terminar } = montar({
+      prova: true, segredosDeTeste: async () => ({ SENHA: 'segredo-inventado' }),
+      interceptar: (argumentos) => (argumentos.at(-1) === INICIAR_AGENTE ? falha('quebrou com segredo-inventado') : undefined),
+    });
+    await criar(ID);
+    const sala = await terminar(ID);
+    expect(sala).toMatchObject({ estado: 'falhou', etapa: 'agente', motivoDaFalha: expect.stringContaining('quebrou com ***') });
+  });
+
+  it('a prova e a candidata em construção ocupam a máquina, mas não aparecem como salas; e a prova não vê as salas', async () => {
+    const instalar = (de: ReturnType<typeof montar>) => {
+      de.instalar(NOME, configPronta, '10.77.0.5');
+      de.instalar('prova-x-0000000a', { ...configPronta, 'user.api.prova': '1' }, '10.77.0.6');
+      de.instalar('prova-x-0000000b', null);
+      de.instalar('prova-x-0000000c', configPronta); // sem a marca, não é desta plataforma
+      de.instalar('api-nova-x', { 'user.api.imagem': 'v1' });
+      de.instalar('api-nova-y', {});
+      de.instancias.set('api-nova-z', { status: 'Stopped', config: { 'user.api.imagem': 'v1' } }); // construída, só ocupa disco
+    };
+    const salas = montar();
+    instalar(salas);
+    const { salas: vistas, ocupantes } = await salas.gerente.consultar();
+    expect(vistas.map(({ sala }) => sala.id)).toEqual([ID]);
+    expect(ocupantes.sort()).toEqual(['0000000a', '0000000b', ID, 'api-nova-x'].sort());
+    await salas.gerente.recuperar();
+    await salas.gerente.destruir('0000000a');
+    expect(salas.instancias.has('prova-x-0000000a')).toBe(true);
+
+    const prova = montar({ prova: true });
+    instalar(prova);
+    expect((await prova.gerente.listar()).map(({ id }) => id)).toEqual(['0000000a']);
+    await prova.gerente.destruir(ID);
+    expect(prova.instancias.has(NOME)).toBe(true);
   });
 });
