@@ -36,6 +36,9 @@ export interface Limites {
   total: number;                      // tudo o que ocupa a máquina: a pausada mantém a memória
 }
 
+/** Por que um preparo não teve vaga. `soDesteProjeto`: o de outro projeto poderia ter. */
+export interface FaltaDeVaga { motivo: string; soDesteProjeto?: boolean }
+
 export interface Conta { projetoId: string; modelo: string; tetoUsd: number; gastoUsd: number }
 
 export const SALA_NAO_ENCONTRADA = 'Sala não encontrada.';
@@ -683,13 +686,17 @@ export class Salas {
    * enquanto constar como em andamento, mesmo sem VM. Sem vaga, devolve o que falta para haver uma. O que sobrou do preparo de
    * outro projeto ocupa a dele até sair, e só isso. O que sobrou do próprio ficaria na mesma vaga que a VM nova: sai antes.
    */
-  async reservarPreparo(projetoId: string, gravar: (banco: Banco) => Promise<boolean>): Promise<boolean | string> {
+  async reservarPreparo(projetoId: string, gravar: (banco: Banco) => Promise<boolean>): Promise<boolean | FaltaDeVaga> {
     const inicio = ++this.relogio;
     const panorama = await this.consultar();
-    if (panorama.ocupantes.includes(vagaDoPreparo(projetoId))) return 'esperando sair a VM de um preparo anterior deste projeto';
+    if (panorama.ocupantes.includes(vagaDoPreparo(projetoId))) {
+      return { motivo: 'esperando sair a VM de um preparo anterior deste projeto', soDesteProjeto: true };
+    }
     const sobras = panorama.ocupantes.filter(eVagaDePreparo).map((ocupante) => ocupante.slice(vagaDoPreparo('').length));
-    let reservou: boolean | string = 'esperando uma vaga entre as salas ativas' +
-      (sobras.length > 0 ? `: sobrou a VM de um preparo de ${sobras.join(', ')}, que a plataforma está tentando apagar` : '');
+    let reservou: boolean | FaltaDeVaga = {
+      motivo: 'esperando uma vaga entre as salas ativas' +
+        (sobras.length > 0 ? `: sobrou a VM de um preparo de ${sobras.join(', ')}, que a plataforma está tentando apagar` : ''),
+    };
     await this.comTrava(async (banco) => {
       if (await this.haVaga(banco, panorama, inicio)) reservou = await gravar(banco);
     });

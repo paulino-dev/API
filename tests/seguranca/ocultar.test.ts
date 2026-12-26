@@ -46,6 +46,16 @@ describe('ocultarSegredos', () => {
   });
 
   it.each(CHAVES_INVENTADAS)('tira a chave inteira: %s', (_qual, chave) => expect(ocultarSegredos(`x ${chave} y`)).toBe('x *** y'));
+  it('a da Anthropic, depois de uma quebra de linha escrita, como num JSON', () => {
+    for (const chave of [CHAVES_INVENTADAS[0]![1], 'sk-ant-x1']) expect(ocultarSegredos(`{"erro":"a\\n${chave}\\nb"}`)).toBe('{"erro":"a\\n***\\nb"}');
+  });
+  it('a da Anthropic, colada em outra palavra', () => expect(ocultarSegredos(`x${CHAVES_INVENTADAS[0]![1]} y`)).toBe('x*** y'));
+
+  it('um texto feito para demorar, do maior tamanho que vem da VM de prova, não prende a plataforma', () => {
+    const inicio = performance.now();
+    for (const pedaco of ['eyJaaaaaa-', 'xoxb-', 'sk-ant', 'sk-proj-', 'xapp-1-']) ocultarSegredos(pedaco.repeat(16_000 / pedaco.length));
+    expect(performance.now() - inicio).toBeLessThan(2000);
+  });
   it.each(TEXTOS_TECNICOS)('deixa o texto técnico comum: %s', (_de, texto) => expect(ocultarSegredos(texto)).toBe(texto));
 
   it('sem valores, continua tirando o que tem forma de credencial', () => {

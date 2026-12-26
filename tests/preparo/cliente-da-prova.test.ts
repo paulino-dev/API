@@ -57,6 +57,26 @@ it('o motivo da falha é o que o serviço diz, limitado', async () => {
   expect(erro.message).toBe('x'.repeat(8000));
 });
 
+it('os segredos saem antes do corte, que deixaria só um pedaço', async () => {
+  const segredo = 'segredo inventado de teste';
+  const escondendo = new ClienteDaProva({ host: '127.0.0.1', porta: (servidor.address() as AddressInfo).port }, 't', {}, undefined, (texto) => texto.replaceAll(segredo, '***'));
+  const texto = `${'x'.repeat(7990)}${segredo}${'y'.repeat(100)}`;
+  const limpo = `${'x'.repeat(7990)}***${'y'.repeat(7)}`;
+  responder = json({ erro: texto }, 422);
+  await expect(escondendo.comDesistencia(new AbortController().signal).ler('/')).rejects.toThrow(new Error(limpo));
+  responder = json({ situacao: 'nao-subiu', registro: texto });
+  expect(await escondendo.desfazer()).toEqual({ situacao: 'nao-subiu', detalhe: limpo });
+  responder = json({ ...PAGINA, telaDeErro: texto });
+  expect((await escondendo.ler('/')).telaDeErro).toBe(limpo);
+});
+
+it('o que passa do que é conferido não mostra a palavra cortada', async () => {
+  const escondendo = new ClienteDaProva({ host: '127.0.0.1', porta: (servidor.address() as AddressInfo).port }, 't', {}, undefined, (texto) => texto.replaceAll('segredo-inventado', '*'));
+  responder = json({ erro: 'segredo-inventado '.repeat(5000) }, 422);
+  const erro = await escondendo.ler('/').then(() => expect.unreachable(), (motivo: Error) => motivo);
+  expect(erro.message).toMatch(/^[* ]+$/);
+});
+
 it.each([
   ['que não é JSON', (res: ServerResponse) => void res.end('<html>')], ['de outro formato', json([1])], ['sem o texto', json({ status: 200, vazia: false })],
   ['com o status errado', json({ ...PAGINA, status: '200' })], ['de outro status', json({}, 500)], ['com o motivo que não é texto', json({ erro: {} }, 422)],

@@ -20,10 +20,10 @@ const COMMIT = /(?<![0-9A-Za-z])[0-9a-f]{40}(?![0-9A-Za-z])/g;
 const RESUMO = /\bsha(?:1|256|384|512)(?::[0-9a-f]{40,128}(?![0-9a-z])|-[A-Za-z0-9+/]{27,86}={0,2})/g; // o de uma imagem ou de um pacote
 // Onde a senha é pedida ou o tipo dela, e não o valor.
 const CAMINHO = /^(?:~|\.{1,2})?\/[\p{L}\d_.@/-]*$|^[\p{L}\d_.@/-]*\p{L}[\p{L}\d_-]*\.(?:[cm]?[jt]sx?|vue|svelte|astro|html?|css|scss|php|twig|py|rb|erb|java|kt|jsp|cs|cshtml|razor|go|sql|json|ya?ml|xml|toml|env|md|sh)$/iu;
-const TIPO = /^(?:string|str|text|varchar|char|nvarchar|null|undefined|nullable|optional|required|securestring|password|passwordfield|hidden)(?![\p{L}\d])/iu;
+const TIPO = /^(?:string|str|text|varchar|char|nvarchar|null|undefined|nullable|optional|required|securestring|password|passwordfield|hidden)(?:\(\d+\))?(?:\[\])?\??(?:\|null)?[.,;:)}]*$/i; // o valor inteiro: "Password@123" é uma senha
 const PARTICIPIO = /^\p{L}+[ai]d[ao]s?$|^\p{L}*[à-ü]\p{L}*$/iu; // "renovado", "configurável": dizem como ela é
 const NOME_DE_VARIAVEL = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/; // o do segredo cadastrado, que é o que se pede para responder
-// O que se diz de uma senha sem dizer qual é.
+// O que se diz de uma senha sem dizer qual é. Com um número, já é uma.
 const COMUM = /^(?:qualquer|nenhum|mesm[ao]|igual|padr[ãa]o|ainda|precisa|diferente|sempre|apenas|somente|aquel[ea]|gerad|definid|pedid|obrigat|opciona|cadastrad|necess|usad|enviad|criad|guardad|informad|inv[áa]lid|v[áa]lid|desnecess|secret[ao]$|tempor)/i;
 const MENOR_SENHA = 6;
 const MENOR_CHAVE = 32;
@@ -58,7 +58,8 @@ function pareceTerSenha(texto: string): boolean {
 
 function podeSerSenha(valor: string): boolean {
   const limpo = semPontuacao(valor);
-  return limpo.length >= MENOR_SENHA && ![NOME_DE_VARIAVEL, COMUM, CAMINHO, TIPO].some((formato) => formato.test(limpo));
+  if (limpo.length < MENOR_SENHA || TIPO.test(valor) || (COMUM.test(limpo) && !/\d/.test(limpo))) return false;
+  return !NOME_DE_VARIAVEL.test(limpo) && !CAMINHO.test(limpo);
 }
 
 const semPontuacao = (palavra: string) => palavra.replace(/[.,;:!?)]+$/, '');

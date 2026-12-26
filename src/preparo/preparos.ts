@@ -14,7 +14,7 @@ import type { SaldoDaSala } from '../portao/portao.js';
 import { mesmoRepositorio, type Projeto, type Projetos } from '../projetos/projetos.js';
 import type { Receita } from '../receita.js';
 import { resumirFalha } from '../salas/configuracao-da-sala.js';
-import { ErroDeConsulta, type Conta } from '../salas/salas.js';
+import { ErroDeConsulta, type Conta, type FaltaDeVaga } from '../salas/salas.js';
 import { ocultarSegredos } from '../seguranca/ocultar.js';
 import { ETAPA_DO_ESPACO, type ResultadoDaProva } from './prova.js';
 import { conferirResposta, ErroDePreparo } from './resposta.js';
@@ -70,8 +70,8 @@ export interface DependenciasDosPreparos {
   vm: Pick<VmDoPreparo, 'criar' | 'criarDaImagem' | 'ligar' | 'desligar' | 'remover' | 'listar'>;
   trocas: Pick<Trocas, 'naVez' | 'trocar' | 'emAndamento'>;
   provar: (projeto: Projeto, entrega: Entrega, desistir: AbortSignal, aoAvancar: (mensagem: string) => void) => Promise<ResultadoDaProva>;
-  /** Uma vaga das de sala, com `gravar` sob a trava delas. Sem vaga, `false` ou o que falta para haver uma. */
-  reservarVaga: (projetoId: string, gravar: (banco: Banco) => Promise<boolean>) => Promise<boolean | string>;
+  /** Uma vaga das de sala, com `gravar` sob a trava delas. Sem vaga, o que falta para haver uma. */
+  reservarVaga: (projetoId: string, gravar: (banco: Banco) => Promise<boolean>) => Promise<boolean | FaltaDeVaga>;
   cliente: (id: string, host: string) => ClienteDoPreparo;
   portao: {
     manter: (id: string, host: string) => void;
@@ -108,6 +108,7 @@ interface Linha {
   posicao: number | null;
 }
 
+type Espera = 'espera-a-vaga' | 'espera-a-propria-vm';
 type Causa = 'cancelado' | 'tempo' | 'parada';
 class Desistencia extends Error {
   constructor(readonly causa: Causa) {
@@ -363,25 +364,27 @@ export class Preparos {
     await this.encerrarAsVencidas();
     if (this.parou) return 0;
     const fila = await this.lerLinhas(`estado = 'na-fila' ORDER BY na_fila_desde, id`, []);
-    // O primeiro que puder: a VM que não sai segura só o projeto dela.
     for (const linha of fila) {
-      if (this.parou || await this.tentar(linha)) return 0;
+      if (this.parou) return 0;
+      const tentativa = await this.tentar(linha);
+      if (tentativa === 'saiu-da-fila') return 0;
+      // Quem espera uma vaga continua na frente. A VM que não sai segura só o projeto dela.
+      if (tentativa === 'espera-a-vaga') break;
     }
     return fila.length > 0 ? this.prazos.filaMs : this.prazos.ociosoMs;
   }
 
-  /** Devolve `false` se ele continua na fila. */
-  private async tentar(linha: Linha): Promise<boolean> {
+  private async tentar(linha: Linha): Promise<'saiu-da-fila' | Espera> {
     if (!(await this.d.projetos.obter(linha.projetoId))?.ativo) {
       await this.cancelar(linha.projetoId);
-      return true;
+      return 'saiu-da-fila';
     }
 
     const parada = new AbortController();
     this.atual = { projetoId: linha.projetoId, id: linha.id, parada };
     try {
       const daVez = await this.reservar(linha);
-      if (!daVez) return false;
+      if (typeof daVez === 'string') return daVez;
       this.andamentos.set(linha.id, 'começando');
       await this.levar(daVez.linha, daVez.projeto, parada);
     } finally {
@@ -389,14 +392,14 @@ export class Preparos {
     }
     this.andamentos.delete(linha.id);
     this.limparEmSegundoPlano(); // a VM que não desligou, ou não saiu
-    return true;
+    return 'saiu-da-fila';
   }
 
   /**
    * O preparo novo é do projeto de agora, que pode ter mudado na fila. A conversa que continua fica com o modelo em que começou.
    * Se não der, `andamento` diz o que se espera.
    */
-  private async reservar(linha: Linha): Promise<{ linha: Linha; projeto: Projeto } | undefined> {
+  private async reservar(linha: Linha): Promise<{ linha: Linha; projeto: Projeto } | Espera> {
     const { id, projetoId, tipo } = linha;
     let ocupado: string | undefined;
     let daVez: { linha: Linha; projeto: Projeto } | undefined;
@@ -404,7 +407,7 @@ export class Preparos {
       const reservou = await this.d.reservarVaga(projetoId, async (banco) => {
         // Sob a trava das vagas: o comando que pegar a vez do projeto depois disto já encontra este preparo gravado.
         [ocupado] = await this.d.trocas.emAndamento(banco);
-        const projeto = await this.d.projetos.obter(projetoId);
+        const projeto = await this.d.projetos.obter(projetoId, banco);
         if (ocupado !== undefined || !projeto?.ativo) return false;
         const { repositorio, branch, modelo, tetoDoPreparoUsd = this.d.limites.tetoUsd } = projeto;
         daVez = linha.pergunta !== null ? { linha, projeto: { ...projeto, modelo: linha.modelo } }
@@ -416,13 +419,13 @@ export class Preparos {
           [id, tipo === 'estudo' ? 'estudando' : 'explorando', daVez.linha.repositorio, daVez.linha.branch, daVez.linha.modelo, daVez.linha.tetoUsd],
         )).length > 0;
       });
-      if (reservou === true) return daVez;
+      if (reservou === true) return daVez!;
       this.atual!.comVaga = false;
       this.limparEmSegundoPlano(); // a VM anterior deste projeto pode ser o que falta sair, e a limpeza pula a de quem tem vaga
       [ocupado] = ocupado === undefined ? await this.d.trocas.emAndamento(this.d.banco) : [ocupado];
       this.andamentos.set(id, ocupado !== undefined ? `esperando o \`npm run imagem-base\` de ${ocupado} terminar`
-        : reservou || 'esperando uma vaga entre as salas ativas');
-      return undefined;
+        : reservou ? reservou.motivo : 'esperando uma vaga entre as salas ativas');
+      return ocupado === undefined && reservou && reservou.soDesteProjeto ? 'espera-a-propria-vm' : 'espera-a-vaga';
     } catch (erro) {
       this.andamentos.set(id, erro instanceof ErroDeConsulta ? 'esperando o Incus responder' : 'a vaga não pôde ser reservada, e a plataforma vai tentar de novo');
       throw erro;

@@ -26,7 +26,7 @@ describe('a resposta ao agente', () => {
 
   it.each([
     'A tela de senha é /conta/senha', 'a tela de senha é TrocarSenha.tsx', 'A tela de senha é src/telas/conta/TrocarSenha2.tsx.', 'O token é renovado.',
-    'A aplicação de recuperação de senha é separada', 'A senha é configurável.', 'password: string', 'password: string | null', 'senha: varchar(255)', '{ token: string; }',
+    'A aplicação de recuperação de senha é separada', 'A senha é configurável.', 'password: string', 'password: string | null', 'senha: varchar(255)', 'password: string[]', 'password: string?', 'password: string|null, no modelo', '{ token: string; }',
     `Use a imagem php@sha256:${'0123456789abcdef'.repeat(4)}`, `token: sha256:${'0123456789abcdef'.repeat(4)}`, 'senha: /conta/senha',
   ])('passa, mesmo falando de senha: %s', (texto) => {
     expect(conferirResposta(texto, [])).toBe(texto);
@@ -43,6 +43,8 @@ describe('a resposta ao agente', () => {
     ['em prosa', 'a senha é ', 'Abc12345!'], ['em prosa, com mais palavras', 'A senha do usuário admin é ', 'Abc12345!'], ['em prosa, só letras', 'a senha é ', 'segredoforte'],
     ['em prosa, entre aspas', 'A senha é "', 'girassol"'], ['com hífens', '', longa(40).replace(/(.{9})./g, '$1-')], ['hexadecimal', '', '9f8e7d6c'.repeat(4)],
     ['entre aspas, como particípio', 'A senha é "', 'renovado"'], ['com cara de arquivo', 'a senha é ', 'Abc123.x9!'], ['um tipo com mais', 'password: ', 'string2026'],
+    ['um tipo com símbolo e número', 'senha: ', 'Password@123'], ['um tipo com símbolo', 'password: ', 'password!'], ['outro', 'senha: ', 'Hidden#2024'],
+    ['palavra comum com número', 'senha: ', 'padrao123'], ['outra', 'senha: ', 'mesmo2024'],
     ['um resumo falso', 'token: sha256:', 'segredo123'], ['com barra', 'a senha é ', 'Ab3/xY9!q'],
     ['numa consulta', 'https://exemplo.invalid/x?token=', 'abcdefgh'],
   ])('recusa, sem citar o que veio: %s', (_qual, inicio, resto) => {

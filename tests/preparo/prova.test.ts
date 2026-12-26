@@ -26,6 +26,7 @@ let pasta: string;
 let interceptar: (argumentos: string[]) => Resultado | undefined;
 let incus: ReturnType<typeof incusFalso>;
 let servico: ServicoFalso;
+let ocultarDaVm: ((texto: string) => string) | undefined;
 let desistencia: AbortController;
 let extras: Partial<DependenciasDaProva>;
 let enderecos: string[];
@@ -87,7 +88,7 @@ function fazer(entrega: { receita?: Receita; mudanca?: MudancaDeTeste | undefine
   return provar({
     incus: incus.cliente, obterCodigo, empacotarAgente: async (destino) => writeFileSync(destino, 'agente'),
     segredosDeTeste: async () => ({ SENHA: SEGREDO }), verificarProntidao: async () => 200,
-    servico: (host) => (enderecos.push(host), servico),
+    servico: (host, _token, ocultar) => (enderecos.push(host), (ocultarDaVm = ocultar), servico),
     prazos: { intervaloMs: 1, paginasMs: 20, textoMs: 20, remocaoMs: 50 }, ...extras,
   }, projeto, { receita, mudanca, ...entrega }, desistencia.signal);
 }
@@ -108,6 +109,7 @@ async function reprovar(etapa: string, motivo: RegExp | string, entrega?: Parame
 
 it('a que passa deixa só a candidata, e conta os tempos', async () => {
   const resultado = await fazer();
+  expect(ocultarDaVm!(`a ${SEGREDO} ${usuarios[0]!.senha}`)).toBe('a *** ***');
   expect(resultado).toEqual({ passou: true, versao: incus.instancias.get('api-nova-x')!.config!['user.api.imagem'], temposMs: expect.any(Object) });
   expect(Object.keys((resultado as { temposMs: object }).temposMs)).toEqual(['imagem', 'sala', 'paginas', 'publicar', 'desfazer']);
   expect(nomes()).toEqual(['api-base-x', 'api-nova-x', 'sala-x-0a1b2c3d']);

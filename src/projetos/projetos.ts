@@ -161,8 +161,8 @@ export class Projetos {
     });
   }
 
-  async obter(id: string): Promise<Projeto | undefined> {
-    const linha = await this.ler(id);
+  async obter(id: string, banco = this.banco): Promise<Projeto | undefined> {
+    const linha = await this.ler(id, banco);
     return linha && paraProjeto(linha);
   }
 

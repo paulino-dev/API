@@ -6,7 +6,9 @@ export const CHAVES_INVENTADAS: [qual: string, chave: string][] = [
   ['AWS', `AK${'IA'}${corpo(16, 'ABCDEFGHJKMNPQRST234567')}`], ['AWS, temporária', `AS${'IA'}${corpo(16, 'ABCDEFGHJKMNPQRST234567')}`],
   ['GitLab', `glp${'at'}-${corpo(20)}`], ['npm', `np${'m'}_${corpo(36)}`], ['Stripe', `sk_${'live'}_${corpo(24)}`], ['Stripe, de teste', `rk_${'test'}_${corpo(24)}`],
   ['webhook da Stripe', `whs${'ec'}_${corpo(32)}`], ['OpenAI', `sk-${'proj'}-${corpo(40)}`], ['OpenAI, a antiga', `sk-${corpo(48)}`],
-  ['Slack', `xox${'b'}-1234567890-${corpo(24)}`], ['Google', `AI${'za'}${corpo(35)}`], ['Google, a do cliente', `GOC${'SPX'}-${corpo(28)}`],
+  ['OpenAI, de serviço', `sk-${'svcacct'}-${corpo(60)}`], ['OpenAI, de administração', `sk-${'admin'}-${corpo(60)}`],
+  ['Slack, do aplicativo', `xap${'p'}-1-A0${corpo(9)}-1234567890-${corpo(40)}`], ['Slack, do navegador', `xox${'c'}-1234567890-${corpo(40)}`],
+  ['Slack, do cookie', `xox${'d'}-${corpo(20)}%2B${corpo(20)}%3D`], ['Slack', `xox${'b'}-1234567890-${corpo(24)}`], ['Google', `AI${'za'}${corpo(35)}`], ['Google, a do cliente', `GOC${'SPX'}-${corpo(28)}`],
   ['SendGrid', `S${'G'}.${corpo(22)}.${corpo(43)}`], ['JWT', `ey${'J'}${corpo(20)}.ey${'J'}${corpo(20)}.${corpo(20)}`],
 ];
 
@@ -23,6 +25,6 @@ export const TEXTOS_TECNICOS: [de: string, texto: string][] = [
   ['.NET', 'O namespace SG.Utilities.Collections.Generic e ConnectionStrings__DefaultConnection vêm do Microsoft.EntityFrameworkCore.SqlServer.'],
   ['variáveis', 'GITHUB_PAT_TOKEN, github_pat_token, GHP_USER e GHS_LIST_NAME são nomes; ASIAPACIFICSOUTHEAST e ASIAPACIFICO são regiões.'],
   ['Docker', `A imagem é mcr.exemplo.invalid/dotnet/sdk@sha256:${HEX.repeat(4)}.`],
-  ['outros nomes', 'O serviço disk-ant-build usa glpat-exemplo, xoxo-abracos, AIzawaConfiguration e GOCSPX-nome.'],
+  ['outros nomes', 'O serviço disk-ant-build usa sk-admin-dashboard-sidebar-navigation-component, xapp-exemplo, glpat-exemplo, xoxo-abracos, AIzawaConfiguration e GOCSPX-nome.'],
   ['menção', 'O arquivo começa com BEGIN PRIVATE KEY, e o Git está no commit ' + 'ab12cd34'.repeat(5) + '.'],
 ];

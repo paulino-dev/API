@@ -26,7 +26,7 @@ export interface DependenciasDaProva {
   empacotarAgente: (destino: string) => Promise<void>;
   segredosDeTeste: (projetoId: string) => Promise<Record<string, string>>;
   verificarProntidao: DependenciasDoGerente['verificarProntidao'];
-  servico: (host: string, token: string) => ServicoDaProva;
+  servico: (host: string, token: string, ocultar: (texto: string) => string) => ServicoDaProva;
   conferirReceita?: (projetoId: string, receita: Receita) => Promise<void>; // lança pelo que impediria guardá-la
   aoAvancar?: (mensagem: string) => void;
   prazos?: { intervaloMs?: number; paginasMs?: number; textoMs?: number; remocaoMs?: number };
@@ -73,6 +73,7 @@ export async function provar(
     return feito;
   }
 
+  const ocultar = (texto: string) => ocultarSegredos(texto, protegidos(segredos), senhas);
   const apagar = (nome: string, marca: string, valor?: string) =>
     removerInsistindo(d.incus, nome, marca, { valor, prazoMs: prazos.remocaoMs, intervaloMs: prazos.intervaloMs }).catch((erro: unknown) => {
       console.error('A VM %s não pôde ser apagada, e sai no próximo preparo ou na próxima subida: %s', nome, resumirFalha(erro));
@@ -92,7 +93,7 @@ export async function provar(
     });
 
     const token = randomBytes(32).toString('hex');
-    const servicoEm = (host: string) => d.servico(host, token).comDesistencia(desistir);
+    const servicoEm = (host: string) => d.servico(host, token, ocultar).comDesistencia(desistir);
     const daProva = gerente = criarGerente(d, receita, token, servicoEm);
     aoAvancar('abrindo a VM de prova');
     const host = await medir('sala', () => montar(daProva, projeto, id, prazos.intervaloMs ?? INTERVALO_MS, desistir));
@@ -106,7 +107,7 @@ export async function provar(
     if (desistir.aborted) return { passou: false, etapa, motivo: INTERROMPIDA };
     const mensagem = erro instanceof Error ? erro.message : String(erro);
     if (erro instanceof ErroDeEspaco) etapa = ETAPA_DO_ESPACO;
-    return { passou: false, etapa, motivo: resumirFalha(ocultarSegredos(mensagem, protegidos(segredos), senhas)) };
+    return { passou: false, etapa, motivo: resumirFalha(ocultar(mensagem)) };
   } finally {
     await removerProva();
   }

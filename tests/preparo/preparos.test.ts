@@ -617,14 +617,14 @@ describe('sobras e comandos', () => {
   });
 
   it('o motivo da espera é o que quem dá a vaga disse', async () => {
-    const m = montar([], { reservarVaga: async () => 'esperando sair a VM que sobrou de horta' });
+    const m = montar([], { reservarVaga: async () => ({ motivo: 'esperando sair a VM que sobrou de horta' }) });
     await comecar(m);
     await vi.waitFor(async () => expect((await m.preparos.doProjeto('loja'))?.andamento).toBe('esperando sair a VM que sobrou de horta'));
   });
 
   /** Como nas salas: não há vaga enquanto uma VM ligada do mesmo projeto estiver lá. */
   const comAVmFora = (vms: Map<string, boolean>): DependenciasDosPreparos['reservarVaga'] => async (projetoId, gravar) => (
-    [...vms].some(([nome, ligada]) => ligada && nome.startsWith(`${projetoId}/`)) ? 'esperando sair a VM anterior' : banco.transacao(gravar));
+    [...vms].some(([nome, ligada]) => ligada && nome.startsWith(`${projetoId}/`)) ? { motivo: 'esperando sair a VM anterior', soDesteProjeto: true } : banco.transacao(gravar));
 
   it('o novo pedido só cria a VM depois de a do anterior sair', async () => {
     const vms = new Map<string, boolean>();
@@ -654,6 +654,36 @@ describe('sobras e comandos', () => {
     await m.preparos.pedir('horta', 'completo');
     await m.ate('explorando', 'horta');
     expect(await m.preparos.doProjeto('loja')).toMatchObject({ estado: 'na-fila', andamento: 'esperando sair a VM anterior' });
+  });
+
+  it.each(['vaga', 'comando'])('sem %s, quem está na frente continua na frente', async (falta) => {
+    const procuradas: string[] = [];
+    const m = montar([{ preso: true }], {
+      async reservarVaga(projetoId, gravar) {
+        procuradas.push(projetoId);
+        if (falta === 'comando') return banco.transacao(gravar);
+        return projetoId === 'loja' ? { motivo: 'esperando uma vaga' } : banco.transacao(gravar); // liberada logo depois
+      },
+    });
+    if (falta === 'comando') depsDe(m).trocas.emAndamento = async () => (procuradas.at(-1) === 'loja' ? ['outro'] : []);
+    await comecar(m);
+    await m.preparos.pedir('horta', 'completo');
+    await vi.waitFor(() => expect(procuradas.length).toBeGreaterThan(4));
+    expect(new Set(procuradas)).toEqual(new Set(['loja']));
+  });
+
+  it('sob a trava das vagas, o projeto é lido na conexão dela', async () => {
+    let naTrava = false;
+    const foraDela: string[] = [];
+    const vigiado: Banco = { ...banco, consultar: async (sql, parametros) => { if (naTrava && sql.includes('FROM projetos')) foraDela.push(sql); return banco.consultar(sql, parametros); } };
+    const m = montar([{ preso: true }], {
+      banco: vigiado, projetos: new Projetos(vigiado, criarCifra(randomBytes(32)), raiz),
+      reservarVaga: (_id, gravar) => banco.transacao(async (dentro) => { naTrava = true; return gravar(dentro).finally(() => { naTrava = false; }); }),
+    });
+    depsDe(m).projetos.chaves = async () => CHAVES;
+    await comecar(m);
+    await m.ate('explorando');
+    expect(foraDela).toEqual([]);
   });
 
   it('a resposta que chega com a VM da conversa ainda ligada espera ela desligar, e continua', async () => {

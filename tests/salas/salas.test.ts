@@ -297,7 +297,7 @@ describe('capacidade', () => {
     it('a reserva dele só acontece com vaga, e uma sala ao mesmo tempo não a toma', async () => {
       await inserirPreparo('0000000f', 'na-fila');
       const cheia = montar(comEstados({ estado: 'pronta' }), { ativas: 1 }).salas;
-      expect(await cheia.reservarPreparo('demo', comecar('0000000f'))).toBe('esperando uma vaga entre as salas ativas');
+      expect(await cheia.reservarPreparo('demo', comecar('0000000f'))).toEqual({ motivo: 'esperando uma vaga entre as salas ativas' });
       const { salas } = montar(new GerenteFalso(), { ativas: 1 });
       const [reservou, abriu] = await Promise.allSettled([salas.reservarPreparo('demo', comecar('0000000f')), salas.abrir(ana, 'demo')]);
       expect([reservou.status === 'fulfilled' && reservou.value, abriu.status === 'fulfilled'].filter(Boolean)).toHaveLength(1);
@@ -307,11 +307,11 @@ describe('capacidade', () => {
       await inserirPreparo('0000000f', 'na-fila');
       const gerente = new GerenteFalso();
       gerente.ocupantesSemSala = ['preparo:demo-b'];
-      expect(await montar(gerente, { ativas: 1 }).salas.reservarPreparo('demo', comecar('0000000f'))).toMatch(/vaga.*sobr.*demo-b/);
+      expect(await montar(gerente, { ativas: 1 }).salas.reservarPreparo('demo', comecar('0000000f'))).toEqual({ motivo: expect.stringMatching(/vaga.*sobr.*demo-b/) });
       expect(await montar(gerente, { ativas: 2 }).salas.reservarPreparo('demo', comecar('0000000f'))).toBe(true);
       await banco.consultar(`UPDATE preparos SET estado = 'na-fila'`);
       gerente.ocupantesSemSala = ['preparo:demo'];
-      expect(await montar(gerente, { ativas: 3 }).salas.reservarPreparo('demo', comecar('0000000f'))).toMatch(/sair a VM.*deste projeto/);
+      expect(await montar(gerente, { ativas: 3 }).salas.reservarPreparo('demo', comecar('0000000f'))).toEqual({ motivo: expect.stringMatching(/sair a VM.*deste projeto/), soDesteProjeto: true });
       gerente.ocupantesSemSala = [];
       expect(await montar(gerente, { ativas: 1 }).salas.reservarPreparo('demo', comecar('0000000f'))).toBe(true);
     });
