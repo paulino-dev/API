@@ -1,11 +1,11 @@
-import { rm } from 'node:fs/promises';
+import { chmod, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { comPastaTemporaria } from '../pasta-temporaria.js';
 import type { Receita } from '../receita.js';
 import { AMBIENTE_DA_APLICACAO, enviarAmbienteDaAplicacao } from './ambiente-da-aplicacao.js';
-import { PACOTE_DO_AGENTE, PASTA_DE_DADOS_DO_AGENTE, PASTA_DO_AGENTE, PASTA_DOS_NAVEGADORES } from './agente.js';
+import { PACOTE_DO_AGENTE, PASTA_DE_DADOS_DO_AGENTE, PASTA_DO_AGENTE, PASTA_DO_NODE, PASTA_DOS_NAVEGADORES } from './agente.js';
 import type { CodigoObtido } from './codigo.js';
-import { USUARIO_DA_SALA, type ClienteIncus, type InstanciaIncus } from './incus.js';
+import { ErroDoIncus, USUARIO_DA_SALA, type ClienteIncus, type InstanciaIncus } from './incus.js';
 
 export const SNAPSHOT_PRONTO = 'pronta';
 
@@ -25,22 +25,79 @@ export function comandoDeExtracao(destino: string, dono: string): string {
   );
 }
 
+const AJUSTE_NA_VM = '/srv/ajuste.patch';
+const NAO_SE_APLICA = 'ajuste-nao-se-aplica';
+
+// Se o ajuste da receita veio, cria sobre `$commit` um commit com ele, e deixa em `$inicio` o commit em que a sala começa.
+// Num índice à parte, o ajuste entra inteiro ou não entra, e o git recusa o que sairia do projeto, por `../` ou por um
+// atalho, e o que mexeria no `.git`.
+const CRIAR_AJUSTE = [
+  'inicio=$commit',
+  `if [ -f ${AJUSTE_NA_VM} ]; then`,
+  '  export GIT_INDEX_FILE=$(mktemp -u)',
+  `  trap 'rm -f "$GIT_INDEX_FILE"' EXIT`,
+  '  git read-tree "$commit"',
+  `  git apply --cached --whitespace=nowarn ${AJUSTE_NA_VM} || { echo ${NAO_SE_APLICA} >&2; exit 1; }`,
+  '  arvore=$(git write-tree)',
+  '  inicio=$(git -c user.name=sala -c user.email=sala@sala.invalid commit-tree "$arvore" -p "$commit" -m "Ajuste para rodar na sala")',
+  '  rm -f "$GIT_INDEX_FILE"',
+  '  unset GIT_INDEX_FILE',
+  'fi',
+];
+
+/** Na construção da imagem, para o aquecimento já compilar o código com o ajuste. */
+export const COMANDO_DO_AJUSTE = [
+  'set -e',
+  `cd ${PASTA_DO_PROJETO}`,
+  'commit=$(git rev-parse HEAD)',
+  ...CRIAR_AJUSTE,
+  'git update-index -q --refresh || true',
+  'git reset -q --hard "$inicio"',
+].join('\n');
+
+/** Deixa o ajuste onde o comando que o aplica o espera. O arquivo local não sobra. */
+export async function enviarAjuste(
+  incus: ClienteIncus, nome: string, ajuste: string, passo: (acao: () => Promise<unknown>) => Promise<unknown> = (acao) => acao(),
+): Promise<void> {
+  await comPastaTemporaria('api-ajuste-', async (pasta) => {
+    const arquivo = join(pasta, 'ajuste.patch');
+    await writeFile(arquivo, ajuste);
+    await chmod(arquivo, 0o644); // quem o lê na VM é outro usuário
+    await passo(() => incus.enviarArquivo(nome, arquivo, AJUSTE_NA_VM));
+  });
+}
+
+export const REMOCAO_DA_CHEGADA = `rm -rf ${PASTA_DA_CHEGADA}`;
+export const REMOCAO_COM_O_AJUSTE = `${REMOCAO_DA_CHEGADA} ${AJUSTE_NA_VM}`;
+
+/** O erro do git sozinho não diz a quem abre a sala o que fazer. */
+export function explicarAjuste(erro: unknown): unknown {
+  const detalhe = erro instanceof ErroDoIncus ? erro.resultado.erro : undefined;
+  if (!detalhe?.includes(NAO_SE_APLICA)) return erro;
+  return new Error(
+    'O ajuste que faz o projeto rodar na sala não se aplica mais ao código do repositório, que mudou. Prepare o projeto de novo.\n' +
+      detalhe.replace(NAO_SE_APLICA, '').trim(),
+  );
+}
+
 // Roda como sala, com o código novo em `chegada`. Só os arquivos que mudaram ganham data nova, e a
 // compilação da imagem é aproveitada.
 export const COMANDO_DE_ATUALIZACAO = [
   'set -e',
   `commit=$(git -C ${PASTA_DA_CHEGADA}/projeto rev-parse HEAD)`,
   `git -C ${PASTA_DO_PROJETO} fetch -q --no-tags ${PASTA_DA_CHEGADA}/projeto HEAD`,
+  `cd ${PASTA_DO_PROJETO}`,
+  ...CRIAR_AJUSTE,
   `for pasta in ${PASTA_DO_PROJETO} ${PASTA_DO_RASCUNHO}; do`,
   // Depois de extrair o pacote, o índice está defasado, e o `reset` regravaria até o que não mudou.
   '  git -C "$pasta" update-index -q --refresh',
-  '  git -C "$pasta" reset -q --hard "$commit"',
+  '  git -C "$pasta" reset -q --hard "$inicio"',
   // Sem `-x`, para manter o que o git ignora, como `bin` e `obj`.
   '  git -C "$pasta" clean -qfd',
   'done',
   // De onde sai a branch da sala, e até onde o "desfazer" pode voltar.
   `git -C ${PASTA_DO_PROJETO} update-ref refs/sala/origem "$commit"`,
-  `git -C ${PASTA_DO_PROJETO} update-ref refs/sala/inicio "$commit"`,
+  `git -C ${PASTA_DO_PROJETO} update-ref refs/sala/inicio "$inicio"`,
 ].join('\n');
 
 // Sem `machine-id`, cada clone gera o seu; com o mesmo, todos pediriam o mesmo endereço à rede.
@@ -53,9 +110,30 @@ const REGISTRO_EM_MEMORIA =
   "printf '%s\\n' '[Journal]' 'Storage=volatile' 'RuntimeMaxUse=64M' 'RateLimitIntervalSec=0' " +
   '> /etc/systemd/journald.conf.d/sala.conf';
 
-// Por padrão, o git não espera os objetos chegarem ao disco, e numa queda da VM um deles pode ficar vazio. Isto não salva o
-// commit dos últimos segundos: nas medições, ele se perdeu do mesmo jeito (docs/medicoes/fatia-3.md).
-const COMMIT_NO_DISCO = 'git config --system core.fsync committed';
+const VERSAO_DO_NODE = 'v24.24.0';
+const REGRA_DO_REINICIO = 'sala ALL=(root) NOPASSWD: /usr/bin/systemctl restart api-app';
+
+/**
+ * O que toda sala precisa, seja qual for a tecnologia do projeto: roda como root, antes do preparo da receita. Pode rodar de
+ * novo, sem efeito.
+ */
+export const PREPARO_COMUM = [
+  `id -u ${USUARIO_DA_SALA.nome} >/dev/null 2>&1 || useradd -m -u ${USUARIO_DA_SALA.uid} -s /bin/bash ${USUARIO_DA_SALA.nome}`,
+  'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y git curl ca-certificates sudo xz-utils',
+  // Fora do PATH: se o projeto usa Node, a versão é ele quem escolhe.
+  `[ "$(${PASTA_DO_NODE}/bin/node --version 2>/dev/null)" = ${VERSAO_DO_NODE} ] || { ` +
+    `nome=node-${VERSAO_DO_NODE}-linux-x64.tar.xz && origem=https://nodejs.org/dist/${VERSAO_DO_NODE} && pasta=$(mktemp -d) && cd "$pasta" && ` +
+    'curl -fsSLO "$origem/$nome" && curl -fsSLO "$origem/SHASUMS256.txt" && grep " $nome$" SHASUMS256.txt | sha256sum -c - && ' +
+    `rm -rf ${PASTA_DO_NODE} && mkdir -p ${PASTA_DO_NODE} && tar -xJf "$nome" -C ${PASTA_DO_NODE} --strip-components=1 && cd / && rm -rf "$pasta"; }`,
+  `usermod -aG systemd-journal ${USUARIO_DA_SALA.nome}`, // o agente lê o registro da aplicação
+  `regra=$(mktemp) && echo '${REGRA_DO_REINICIO}' > "$regra" && visudo -cf "$regra" && ` +
+    'install -m 440 "$regra" /etc/sudoers.d/api-app && rm "$regra"',
+  // Por padrão, o git não espera os objetos chegarem ao disco, e numa queda da VM um deles pode ficar vazio. Isto não salva o
+  // commit dos últimos segundos: nas medições, ele se perdeu do mesmo jeito (docs/medicoes/fatia-3.md).
+  'git config --system core.fsync committed',
+];
+
+const COM_O_NODE = `PATH=${PASTA_DO_NODE}/bin:$PATH`;
 
 const PREFIXO_DA_IMAGEM = 'api-base-';
 
@@ -89,15 +167,15 @@ export async function construirImagemBase(
   aoAvancar('aguardando o agente da VM');
   await incus.aguardarAgente(nome, LIMITE_DO_AGENTE_MS);
 
-  aoAvancar(`criando o usuário ${USUARIO_DA_SALA.nome}`);
-  await incus.executarComSucesso(nome, `useradd -m -u ${USUARIO_DA_SALA.uid} -s /bin/bash ${USUARIO_DA_SALA.nome}`);
+  for (const [indice, comando] of PREPARO_COMUM.entries()) {
+    aoAvancar(`preparando a VM, ${indice + 1} de ${PREPARO_COMUM.length}`);
+    await incus.executarComSucesso(nome, comando);
+  }
   for (const [indice, comando] of receita.preparo.entries()) {
     aoAvancar(`executando o preparo ${indice + 1} de ${receita.preparo.length}`);
     await incus.executarComSucesso(nome, comando);
   }
 
-  aoAvancar('configurando o git da VM');
-  await incus.executarComSucesso(nome, COMMIT_NO_DISCO); // depois do preparo, que instala o git
   await prepararCodigo(incus, nome, receita, obterCodigo, aoAvancar, segredos);
   await prepararAgente(incus, nome, empacotarAgente, aoAvancar);
 
@@ -137,6 +215,12 @@ async function prepararCodigo(
   }
   await incus.executarComSucesso(nome, comandoDeExtracao('/srv', PASTA_DO_PROJETO));
 
+  if (receita.ajuste) {
+    aoAvancar('aplicando o ajuste da receita');
+    await enviarAjuste(incus, nome, receita.ajuste);
+    await incus.executarComSucesso(nome, COMANDO_DO_AJUSTE, comoSala).catch((erro: unknown) => { throw explicarAjuste(erro); });
+    await incus.executarComSucesso(nome, `rm -f ${AJUSTE_NA_VM}`);
+  }
   aoAvancar('criando o rascunho');
   await incus.executarComSucesso(
     nome,
@@ -173,11 +257,11 @@ async function prepararAgente(
   await incus.executarComSucesso(nome, `tar -xzf ${PACOTE_DO_AGENTE} --no-same-owner && rm ${PACOTE_DO_AGENTE}`, naPasta);
   aoAvancar('instalando as dependências do agente');
   // As opcionais ficam: uma delas é o executável do SDK.
-  await incus.executarComSucesso(nome, 'npm ci --omit=dev', naPasta);
+  await incus.executarComSucesso(nome, `${COM_O_NODE} npm ci --omit=dev`, naPasta);
   aoAvancar('instalando o navegador do agente');
   await incus.executarComSucesso(
     nome,
-    `PLAYWRIGHT_BROWSERS_PATH=${PASTA_DOS_NAVEGADORES} ` +
+    `${COM_O_NODE} PLAYWRIGHT_BROWSERS_PATH=${PASTA_DOS_NAVEGADORES} ` +
       'node node_modules/playwright-core/cli.js install --with-deps --only-shell chromium',
     naPasta,
   );

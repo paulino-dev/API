@@ -39,6 +39,9 @@ describe('lerDemonstracao', () => {
     ['entrar.caminho', { entrar: { ...entrar, caminho: 'segredo-inventado' }, usuarios }],
     ['entrar.caminho', { entrar: { ...entrar, caminho: '//segredo-inventado' }, usuarios }],
     ['entrar.caminho', { entrar: { ...entrar, caminho: '/\\segredo-inventado' }, usuarios }],
+    // A tela preenche os campos e aperta o botão com o acesso de quem a usa: não pode ser numa página da plataforma.
+    ...['/_plataforma/segredo-inventado', '/x/../_plataforma/', '/%5Fplataforma/x', '/\t/segredo-inventado', '/%'].map(
+      (caminho) => ['entrar.caminho', { entrar: { ...entrar, caminho }, usuarios }] as [string, object]),
     ['entrar.botao', { entrar: { ...entrar, botao: '' }, usuarios }],
     ['usuarios', { entrar, usuarios: [] }],
     ['usuarios', { entrar }],

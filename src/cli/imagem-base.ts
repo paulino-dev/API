@@ -3,7 +3,6 @@ import { abrirBanco } from '../banco/banco.js';
 import { executarProcesso } from '../comando.js';
 import { carregarConfiguracao } from '../config.js';
 import { Projetos } from '../projetos/projetos.js';
-import { lerReceita } from '../receita.js';
 import { empacotarAgente } from '../salas/agente.js';
 import { obterCodigo } from '../salas/codigo.js';
 import { construirImagemBase } from '../salas/imagem-base.js';
@@ -29,7 +28,7 @@ async function obterProjeto(id: string | undefined) {
     const projeto = id === undefined ? undefined : await projetos.obter(id);
     if (projeto) {
       const [chaves, segredos] = [await projetos.chaves(projeto.id, projeto.repositorio), await projetos.segredosDeTeste(projeto.id)];
-      return { projeto, chaves, segredos, pastaDeDados };
+      return { projeto, receita: await projetos.receita(projeto.id), chaves, segredos, pastaDeDados };
     }
     const ids = (await projetos.listar()).map((cadastrado) => cadastrado.id);
     throw new Error([
@@ -44,12 +43,12 @@ async function obterProjeto(id: string | undefined) {
 
 let aEsconder: string[] = [];
 try {
-  const { projeto, chaves, segredos, pastaDeDados } = await obterProjeto(process.argv[2]);
+  const { projeto, receita, chaves, segredos, pastaDeDados } = await obterProjeto(process.argv[2]);
   aEsconder = protegidos(segredos);
   await construirImagemBase(
     new ClienteIncus(executarProcesso),
     projeto.id,
-    lerReceita(projeto.receita),
+    receita,
     () => obterCodigo(executarProcesso, projeto, chaves.github, pastaDeDados),
     (destino) => empacotarAgente(executarProcesso, destino),
     (mensagem) => console.log(`[${tempoDecorrido()}] ${mensagem}`),

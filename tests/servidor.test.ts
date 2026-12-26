@@ -25,6 +25,7 @@ import { Usuarios, type Usuario } from '../src/usuarios/usuarios.js';
 import { abrirSessao, criarEsquemaDeTeste, type EsquemaDeTeste } from './apoio/banco-de-teste.js';
 import { GerenteFalso, novaSala } from './apoio/gerente-falso.js';
 import { criarRaizDeTeste, DADOS } from './apoio/projeto-de-teste.js';
+import { DEMONSTRACAO, TELA_E_API } from './apoio/receitas-de-exemplo.js';
 import { ContasFalsas, ConversaFalsa, pedido as eventoDePedido, subirServico, TOKEN } from './apoio/servico-falso.js';
 
 const ANA = { nome: 'Ana', email: 'ana@exemplo.com', senha: 'senha da ana ção' };
@@ -226,6 +227,23 @@ describe('sem sessão', () => {
     for (const caminho of [DA_SALA, SESSAO]) expect((await pedir(servidor, caminho, { method: 'DELETE', headers: {} })).status).toBe(401);
     expect(gerente.destruidas).toEqual([]);
     expect(gerente.consultas).toBe(0);
+  });
+
+  it('os caminhos e o WebSocket dos processos de apoio passam pelo mesmo acesso', async () => {
+    const recebidos: IncomingMessage[] = [];
+    const api = http.createServer((req, res) => { recebidos.push(req); res.end('api'); });
+    api.on('upgrade', (req, socket) => { recebidos.push(req); socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'); });
+    const { porta } = await escutar(api);
+    const servidor = await subir(new GerenteFalso([novaSala()], { ...(await subirAplicacao()), apoio: [{ porta, caminhos: ['/api'] }] }));
+    const ws = (cookie: string) => trocarBytes(servidor, upgrade('/api/ws', `Cookie: ${cookie}\r\n`));
+    for (const cookie of [INVENTADO, 'a=1']) {
+      expect((await pedir(servidor, '/api/x', { headers: { cookie } })).status).toBe(401);
+      expect(await ws(cookie)).toMatch(/^HTTP\/1\.1 401 /);
+    }
+    expect(recebidos).toEqual([]);
+    expect((await pedir(servidor, '/api/x')).texto).toBe('api');
+    expect(await ws(`${COOKIE}; a=1`)).toMatch(/^HTTP\/1\.1 101 /);
+    expect(recebidos.map(({ url, headers }) => [url, headers.cookie])).toEqual([['/api/x', undefined], ['/api/ws', 'a=1']]);
   });
 
   it('o login do navegador não vale mais', async () => {
@@ -1453,6 +1471,20 @@ describe('usuários de demonstração', () => {
     const sala = JSON.parse((await pedir(servidor, `${API}?sala=${id}`)).texto);
     expect(sala).not.toHaveProperty('comDadosFicticios');
     expect(sala).not.toHaveProperty('comDemonstracao');
+  });
+
+  it('sem o arquivo, valem os que o preparo descobriu', async () => {
+    const id = '33333333';
+    await projetos.guardarReceita('outro', { ...TELA_E_API, demonstracao: DEMONSTRACAO });
+    try {
+      const servidor = await montar({ id, projetoId: 'outro' });
+      expect(JSON.parse((await pedir(servidor, `${API}/demonstracao?sala=${id}`)).texto)).toEqual(DEMONSTRACAO);
+      const { texto } = await pedir(servidor, `${API}?sala=${id}`);
+      expect(JSON.parse(texto)).toMatchObject({ comDemonstracao: true });
+      expect(texto).not.toContain('senha-de-mentira');
+    } finally {
+      await banco.consultar(`UPDATE projetos SET receita_aprendida = NULL, demonstracao_aprendida = NULL WHERE id = 'outro'`);
+    }
   });
 
   it('se o arquivo sumiu, 404, com o motivo só no console', async () => {

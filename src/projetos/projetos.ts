@@ -1,8 +1,9 @@
 import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { join, posix, sep } from 'node:path';
 import type { Tecnologia } from '../../agente/src/protocolo.ts';
+import { formasDe } from '../../agente/src/segredos.ts';
 import type { Banco } from '../banco/banco.js';
-import { lerDemonstracao } from '../demonstracao.js';
+import { lerDemonstracao, type Demonstracao } from '../demonstracao.js';
 import type { Permissao } from '../github/acesso.js';
 import { modeloTemPreco } from '../portao/precos.js';
 import { lerReceita, type Receita } from '../receita.js';
@@ -51,6 +52,7 @@ type Linha = Omit<Projeto, 'dadosFicticios' | 'demonstracao' | 'tetoPorSalaUsd'>
   demonstracao: string | null;
   tetoPorSalaUsd: string;             // o `pg` devolve numeric como texto
 };
+type ReceitaAprendida = { aprendida: unknown; demonstracaoAprendida: string | null };
 type LinhaComChaves = Linha & { github: string | null; anthropic: string | null; permissao: Permissao | null } & SegredosGuardados;
 
 const COLUNAS = `projetos.id, projetos.nome, projetos.repositorio, projetos.branch, projetos.receita, projetos.modelo,
@@ -142,7 +144,7 @@ export class Projetos {
       exigirChaveDoNovo(valores, atual);
       if (valores.receita !== undefined || valores.dados_ficticios) {
         const { dados_ficticios: dadosFicticios = atual.dadosFicticios } = valores;
-        this.conferirComAReceita(valores.receita ?? atual.receita, dadosFicticios);
+        this.conferirComAReceita(valores.receita ?? atual.receita, dadosFicticios, (await this.lerAprendida(id, banco))?.aprendida);
       }
       const [linha] = await banco.consultar<Linha>(
         `UPDATE projetos SET ${colunas.map((coluna, i) => `${coluna} = $${i + 2}`).join(', ')}
@@ -248,6 +250,39 @@ export class Projetos {
     }
     const valores = mudancas === undefined ? {} : { segredos_de_teste: JSON.stringify(segredos), segredos_antigos: JSON.stringify(antigos) };
     return { valores, avisos };
+  }
+
+  /** A que vale para as salas e a imagem base: a que um preparo escreveu ou, sem ela, a do arquivo. Tem senhas de demonstração. */
+  async receita(id: string): Promise<Receita> {
+    const linha = await this.lerAprendida(id);
+    if (!linha) throw naoEncontrado();
+    if (linha.aprendida === null) return this.lerReceita(linha.receita);
+    const demonstracao = this.abrirDemonstracao(id, linha.demonstracaoAprendida);
+    return { ...lerReceita({ dados: linha.aprendida }), ...(demonstracao && { demonstracao }) };
+  }
+
+  /** `dados`: o que o preparo escreveu. É conferido aqui, e nada do que é secreto no projeto pode estar nele. */
+  async guardarReceita(id: string, dados: unknown): Promise<void> {
+    let lida: Receita;
+    try {
+      lida = lerReceita({ dados });
+    } catch (erro) {
+      throw new ErroDeProjeto((erro as Error).message, 'receita');
+    }
+    const { demonstracao, ...receita } = lida;
+    await this.banco.transacao(async (banco) => {
+      if (!(await this.ler(id, banco, 'FOR UPDATE'))) throw naoEncontrado();
+      const { projeto, segredos } = await this.comSegredos(id, banco);
+      const textos = JSON.stringify(lida);
+      // No JSON, as aspas e as barras de um segredo aparecem com escape: é uma das formas dele.
+      if (segredos.some((segredo) => formasDe(segredo).some((forma) => textos.includes(forma)))) {
+        throw new ErroDeProjeto('A receita tem uma chave ou um segredo de teste do projeto, que não podem ficar nela.', 'receita');
+      }
+      conferirDadosFicticios(projeto, receita);
+      await banco.consultar('UPDATE projetos SET receita_aprendida = $2, demonstracao_aprendida = $3 WHERE id = $1', [
+        id, JSON.stringify(receita), demonstracao ? this.cifra.cifrar(JSON.stringify(demonstracao)) : null,
+      ]);
+    });
   }
 
   /** As do projeto. As que a receita informar tomam o lugar das guardadas. */
@@ -385,11 +420,26 @@ export class Projetos {
   }
 
   private lerReceita(caminho: string): Receita {
-    return this.comoErroDoCampo('receita', caminho, lerReceita);
+    return this.comoErroDoCampo('receita', caminho, (arquivo) => lerReceita({ arquivo }));
   }
 
-  private conferirComAReceita(receita: string, dadosFicticios: string | null | undefined): void {
-    conferirDadosFicticios({ receita, ...(dadosFicticios && { dadosFicticios }) }, this.lerReceita(receita));
+  private conferirComAReceita(receita: string, dadosFicticios: string | null | undefined, aprendida?: unknown): void {
+    const doArquivo = this.lerReceita(receita);
+    conferirDadosFicticios({ receita, ...(dadosFicticios && { dadosFicticios }) }, aprendida ? lerReceita({ dados: aprendida }) : doArquivo);
+  }
+
+  private async lerAprendida(id: string, banco = this.banco): Promise<ReceitaAprendida & { receita: string } | undefined> {
+    const [linha] = await banco.consultar<ReceitaAprendida & { receita: string }>(
+      `SELECT receita, receita_aprendida AS aprendida, demonstracao_aprendida AS "demonstracaoAprendida" FROM projetos WHERE id = $1`, [id],
+    );
+    return linha;
+  }
+
+  private abrirDemonstracao(id: string, cifrada: string | null): Demonstracao | undefined {
+    if (cifrada === null) return undefined;
+    const aberta = tentarDecifrar(this.cifra, cifrada);
+    if (aberta === undefined) console.warn(`Aviso: os usuários de demonstração do projeto "${id}" não puderam ser decifrados. Prepare-o de novo.`);
+    return aberta === undefined ? undefined : JSON.parse(aberta) as Demonstracao;
   }
 
   /** As mensagens de quem lê citam o arquivo e o campo dele, nunca o conteúdo. O caminho volta a ser o cadastrado. */

@@ -1,18 +1,23 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { executar as executarNoShell } from '../../agente/src/aplicacao.ts';
+import { Publicador } from '../../agente/src/publicacao.ts';
 import { executarProcesso } from '../../src/comando.js';
 import type { Resultado } from '../../src/comando.js';
 import type { Receita } from '../../src/receita.js';
 import {
   COMANDO_DE_ATUALIZACAO,
+  COMANDO_DO_AJUSTE,
   construirImagemBase,
   nomeDaImagemBase,
+  PREPARO_COMUM,
   SNAPSHOT_PRONTO,
 } from '../../src/salas/imagem-base.js';
 import { montarAmbienteDaAplicacao } from '../../src/salas/ambiente-da-aplicacao.js';
 import { ClienteIncus, ErroDoIncus } from '../../src/salas/incus.js';
+import { AJUSTE } from '../apoio/receitas-de-exemplo.js';
 import { CONSULTA, executorFalso, listagem, sucesso } from '../apoio/executor-falso.js';
 
 const receita: Receita = {
@@ -70,11 +75,10 @@ afterEach(() => rmSync(pasta, { recursive: true, force: true }));
 const sequencia = () => [
   CONSULTA,
   ...ATE_O_AGENTE,
-  comoRoot('useradd -m -u 1500 -s /bin/bash sala'),
+  ...PREPARO_COMUM.map(comoRoot),
   comoRoot('apt-get update'),
   comoRoot('instalar-sdk'),
   comoRoot('baixar-banco'),
-  comoRoot('git config --system core.fsync committed'),
   comoRoot('install -d -o sala -g sala /srv/projeto /srv/rascunho'),
   ['file', 'push', pacote, 'api-base-x/tmp/projeto.tar.gz'],
   comoRoot('tar -xzf /tmp/projeto.tar.gz -C /srv && chown -R sala:sala /srv/projeto && rm /tmp/projeto.tar.gz'),
@@ -88,9 +92,9 @@ const sequencia = () => [
   comoRoot('rm -rf /srv/agente && install -d -m 755 -o root -g root /srv/agente'),
   ['file', 'push', pacoteDoAgente, 'api-base-x/srv/agente/agente.tar.gz'],
   noAgente('tar -xzf agente.tar.gz --no-same-owner && rm agente.tar.gz'),
-  noAgente('npm ci --omit=dev'),
+  noAgente('PATH=/usr/local/node/bin:$PATH npm ci --omit=dev'),
   noAgente(
-    'PLAYWRIGHT_BROWSERS_PATH=/srv/navegadores node node_modules/playwright-core/cli.js install --with-deps --only-shell chromium',
+    'PATH=/usr/local/node/bin:$PATH PLAYWRIGHT_BROWSERS_PATH=/srv/navegadores node node_modules/playwright-core/cli.js install --with-deps --only-shell chromium',
   ),
   comoRoot('chmod -R u=rwX,go=rX /srv/agente /srv/navegadores && install -d -m 700 -o sala -g sala /srv/agente-dados'),
   comoRoot(REGISTRO_EM_MEMORIA),
@@ -157,18 +161,18 @@ describe('imagem base', () => {
 
   it('para no primeiro comando de preparo que falha e lança com o comando e a saída de erro', async () => {
     const falha: Resultado = { codigo: 100, saida: 'Lendo listas', erro: 'E: pacote não encontrado\n' };
-    const { cliente, chamadas } = falhandoEm(5, falha);
+    const { cliente, chamadas } = falhandoEm(10, falha);
     const erro = await erroDe(construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente));
     expect(erro.message).toContain('instalar-sdk');
     expect(erro.message).toContain('E: pacote não encontrado');
     expect(erro.message).not.toContain('Lendo listas');
     expect(erro.resultado).toBe(falha);
-    expect(argumentosDe(chamadas)).toEqual(sequencia().slice(0, 6));
+    expect(argumentosDe(chamadas)).toEqual(sequencia().slice(0, 11));
   });
 
   it('usa o fim da saída padrão quando a saída de erro está vazia', async () => {
     const linhas = Array.from({ length: 100 }, (_, i) => `linha ${i + 1}`);
-    const { cliente } = falhandoEm(5, { codigo: 1, saida: `${linhas.join('\n')}\n`, erro: ' \n' });
+    const { cliente } = falhandoEm(10, { codigo: 1, saida: `${linhas.join('\n')}\n`, erro: ' \n' });
     const erro = await erroDe(construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente));
     expect(erro.message).toContain('linha 81\n');
     expect(erro.message).toContain('linha 100');
@@ -176,21 +180,22 @@ describe('imagem base', () => {
   });
 
   it('informa o código quando o comando não escreve nada', async () => {
-    const { cliente } = falhandoEm(5, { codigo: 9, saida: '', erro: '' });
+    const { cliente } = falhandoEm(10, { codigo: 9, saida: '', erro: '' });
     const erro = await erroDe(construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente));
     expect(erro.message).toContain('código 9');
   });
 
   it.each([
     ['o useradd', 3, 'useradd'],
-    ['o preparo', 5, 'instalar-sdk'],
-    ['a extração', 10, 'tar -xzf'],
-    ['o worktree', 11, 'worktree add'],
-    ['o aquecimento', 15, 'compilar'],
-    ['o npm ci do agente', 21, 'npm ci'],
-    ['o navegador', 22, 'install --with-deps'],
-    ['a configuração do registro', 24, 'journald'],
-    ['a limpeza', 25, LIMPEZA],
+    ['o Node do agente', 5, 'nodejs.org'],
+    ['o preparo', 10, 'instalar-sdk'],
+    ['a extração', 14, 'tar -xzf'],
+    ['o worktree', 15, 'worktree add'],
+    ['o aquecimento', 19, 'compilar'],
+    ['o npm ci do agente', 25, 'npm ci'],
+    ['o navegador', 26, 'install --with-deps'],
+    ['a configuração do registro', 28, 'journald'],
+    ['a limpeza', 29, LIMPEZA],
   ])('não cria o snapshot quando %s falha', async (_caso, posicao, comando) => {
     const { cliente, chamadas } = falhandoEm(posicao, { codigo: 1, saida: '', erro: 'quebrou' });
     const erro = await erroDe(construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente));
@@ -207,37 +212,57 @@ describe('imagem base', () => {
       [1, 'removendo a imagem base anterior'],
       [2, 'criando a VM a partir de images:ubuntu/24.04'],
       [3, 'aguardando o agente da VM'],
-      [4, 'criando o usuário sala'],
-      [5, 'executando o preparo 1 de 3'],
-      [6, 'executando o preparo 2 de 3'],
-      [7, 'executando o preparo 3 de 3'],
-      [8, 'configurando o git da VM'],
-      [9, 'preparando as pastas do código'],
-      [10, 'obtendo o código'],
-      [10, 'enviando o código'],
-      [12, 'criando o rascunho'],
-      [13, 'enviando o ambiente da aplicação'],
-      [16, 'aquecendo 1 de 2'],
-      [17, 'aquecendo 2 de 2'],
-      [19, 'instalando o serviço do agente'],
-      [22, 'instalando as dependências do agente'],
-      [23, 'instalando o navegador do agente'],
-      [25, 'configurando o registro da VM'],
-      [26, 'limpando a VM'],
-      [27, 'parando a VM'],
-      [28, 'criando o snapshot'],
-      [29, 'imagem base pronta'],
+      ...PREPARO_COMUM.map((_, i) => [4 + i, `preparando a VM, ${i + 1} de 6`]),
+      [10, 'executando o preparo 1 de 3'],
+      [11, 'executando o preparo 2 de 3'],
+      [12, 'executando o preparo 3 de 3'],
+      [13, 'preparando as pastas do código'],
+      [14, 'obtendo o código'],
+      [14, 'enviando o código'],
+      [16, 'criando o rascunho'],
+      [17, 'enviando o ambiente da aplicação'],
+      [20, 'aquecendo 1 de 2'],
+      [21, 'aquecendo 2 de 2'],
+      [23, 'instalando o serviço do agente'],
+      [26, 'instalando as dependências do agente'],
+      [27, 'instalando o navegador do agente'],
+      [29, 'configurando o registro da VM'],
+      [30, 'limpando a VM'],
+      [31, 'parando a VM'],
+      [32, 'criando o snapshot'],
+      [33, 'imagem base pronta'],
     ]);
   });
 
   it.each([
-    ['o envio', 9],
-    ['a extração', 10],
-    ['o aquecimento', 12],
+    ['o envio', 13],
+    ['a extração', 14],
+    ['o aquecimento', 19],
   ])('apaga o pacote local quando %s falha', async (_caso, posicao) => {
     const { cliente } = falhandoEm(posicao, { codigo: 1, saida: '', erro: 'quebrou' });
     await erroDe(construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente));
     expect(existsSync(pacote)).toBe(false);
+  });
+
+  it('o ajuste entra antes do rascunho e do aquecimento, e o arquivo dele não fica na imagem', async () => {
+    const { cliente, chamadas } = executorFalso(semInstancias, sucesso);
+    await construirImagemBase(cliente, 'x', { ...receita, ajuste: AJUSTE }, obterCodigo, empacotarAgente);
+    const feitas = argumentosDe(chamadas);
+    const onde = feitas.findIndex((argumentos) => argumentos[3] === 'api-base-x/srv/ajuste.patch');
+    expect(feitas.slice(onde - 1, onde + 4).map((argumentos) => argumentos.at(-1))).toEqual([
+      expect.stringContaining('tar -xzf /tmp/projeto.tar.gz'), 'api-base-x/srv/ajuste.patch', COMANDO_DO_AJUSTE, 'rm -f /srv/ajuste.patch',
+      expect.stringContaining('worktree add'),
+    ]);
+    expect(feitas[onde + 1]).toEqual(comoSala(COMANDO_DO_AJUSTE));
+  });
+
+  it('o ajuste que não se aplica impede a imagem, com o motivo', async () => {
+    const cliente = new ClienteIncus(async (_programa, argumentos) => {
+      if (argumentos[0] === 'query') return semInstancias;
+      return argumentos.at(-1) === COMANDO_DO_AJUSTE ? { codigo: 1, saida: '', erro: 'error: patch failed: porta.txt:1\najuste-nao-se-aplica\n' } : sucesso;
+    });
+    await expect(construirImagemBase(cliente, 'x', { ...receita, ajuste: AJUSTE }, obterCodigo, empacotarAgente))
+      .rejects.toThrow(/^O ajuste .*não se aplica mais.*\nerror: patch failed: porta\.txt:1$/);
   });
 
   it('apaga o pacote local ao terminar', async () => {
@@ -245,6 +270,28 @@ describe('imagem base', () => {
     await construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente);
     expect(existsSync(pacote)).toBe(false);
     expect(existsSync(pacoteDoAgente)).toBe(false);
+  });
+});
+
+describe('PREPARO_COMUM', () => {
+  it('numa VM em que já rodou, não baixa nem cria nada de novo', async () => {
+    const [bin, node] = [join(pasta, 'bin'), join(pasta, 'local/node/bin')];
+    for (const caminho of [bin, node, join(pasta, 'etc/sudoers.d')]) mkdirSync(caminho, { recursive: true });
+    const programa = (caminho: string, corpo: string) => writeFileSync(caminho, `#!/bin/sh\n${corpo}\n`, { mode: 0o755 });
+    programa(join(node, 'node'), 'echo v24.24.0');
+    programa(join(bin, 'id'), 'exit 0');
+    for (const nome of ['useradd', 'curl']) programa(join(bin, nome), `echo "${nome} de novo" >&2; exit 1`);
+    for (const nome of ['apt-get', 'usermod', 'visudo', 'git']) programa(join(bin, nome), 'exit 0');
+    for (let vez = 0; vez < 2; vez++) {
+      for (const comando of PREPARO_COMUM) {
+        const local = comando.replaceAll('/usr/local/', `${pasta}/local/`).replaceAll('/etc/', `${pasta}/etc/`);
+        const resultado = await executarProcesso('bash', ['-c', `PATH=${bin}:$PATH\n${local}`]);
+        expect(resultado, comando).toMatchObject({ codigo: 0, erro: '' });
+      }
+    }
+    const regra = join(pasta, 'etc/sudoers.d/api-app');
+    expect(readFileSync(regra, 'utf8')).toBe('sala ALL=(root) NOPASSWD: /usr/bin/systemctl restart api-app\n');
+    expect(statSync(regra).mode & 0o777).toBe(0o440);
   });
 });
 
@@ -267,7 +314,7 @@ describe('COMANDO_DE_ATUALIZACAO, com git de verdade', () => {
     ]);
 
   // Monta a origem, a imagem (como `construirImagemBase` monta) e a chegada do código novo.
-  async function atualizar(mudarOrigem: (origem: string) => Promise<void>) {
+  async function atualizar(mudarOrigem: (origem: string) => Promise<void>, ajuste?: string) {
     const origem = join(pasta, 'origem');
     const gravar = (nome: string, conteudo: string) => writeFileSync(join(origem, nome), conteudo);
     await executar('git', ['init', '-q', '-b', 'principal', origem]);
@@ -275,6 +322,7 @@ describe('COMANDO_DE_ATUALIZACAO, com git de verdade', () => {
     gravar('igual.txt', 'igual');
     gravar('mudado.txt', 'antes');
     gravar('removido.txt', 'sai');
+    gravar('porta.txt', '80\n');
     await git(origem, 'add', '.');
     await git(origem, 'commit', '-qm', 'um');
 
@@ -295,13 +343,15 @@ describe('COMANDO_DE_ATUALIZACAO, com git de verdade', () => {
     const chegada = join(pasta, 'chegada/projeto');
     await executar('git', ['clone', '-q', '--no-local', origem, chegada]);
     const commit = await git(chegada, 'rev-parse', 'HEAD');
-    await executar('bash', ['-c', COMANDO_DE_ATUALIZACAO.replaceAll('/srv/', `${pasta}/`)]);
-    return { projeto, rascunho, commit };
+    if (ajuste) writeFileSync(join(pasta, 'ajuste.patch'), ajuste);
+    const resultado = await executarProcesso('bash', ['-c', COMANDO_DE_ATUALIZACAO.replaceAll('/srv/', `${pasta}/`)]);
+    return { projeto, rascunho, commit, resultado };
   }
 
-  async function conferir({ projeto, rascunho, commit }: Awaited<ReturnType<typeof atualizar>>) {
+  async function conferir({ projeto, rascunho, commit, resultado }: Awaited<ReturnType<typeof atualizar>>, inicio = commit) {
+    expect(resultado).toMatchObject({ codigo: 0, erro: '' });
     for (const [copia, branch] of [[projeto, 'principal'], [rascunho, 'rascunho']] as const) {
-      expect(await git(copia, 'rev-parse', 'HEAD')).toBe(commit);
+      expect(await git(copia, 'rev-parse', 'HEAD')).toBe(inicio);
       expect(await git(copia, 'branch', '--show-current')).toBe(branch);
       expect(await git(copia, 'status', '--porcelain')).toBe('');
       expect(statSync(join(copia, 'igual.txt')).mtime).toEqual(ANTIGA);
@@ -311,7 +361,8 @@ describe('COMANDO_DE_ATUALIZACAO, com git de verdade', () => {
       expect(existsSync(join(copia, 'sobra.txt'))).toBe(false);
       expect(existsSync(join(copia, 'obj/compilado'))).toBe(true);
     }
-    for (const ref of ['inicio', 'origem']) expect(await git(projeto, 'rev-parse', `refs/sala/${ref}`)).toBe(commit);
+    expect(await git(projeto, 'rev-parse', 'refs/sala/origem')).toBe(commit);
+    expect(await git(projeto, 'rev-parse', 'refs/sala/inicio')).toBe(inicio);
   }
 
   async function mudar(origem: string) {
@@ -336,5 +387,65 @@ describe('COMANDO_DE_ATUALIZACAO, com git de verdade', () => {
         await git(origem, 'commit', '-qm', 'reescrito', '--amend');
       }),
     );
+  });
+
+  const mudarECommitar = async (origem: string) => {
+    await mudar(origem);
+    await git(origem, 'commit', '-qm', 'dois');
+  };
+
+  it('o ajuste vira um commit só, no projeto e no rascunho, entre a origem e o início da sala', async () => {
+    const sala = await atualizar(mudarECommitar, AJUSTE);
+    const inicio = await git(sala.projeto, 'rev-parse', 'HEAD');
+    await conferir(sala, inicio);
+    expect(await git(sala.projeto, 'log', '-1', '--format=%s|%an|%P')).toBe(`Ajuste para rodar na sala|sala|${sala.commit}`);
+    for (const copia of [sala.projeto, sala.rascunho]) expect(readFileSync(join(copia, 'porta.txt'), 'utf8')).toBe('8000\n');
+
+    // O agente publica por cima dele, e o "desfazer" para nele.
+    const publicador = new Publicador({
+      projeto: sala.projeto, rascunho: sala.rascunho, receita: {}, responde: async () => true,
+      executar: (comando, opcoes) => (/^(sudo )?systemctl/.test(comando) ? Promise.resolve({ codigo: 0, saida: 'active' }) : executarNoShell(comando, opcoes)),
+    }, { acomodacaoMs: 0, intervaloMs: 1 });
+    writeFileSync(join(sala.rascunho, 'novo.txt'), 'x');
+    expect(await publicador.publicar('Novo')).toEqual({ situacao: 'publicada' });
+    expect(await publicador.desfazer()).toBe('desfeita');
+    expect(await publicador.desfazer()).toBe('nada-a-desfazer');
+    expect(readFileSync(join(sala.projeto, 'porta.txt'), 'utf8')).toBe('8000\n');
+  });
+
+  it('na imagem, o projeto já fica com o ajuste, e só o arquivo dele ganha data nova', async () => {
+    const { projeto } = await atualizar(mudarECommitar);
+    writeFileSync(join(pasta, 'ajuste.patch'), AJUSTE);
+    utimesSync(join(projeto, 'mudado.txt'), ANTIGA, ANTIGA);
+    const resultado = await executarProcesso('bash', ['-c', COMANDO_DO_AJUSTE.replaceAll('/srv/', `${pasta}/`)]);
+    expect(resultado).toMatchObject({ codigo: 0, erro: '' });
+    expect(await git(projeto, 'log', '-1', '--format=%s')).toBe('Ajuste para rodar na sala');
+    expect(await git(projeto, 'status', '--porcelain', '--untracked-files=no')).toBe('');
+    expect(readFileSync(join(projeto, 'porta.txt'), 'utf8')).toBe('8000\n');
+    expect(statSync(join(projeto, 'mudado.txt')).mtime).toEqual(ANTIGA);
+  });
+
+  const patch = (arquivo: string, linha = '+x') =>
+    `diff --git a/${arquivo} b/${arquivo}\nnew file mode 100644\n--- /dev/null\n+++ b/${arquivo}\n@@ -0,0 +1 @@\n${linha}\n`;
+
+  it.each([
+    ['para outro conteúdo', AJUSTE.replace('-80', '-81'), 'porta.txt'],
+    ['fora do projeto', patch('../fora.txt'), 'fora.txt'],
+    ['de caminho absoluto', patch('/tmp/fora-da-sala.txt'), ''],
+    ['dentro do .git', patch('.git/hooks/post-merge'), '.git/hooks'],
+    ['dentro do .git, com outras maiúsculas', patch('.GIT/hooks/post-merge'), 'hooks'],
+    ['por dentro de um atalho do projeto', patch('atalho/fora.txt'), 'atalho/fora.txt'],
+    ['cortado', AJUSTE.slice(0, -6), ''],
+  ])('o ajuste %s não muda nada, e a falha diz o motivo', async (_caso, ajuste, citado) => {
+    mkdirSync(join(pasta, 'alvo'));
+    const { projeto, rascunho, resultado } = await atualizar(async (origem) => {
+      symlinkSync('../alvo', join(origem, 'atalho'));
+      await mudarECommitar(origem);
+    }, ajuste);
+    expect(resultado.codigo).not.toBe(0);
+    expect(resultado.erro).toContain('ajuste-nao-se-aplica');
+    expect(resultado.erro).toContain(citado);
+    for (const copia of [projeto, rascunho]) expect(readFileSync(join(copia, 'mudado.txt'), 'utf8')).toBe('antes');
+    for (const caminho of ['fora.txt', 'alvo/fora.txt', 'projeto/.git/hooks/post-merge']) expect(existsSync(join(pasta, caminho))).toBe(false);
   });
 });

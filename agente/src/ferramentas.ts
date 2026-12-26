@@ -1,7 +1,7 @@
 import { createSdkMcpServer, tool, type McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { LIMITES, TIPOS, type Anotacoes, type NovaAnotacao } from './anotacoes.ts';
-import { executar } from './aplicacao.ts';
+import { comandoDoRegistro, executar } from './aplicacao.ts';
 import type { Captura } from './captura.ts';
 import { consultar } from './conhecimento.ts';
 import type { Atividade, Conhecida } from './protocolo.ts';
@@ -10,7 +10,6 @@ import type { AmbienteDaPublicacao, Publicador, ResultadoDaPublicacao, Resultado
 /** O que a conversa precisa saber: o que está sendo feito, o que mudou de verdade para o cliente e o que a tela dele deve fazer. */
 export type Aviso = Atividade | 'publicada' | 'desfeita' | { entrar: string };
 
-const LER_REGISTRO = 'journalctl -u api-app -n 60 --no-pager -o cat';
 const LIMITE_DO_REGISTRO_MS = 15_000;
 // Uma publicação que volta atrás compila, mexe no banco e reinicia mais de uma vez.
 const LIMITE_DA_FERRAMENTA_MS = 30 * 60_000;
@@ -25,12 +24,13 @@ export function criarFerramentas(
   avisar: (aviso: Aviso) => void,
   doConhecimento: ReturnType<typeof definirFerramentasDeConhecimento>,
   executarComando?: AmbienteDaPublicacao['executar'],
+  apoio?: { nome: string }[],
 ): McpSdkServerConfigWithInstance {
   return createSdkMcpServer({
     name: 'sala',
     alwaysLoad: true,
     timeout: LIMITE_DA_FERRAMENTA_MS,
-    tools: [...definirFerramentas(publicador, captura, perfis, avisar, executarComando), ...doConhecimento],
+    tools: [...definirFerramentas(publicador, captura, perfis, avisar, executarComando, apoio), ...doConhecimento],
   });
 }
 
@@ -83,6 +83,7 @@ export function definirFerramentas(
   perfis: () => string[], // dos usuários de demonstração
   avisar: (aviso: Aviso) => void,
   executarComando: AmbienteDaPublicacao['executar'] = executar,
+  apoio?: { nome: string }[], // os outros processos da aplicação
 ) {
   return [
     tool(
@@ -164,7 +165,7 @@ export function definirFerramentas(
     ),
     tool('ver_registro', 'Mostra as últimas linhas do registro da aplicação publicada.', {}, async () => {
       avisar('conferindo');
-      const { codigo, saida } = await executarComando(LER_REGISTRO, { pasta: '/', limiteMs: LIMITE_DO_REGISTRO_MS });
+      const { codigo, saida } = await executarComando(`${comandoDoRegistro(apoio)} -n 60 --no-pager -o cat`, { pasta: '/', limiteMs: LIMITE_DO_REGISTRO_MS });
       return texto(saida.trim() || 'O registro está vazio.', codigo !== 0);
     }),
   ];

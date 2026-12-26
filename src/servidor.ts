@@ -104,12 +104,13 @@ export function criarServidor(d: DependenciasDoServidor): Server {
     return { pronta: status === prontidao.status };
   }
 
-  /** Lido a cada pedido: trocar o arquivo não exige reiniciar a plataforma. */
+  /** Lido a cada pedido: trocar o arquivo não exige reiniciar a plataforma. Sem ele, valem os que um preparo descobriu. */
   async function lerDemonstracao({ projetoId }: Sala) {
     const caminho = (await d.projetos.obter(projetoId))?.demonstracao;
-    if (!caminho) return undefined;
     try {
-      const { entrar, usuarios } = d.lerDemonstracao(caminho);
+      const demonstracao = caminho ? d.lerDemonstracao(caminho) : (await d.projetos.receita(projetoId)).demonstracao;
+      if (!demonstracao) return undefined;
+      const { entrar, usuarios } = demonstracao;
       // Só o que a tela usa, sem o resto de cada usuário.
       return { entrar, usuarios: usuarios.map(({ perfil, usuario, senha }) => ({ perfil, usuario, senha })) };
     } catch (erro) {

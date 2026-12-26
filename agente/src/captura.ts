@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
+import { portaDe, type RotaDoApoio } from './rotas.ts';
 
 export interface Captura {
   tela(caminho: string, largura: 'computador' | 'celular'): Promise<Buffer>;
@@ -7,6 +8,7 @@ export interface Captura {
 
 export interface OpcoesDaCaptura {
   porta: number; // da aplicação
+  apoio?: { porta: number; caminhos?: string[] }[]; // os outros processos dela
   demonstracao: string; // caminho do demonstracao.json, que pode não existir
   abrir?: () => Promise<Browser>;
   prazoMs?: number;
@@ -25,8 +27,9 @@ const ACOMODACAO_MS = 3000; // para o que a página busca depois de carregar
 
 /** Navegador sem janela, aberto sob demanda, uma captura por vez. */
 export class CapturaDoNavegador implements Captura {
-  private readonly opcoes: Required<OpcoesDaCaptura>;
+  private readonly opcoes: Required<Omit<OpcoesDaCaptura, 'apoio'>>;
   private readonly base: string;
+  private readonly rotas: RotaDoApoio[];
   private navegador: Promise<Browser> | undefined;
   private comLogin: BrowserContext | undefined;
   private ocioso: NodeJS.Timeout | undefined;
@@ -36,6 +39,7 @@ export class CapturaDoNavegador implements Captura {
     // O playwright acha o executável por PLAYWRIGHT_BROWSERS_PATH.
     this.opcoes = { abrir: () => chromium.launch(), prazoMs: PRAZO_MS, ociosoMs: OCIOSO_MS, ...opcoes };
     this.base = `http://127.0.0.1:${opcoes.porta}`;
+    this.rotas = (opcoes.apoio ?? []).flatMap(({ porta, caminhos }) => (caminhos ? [{ porta, caminhos }] : []));
   }
 
   async tela(caminho: string, largura: 'computador' | 'celular'): Promise<Buffer> {
@@ -86,7 +90,7 @@ export class CapturaDoNavegador implements Captura {
     const navegador = await (this.navegador ??= this.opcoes.abrir());
     // A própria tela de entrada só aparece para quem não entrou.
     if (!demonstracao || endereco.pathname === demonstracao.entrar.caminho) {
-      const contexto = await navegador.newContext();
+      const contexto = await this.novoContexto(navegador);
       try {
         return await this.fotografar(await contexto.newPage(), endereco, largura);
       } finally {
@@ -95,13 +99,27 @@ export class CapturaDoNavegador implements Captura {
     }
 
     const jaEntrou = this.comLogin !== undefined;
-    const contexto = (this.comLogin ??= await navegador.newContext());
+    const contexto = (this.comLogin ??= await this.novoContexto(navegador));
     const pagina = await contexto.newPage();
     try {
       return await this.fotografar(pagina, endereco, largura, demonstracao, jaEntrou);
     } finally {
       await pagina.close();
     }
+  }
+
+  /** Aqui não há o proxy da plataforma, que leva os caminhos dos processos de apoio à porta deles. Não vale para WebSocket. */
+  private async novoContexto(navegador: Browser): Promise<BrowserContext> {
+    const contexto = await navegador.newContext();
+    if (this.rotas.length === 0) return contexto;
+    const { porta } = this.opcoes;
+    const portaDoPedido = (url: URL) => portaDe(url.pathname, porta, this.rotas);
+    await contexto.route((url) => url.origin === this.base && portaDoPedido(url) !== porta, async (rota) => {
+      const url = new URL(rota.request().url());
+      url.port = String(portaDoPedido(url));
+      await rota.continue({ url: url.href });
+    });
+    return contexto;
   }
 
   private async fotografar(

@@ -97,8 +97,12 @@ describe('os commits da sala', () => {
     publicar('um');
     expect(await gravarCommits(incusDaqui(sala), 'n', destino)).toBe('commits');
     expect(git(sala, 'bundle', 'list-heads', destino)).toBe(`${head()} HEAD\n`);
+    expect(git(sala, 'bundle', 'verify', destino)).toContain(origem); // o que ele pede é o do repositório: o ajuste vai junto
+    const patch = join(pasta, 'dados', 'alteracoes.patch');
+    await gravarAlteracoes(incusDaqui(sala), 'n', patch);
+    expect(readFileSync(patch, 'utf8')).toMatch(/-ajuste[^]*\+um/);
     expect(git(sala, 'rev-parse', 'refs/sala/origem').trim()).toBe(origem);
-    git(sala, 'reset', '-q', '--hard', origem);
+    git(sala, 'reset', '-q', '--hard', 'refs/sala/inicio'); // até onde o "desfazer" vai: só com o ajuste, não há o que mostrar
     expect(await gravarCommits(incusDaqui(sala), 'n', destino)).toBe('nada');
     expect(readFileSync(destino, 'utf8')).toBe('');
   });

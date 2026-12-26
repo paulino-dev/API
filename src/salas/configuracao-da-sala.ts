@@ -1,4 +1,6 @@
+import type { RotaDoApoio } from '../../agente/src/rotas.ts';
 import { eObjeto } from '../json.js';
+import type { Receita } from '../receita.js';
 import type { EstadoDaSala, EtapaDaCriacao, Prontidao, Sala } from './gerente.js';
 import type { InstanciaIncus } from './incus.js';
 
@@ -55,10 +57,17 @@ export function paraConfiguracao(campos: Partial<Sala>): [chave: string, valor: 
 }
 
 /** Onde a aplicação responde, segundo a receita com que a sala foi montada: a do projeto pode mudar depois. */
-export interface AplicacaoDaSala { porta: number; prontidao: Prontidao }
+export interface AplicacaoDaSala { porta: number; apoio?: RotaDoApoio[]; prontidao: Prontidao }
 
-export function configuracaoDaAplicacao({ porta, prontidao: { caminho, status } }: AplicacaoDaSala): [chave: string, valor: string] {
-  return [CHAVE_DA_APLICACAO, JSON.stringify({ porta, caminho, status })];
+export function configuracaoDaAplicacao(receita: Pick<Receita, 'porta' | 'prontidao' | 'apoio'>): [chave: string, valor: string] {
+  const { prontidao: { caminho, status } } = receita;
+  return [CHAVE_DA_APLICACAO, JSON.stringify({ ...portasDaReceita(receita), caminho, status })];
+}
+
+/** O que o endereço da sala leva, além da máquina. Só entram os processos de apoio que atendem algum caminho. */
+export function portasDaReceita({ porta, apoio = [] }: Pick<Receita, 'porta' | 'apoio'>): { porta: number; apoio?: RotaDoApoio[] } {
+  const rotas = apoio.flatMap(({ porta, caminhos }) => (caminhos?.length ? [{ porta, caminhos }] : []));
+  return { porta, ...(rotas.length > 0 && { apoio: rotas }) };
 }
 
 /** `sala` falta na instância que o Incus ainda cria ou remove: não há como mostrá-la, mas ela ocupa a máquina. */
@@ -115,9 +124,15 @@ function lerSala(id: string, projetoId: string, config: Record<string, string>):
 }
 
 function lerAplicacao(valor: string | undefined): AplicacaoDaSala | undefined {
-  const { porta, caminho, status } = lerObjeto(valor);
+  const { porta, caminho, status, apoio } = lerObjeto(valor);
   if (typeof porta !== 'number' || typeof caminho !== 'string' || typeof status !== 'number') return undefined;
-  return { porta, prontidao: { caminho, status } };
+  if (apoio !== undefined && !(Array.isArray(apoio) && apoio.every(eRota))) return undefined;
+  return { porta, ...(apoio && { apoio }), prontidao: { caminho, status } };
+}
+
+function eRota(valor: unknown): valor is RotaDoApoio {
+  return eObjeto(valor) && typeof valor.porta === 'number' && Array.isArray(valor.caminhos) &&
+    valor.caminhos.every((caminho) => typeof caminho === 'string');
 }
 
 function lerEstado(valor: string | undefined): EstadoDaSala {

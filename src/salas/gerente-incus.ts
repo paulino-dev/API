@@ -1,11 +1,12 @@
 import { access, chmod, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { comandoDoRegistro } from '../../agente/src/aplicacao.ts';
 import type { EntregaDeConhecimento } from '../../agente/src/protocolo.ts';
 import { protegidos } from '../../agente/src/segredos.ts';
 import { conferirDadosFicticios, type Projeto } from '../projetos/projetos.js';
 import { comLimite } from '../com-limite.js';
 import { comPastaTemporaria } from '../pasta-temporaria.js';
-import type { Receita } from '../receita.js';
+import type { ApoioDaReceita, Receita } from '../receita.js';
 import { ocultarSegredos } from '../seguranca/ocultar.js';
 import { gravarAlteracoes, gravarCommits } from './alteracoes.js';
 import {
@@ -28,6 +29,7 @@ import {
   MARCA_DO_PORTAO,
   nomeDaInstancia,
   paraConfiguracao,
+  portasDaReceita,
   resumirFalha,
   temAlteracoes,
   type InstanciaDeSala,
@@ -45,11 +47,15 @@ import type {
 import {
   COMANDO_DE_ATUALIZACAO,
   comandoDeExtracao,
+  enviarAjuste,
+  explicarAjuste,
   nomeDaImagemBase,
   PACOTE_NA_VM,
   PASTA_DA_CHEGADA,
   PASTA_DO_PROJETO,
   projetoDaImagemPronta,
+  REMOCAO_COM_O_AJUSTE,
+  REMOCAO_DA_CHEGADA,
   SNAPSHOT_PRONTO,
 } from './imagem-base.js';
 import { USUARIO_DA_SALA, type ClienteIncus } from './incus.js';
@@ -71,7 +77,6 @@ const LIMITE_DA_REMOCAO_MS = 600_000;
 const PRAZO_DAS_RECUSAS_MS = 15_000; // com a VM ligando, o Incus pode recusar a remoção
 const INTERVALO_DA_REMOCAO_MS = 1000;
 
-const ROTEIRO_NA_VM = '/srv/iniciar-aplicacao.sh';
 const UNIDADE_DA_APLICACAO = 'api-app';
 const COM_O_AMBIENTE = { comoSala: true, pasta: PASTA_DO_PROJETO, arquivoDeAmbiente: AMBIENTE_DA_APLICACAO };
 
@@ -92,7 +97,7 @@ export interface ServicoDoAgente {
 
 export interface DependenciasDoGerente {
   incus: ClienteIncus;
-  lerReceita: (projeto: Projeto) => Receita;
+  lerReceita: (projeto: Projeto) => Receita | Promise<Receita>;
   obterCodigo: (projeto: Projeto) => Promise<CodigoObtido>;
   segredosDeTeste: (projetoId: string) => Promise<Record<string, string>>; // por nome
   verificarProntidao: (endereco: Endereco, caminho: string) => Promise<number | undefined>; // status HTTP
@@ -385,8 +390,8 @@ export class GerenteIncus implements GerenteDeSalas {
       desistir?.throwIfAborted();
       const { ipv4, aplicacao, sala } = (await this.localizar(id)) ?? {};
       if (sala && ipv4 && aplicacao) {
-        const { porta, prontidao } = aplicacao;
-        const endereco = { host: ipv4, porta };
+        const { prontidao, ...portas } = aplicacao;
+        const endereco = { host: ipv4, ...portas };
         this.d.aoConhecerEndereco(id, endereco);
         const status = await this.d.verificarProntidao(endereco, prontidao.caminho).catch(() => undefined);
         if (status === prontidao.status) return { sala, endereco, prontidao };
@@ -416,7 +421,7 @@ export class GerenteIncus implements GerenteDeSalas {
       const receita = await this.prepararReceita(montagem.projeto);
       montagem.segredos = await this.d.segredosDeTeste(montagem.projeto.id);
       await this.montarVm(montagem, receita);
-      await this.montarCodigo(montagem);
+      await this.montarCodigo(montagem, receita);
       await this.montarServicos(montagem, receita);
       const endereco = await this.montarAplicacao(montagem, receita);
       await this.montarDados(montagem, receita);
@@ -431,7 +436,7 @@ export class GerenteIncus implements GerenteDeSalas {
 
   // O que impediria a sala de abrir vazia ou pela metade é visto antes de criar a VM, e não minutos depois.
   private async prepararReceita(projeto: Projeto): Promise<Receita> {
-    const receita = this.d.lerReceita(projeto);
+    const receita = await this.d.lerReceita(projeto);
     conferirDadosFicticios(projeto, receita);
     const { dadosFicticios } = projeto;
     if (dadosFicticios) {
@@ -459,7 +464,7 @@ export class GerenteIncus implements GerenteDeSalas {
     await this.gravarTempo(montagem, 'vm', inicio);
   }
 
-  private async montarCodigo(montagem: Montagem): Promise<void> {
+  private async montarCodigo(montagem: Montagem, { ajuste }: Receita): Promise<void> {
     const { nome } = montagem;
     await this.gravar(montagem, { etapa: 'codigo' });
     const inicio = await this.naFilaDoCodigo(montagem.projeto.id, async () => {
@@ -474,12 +479,12 @@ export class GerenteIncus implements GerenteDeSalas {
       }
       return inicio;
     });
-    await this.atualizarCodigo(montagem, nome);
+    await this.atualizarCodigo(montagem, nome, ajuste);
     await this.gravarTempo(montagem, 'codigo', inicio);
   }
 
   // A imagem base já traz o código compilado: o pacote vai à parte, e só o que mudou é reescrito.
-  private async atualizarCodigo(montagem: Montagem, nome: string): Promise<void> {
+  private async atualizarCodigo(montagem: Montagem, nome: string, ajuste?: string): Promise<void> {
     const { nome: usuario } = USUARIO_DA_SALA;
     await this.passo(montagem, () =>
       this.incus.executarComSucesso(
@@ -488,10 +493,11 @@ export class GerenteIncus implements GerenteDeSalas {
           comandoDeExtracao(PASTA_DA_CHEGADA, PASTA_DA_CHEGADA),
       ),
     );
+    if (ajuste) await enviarAjuste(this.incus, nome, ajuste, (acao) => this.passo(montagem, acao));
     await this.passo(montagem, () =>
       this.incus.executarComSucesso(nome, COMANDO_DE_ATUALIZACAO, { comoSala: true, pasta: PASTA_DO_PROJETO }),
-    );
-    await this.passo(montagem, () => this.incus.executarComSucesso(nome, `rm -rf ${PASTA_DA_CHEGADA}`));
+    ).catch((erro: unknown) => { throw explicarAjuste(erro); });
+    await this.passo(montagem, () => this.incus.executarComSucesso(nome, ajuste ? REMOCAO_COM_O_AJUSTE : REMOCAO_DA_CHEGADA));
   }
 
   private async montarServicos(montagem: Montagem, receita: Receita): Promise<void> {
@@ -511,17 +517,12 @@ export class GerenteIncus implements GerenteDeSalas {
   private async montarAplicacao(montagem: Montagem, receita: Receita): Promise<Endereco> {
     const { nome } = montagem;
     await this.gravar(montagem, { etapa: 'aplicacao' });
+    const { apoio = [] } = receita;
+    for (const processo of apoio) await this.passo(montagem, () => this.enviarRoteiro(nome, processo.comando, processo.nome));
     await this.passo(montagem, () => this.enviarRoteiro(nome, receita.comando));
     const inicio = this.agora();
-    // O `dotnet watch` ignora o SIGTERM e o SIGINT: cada reinício espera este prazo inteiro, até o SIGKILL.
-    await this.passo(montagem, () =>
-      this.incus.executarComSucesso(
-        nome,
-        `systemd-run --unit ${UNIDADE_DA_APLICACAO} --uid ${USUARIO_DA_SALA.nome} ` +
-          `--property TimeoutStopSec=3 --property EnvironmentFile=${AMBIENTE_DA_APLICACAO} ` +
-          `/bin/bash -l ${ROTEIRO_NA_VM}`,
-      ),
-    );
+    for (const processo of apoio) await this.passo(montagem, () => this.incus.executarComSucesso(nome, comandoDeInicio(processo.nome)));
+    await this.passo(montagem, () => this.incus.executarComSucesso(nome, comandoDeInicio()));
     const endereco = await this.aguardarProntidao(montagem, receita);
     await this.gravarTempo(montagem, 'aplicacao', inicio);
     return endereco;
@@ -596,9 +597,14 @@ export class GerenteIncus implements GerenteDeSalas {
       await writeFile(ambiente, await this.d.agente.montarAmbiente(id, projeto, receita, montagem.segredos), { mode: 0o600 });
       await this.passo(montagem, () => this.incus.enviarArquivo(nome, pacote, ENVIOS.pacote));
       await this.passo(montagem, () => this.incus.enviarArquivo(nome, ambiente, ENVIOS.ambiente));
-      const { demonstracao } = projeto;
+      let { demonstracao } = projeto;
+      if (!demonstracao && receita.demonstracao) {
+        demonstracao = join(pasta, 'demonstracao.json');
+        await writeFile(demonstracao, JSON.stringify(receita.demonstracao), { mode: 0o600 });
+      }
       if (demonstracao) {
-        await this.passo(montagem, () => this.incus.enviarArquivo(nome, demonstracao, ENVIOS.demonstracao));
+        const arquivo = demonstracao;
+        await this.passo(montagem, () => this.incus.enviarArquivo(nome, arquivo, ENVIOS.demonstracao));
       }
       await this.enviarConhecimento(montagem, receita, pasta);
     });
@@ -650,30 +656,37 @@ export class GerenteIncus implements GerenteDeSalas {
     }
   }
 
-  // O comando da receita vai num arquivo para não depender de aspas aninhadas.
-  private async enviarRoteiro(nome: string, comando: string): Promise<void> {
+  // O comando da receita vai num arquivo para não depender de aspas aninhadas, nem chegar ao arquivo da unidade.
+  private async enviarRoteiro(nome: string, comando: string, apoio?: string): Promise<void> {
     await comPastaTemporaria('api-roteiro-', async (pasta) => {
       const roteiro = join(pasta, 'iniciar-aplicacao.sh');
-      await writeFile(roteiro, `#!/bin/bash\ncd ${PASTA_DO_PROJETO}\nexec ${comando}\n`);
+      await writeFile(roteiro, `#!/bin/bash\ncd ${PASTA_DO_PROJETO} || exit 1\n${comando}\n`);
       // O envio mantém as permissões, e quem lê o arquivo na VM é outro usuário.
       await chmod(roteiro, 0o644);
-      await this.incus.enviarArquivo(nome, roteiro, ROTEIRO_NA_VM);
+      await this.incus.enviarArquivo(nome, roteiro, roteiroNaVm(apoio));
     });
   }
 
   private async aguardarProntidao(montagem: Montagem, receita: Receita): Promise<Endereco> {
     const { nome } = montagem;
     const { caminho, status, limiteSegundos } = receita.prontidao;
+    const { apoio = [] } = receita;
     const prazo = this.agora() + limiteSegundos * 1000;
     for (;;) {
       const resposta = await this.passo(montagem, () => this.consultarProntidao(montagem, receita));
-      if (resposta?.status === status) return resposta.endereco;
+      const respondeu = resposta?.status === status;
+      const fechado = respondeu ? await this.passo(montagem, () => this.apoioFechado(nome, apoio, resposta.endereco.host)) : undefined;
+      if (respondeu && !fechado) return resposta.endereco;
       if (this.agora() >= prazo) {
-        const comando = `journalctl -u ${UNIDADE_DA_APLICACAO} -n ${LINHAS_DO_REGISTRO} --no-pager`;
+        const comando = `${comandoDoRegistro(apoio)} -n ${LINHAS_DO_REGISTRO} --no-pager`;
         const { saida, erro } = await this.passo(montagem, () => this.incus.executar(nome, comando));
         const registro = (saida.trim() || erro.trim()).split('\n').slice(-LINHAS_DO_REGISTRO).join('\n');
+        const motivo = fechado
+          ? `O processo de apoio "${fechado.nome}" não aceitou conexão na porta ${fechado.porta}` +
+            `${fechado.caminhos?.length ? ', que precisa ouvir em 0.0.0.0,' : ''} dentro de ${limiteSegundos} s. `
+          : `A aplicação não respondeu ${status} em ${caminho} dentro de ${limiteSegundos} s. `;
         throw new Error(
-          `A aplicação não respondeu ${status} em ${caminho} dentro de ${limiteSegundos} s. ` +
+          motivo +
             `Fim do registro (${comando}):\n${registro}`,
         );
       }
@@ -681,16 +694,25 @@ export class GerenteIncus implements GerenteDeSalas {
     }
   }
 
+  /** O primeiro que ainda não aceita conexão. O que atende caminhos é procurado como o proxy fará, pelo endereço da VM. */
+  private async apoioFechado(nome: string, apoio: ApoioDaReceita[], host: string): Promise<ApoioDaReceita | undefined> {
+    if (apoio.length === 0) return undefined;
+    const alvos = apoio.map(({ porta, caminhos }) => ({ host: caminhos?.length ? host : 'localhost', porta }));
+    const { codigo, saida } = await this.incus.executar(nome, comandoDasPortas(alvos)).catch(() => ({ codigo: 1, saida: '' }));
+    if (codigo === 0) return undefined;
+    return apoio.find(({ porta }) => porta === Number(saida)) ?? apoio[0];
+  }
+
   // Qualquer falha na consulta quer dizer "ainda não".
   private async consultarProntidao(
-    { nome, sala }: Montagem, { porta, prontidao }: Receita,
+    { nome, sala }: Montagem, receita: Receita,
   ): Promise<{ endereco: Endereco; status?: number } | undefined> {
     try {
       const host = await this.incus.ipv4(nome);
       if (!host) return undefined;
-      const endereco = { host, porta };
+      const endereco = { host, ...portasDaReceita(receita) };
       this.d.aoConhecerEndereco(sala.id, endereco);
-      return { endereco, status: await this.d.verificarProntidao(endereco, prontidao.caminho) };
+      return { endereco, status: await this.d.verificarProntidao(endereco, receita.prontidao.caminho) };
     } catch {
       return undefined;
     }
@@ -794,9 +816,38 @@ export class GerenteIncus implements GerenteDeSalas {
   }
 }
 
+const roteiroNaVm = (apoio?: string) => `/srv/iniciar-aplicacao${apoio ? `-${apoio}` : ''}.sh`;
+
+/**
+ * Do processo de entrada ou, com `apoio`, de um dos outros. Estes param e sobem com o de entrada (`PartOf`), e o que cai volta
+ * sozinho, porque só o de entrada é acompanhado. O de entrada que termina continua sendo uma unidade que se pode reiniciar.
+ */
+function comandoDeInicio(apoio?: string): string {
+  const unidade = apoio ? `${UNIDADE_DA_APLICACAO}-${apoio}` : UNIDADE_DA_APLICACAO;
+  const entrada = `${UNIDADE_DA_APLICACAO}.service`;
+  const propriedades = [
+    ...(apoio
+      ? [`PartOf=${entrada}`, `Before=${entrada}`, 'Restart=always', 'RestartSec=1', 'StartLimitIntervalSec=0']
+      : ['RemainAfterExit=yes']),
+    // O `dotnet watch` ignora o SIGTERM e o SIGINT: cada reinício espera este prazo inteiro, até o SIGKILL.
+    'TimeoutStopSec=3',
+    `EnvironmentFile=${AMBIENTE_DA_APLICACAO}`,
+  ].map((propriedade) => `--property ${propriedade}`);
+  return `systemd-run --unit ${unidade} --uid ${USUARIO_DA_SALA.nome} ${propriedades.join(' ')} /bin/bash -l ${roteiroNaVm(apoio)}`;
+}
+
+/** Escreve a primeira porta que não aceita conexão. */
+export function comandoDasPortas(alvos: { host: string; porta: number }[]): string {
+  return (
+    `for alvo in ${alvos.map(({ host, porta }) => `${host}/${porta}`).join(' ')}; do ` +
+    `timeout 3 bash -c ": </dev/tcp/$alvo" 2>/dev/null || { echo "\${alvo##*/}"; exit 1; }; done`
+  );
+}
+
 function comEndereco({ ipv4, aplicacao, comPortao }: InstanciaDeSala, sala: Sala): SalaComEndereco {
   if (sala.estado !== 'pronta' || !comPortao || !ipv4 || !aplicacao) return { sala };
-  return { sala, endereco: { host: ipv4, porta: aplicacao.porta }, prontidao: aplicacao.prontidao };
+  const { prontidao, ...portas } = aplicacao;
+  return { sala, endereco: { host: ipv4, ...portas }, prontidao };
 }
 
 /** Antes do resumo, que poderia deixar só um pedaço de um segredo, irreconhecível. */

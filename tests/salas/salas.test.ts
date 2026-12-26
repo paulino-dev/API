@@ -556,7 +556,7 @@ describe('com o gerente de verdade, num Incus falso', () => {
   function subir(incus: ReturnType<typeof incusFalso>, obterCodigo?: () => Promise<{ arquivoTar: string; commit: string }>) {
     const gerente = new GerenteIncus({
       incus: incus.cliente,
-      lerReceita: ({ receita }) => lerReceita(join(raiz, receita)),
+      lerReceita: ({ receita }) => lerReceita({ arquivo: join(raiz, receita) }),
       obterCodigo: obterCodigo ?? (async () => {
         const arquivoTar = join(raiz, `${randomBytes(4).toString('hex')}.tar.gz`);
         writeFileSync(arquivoTar, 'pacote');

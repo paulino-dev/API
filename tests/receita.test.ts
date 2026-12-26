@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { executarProcesso } from '../src/comando.js';
 import { lerReceita } from '../src/receita.js';
+import { AJUSTE, DEMONSTRACAO, SEM_RECARGA, TELA_E_API } from './apoio/receitas-de-exemplo.js';
 
 const receita = {
   imagemBase: 'images:ubuntu/24.04',
@@ -32,8 +33,8 @@ function arquivo(conteudo: unknown): string {
 
 function recusa(conteudo: unknown, campo: string): void {
   const caminho = arquivo(conteudo);
-  expect(() => lerReceita(caminho)).toThrow(`"${campo}"`);
-  expect(() => lerReceita(caminho)).toThrow(caminho);
+  expect(() => lerReceita({ arquivo: caminho })).toThrow(`"${campo}"`);
+  expect(() => lerReceita({ arquivo: caminho })).toThrow(caminho);
 }
 
 afterEach(() => {
@@ -42,14 +43,14 @@ afterEach(() => {
 
 describe('lerReceita', () => {
   it('lê a receita do primeiro projeto', () => {
-    const r = lerReceita('receitas/atividades-juridicas.json');
+    const r = lerReceita({ arquivo: 'receitas/atividades-juridicas.json' });
     expect(r.porta).toBe(5133);
     expect(r.prontidao).toEqual({ caminho: '/conta/entrar', status: 200, limiteSegundos: 600 });
     expect(r.variaveis.ASPNETCORE_URLS).toBe('http://0.0.0.0:5133');
   });
 
   it('a espera pelo banco do primeiro projeto desiste em 120 s e mostra o registro dele', async () => {
-    const espera = lerReceita('receitas/atividades-juridicas.json').servicos.find((c) => c.includes('pg_isready'))!;
+    const espera = lerReceita({ arquivo: 'receitas/atividades-juridicas.json' }).servicos.find((c) => c.includes('pg_isready'))!;
     const pasta = mkdtempSync(join(tmpdir(), 'api-espera-'));
     pastas.push(pasta);
     // Só estes programas ficam no PATH: o docker de verdade não é alcançado.
@@ -69,15 +70,15 @@ describe('lerReceita', () => {
 
   it('devolve todos os campos, aceitando listas e variáveis vazias', () => {
     const vazia = { ...receita, preparo: [], servicos: [], variaveis: {}, aquecimento: [] };
-    expect(lerReceita(arquivo(receita))).toEqual(receita);
-    expect(lerReceita(arquivo(vazia))).toEqual(vazia);
+    expect(lerReceita({ arquivo: arquivo(receita) })).toEqual(receita);
+    expect(lerReceita({ arquivo: arquivo(vazia) })).toEqual(vazia);
   });
 
   it('as tecnologias são opcionais, com a versão também opcional', () => {
     const tecnologias = [{ nome: '.NET', versao: '10' }, { nome: 'Docker' }];
-    expect(lerReceita(arquivo({ ...receita, tecnologias })).tecnologias).toEqual(tecnologias);
-    expect(lerReceita(arquivo(receita))).not.toHaveProperty('tecnologias');
-    const { tecnologias: doProjeto } = lerReceita('receitas/atividades-juridicas.json');
+    expect(lerReceita({ arquivo: arquivo({ ...receita, tecnologias }) }).tecnologias).toEqual(tecnologias);
+    expect(lerReceita({ arquivo: arquivo(receita) })).not.toHaveProperty('tecnologias');
+    const { tecnologias: doProjeto } = lerReceita({ arquivo: 'receitas/atividades-juridicas.json' });
     expect(doProjeto).toEqual(expect.arrayContaining([{ nome: '.NET', versao: '10' }, { nome: 'PostgreSQL', versao: '17' }]));
   });
 
@@ -131,20 +132,23 @@ describe('lerReceita', () => {
     recusa({ ...receita, prontidao: { ...receita.prontidao, [campo]: valor } }, `prontidao.${campo}`);
   });
 
-  it.each(['compilar', 'reiniciarQuando', 'desfazerBanco', 'instrucoes'])(
-    'recusa a falta de agente.%s, citando o campo',
-    (campo) => {
-      recusa({ ...receita, agente: { ...receita.agente, [campo]: undefined } }, `agente.${campo}`);
-      recusa({ ...receita, agente: { ...receita.agente, [campo]: '' } }, `agente.${campo}`);
-    },
-  );
+  it.each(['reiniciarQuando', 'instrucoes'])('recusa a falta de agente.%s, citando o campo', (campo) => {
+    recusa({ ...receita, agente: { ...receita.agente, [campo]: undefined } }, `agente.${campo}`);
+  });
+
+  it.each(['compilar', 'reiniciarQuando', 'desfazerBanco', 'instrucoes'])('recusa agente.%s vazio', (campo) => {
+    recusa({ ...receita, agente: { ...receita.agente, [campo]: '' } }, `agente.${campo}`);
+  });
 
   it('recusa agente.reiniciarQuando que não é expressão regular', () => {
     recusa({ ...receita, agente: { ...receita.agente, reiniciarQuando: '(' } }, 'agente.reiniciarQuando');
   });
 
-  it('recusa a falta de agente.sinais', () => {
-    recusa({ ...receita, agente: { ...receita.agente, sinais: undefined } }, 'agente.sinais');
+  it('sem compilação, banco nem recarga automática, a parte do agente só tem as instruções', () => {
+    expect(lerReceita({ dados: SEM_RECARGA })).toEqual(SEM_RECARGA);
+    // Sem os sinais, toda publicação reinicia: não há o que escolher.
+    expect(lerReceita({ dados: { ...SEM_RECARGA, agente: { ...SEM_RECARGA.agente, reiniciarQuando: '(' } } })).toEqual(SEM_RECARGA);
+    recusa({ ...receita, agente: { ...receita.agente, sinais: null } }, 'agente.sinais');
   });
 
   it.each(['percebida', 'aplicada', 'caiu'])('recusa agente.sinais.%s ausente ou inválido, citando o campo', (campo) => {
@@ -155,13 +159,13 @@ describe('lerReceita', () => {
   });
 
   it('o primeiro projeto reinicia com migration e com estilo isolado de componente', () => {
-    const reiniciarQuando = new RegExp(lerReceita('receitas/atividades-juridicas.json').agente.reiniciarQuando);
+    const reiniciarQuando = new RegExp(lerReceita({ arquivo: 'receitas/atividades-juridicas.json' }).agente.reiniciarQuando!);
     expect(['a/Migrations/1.cs', 'a/Tela.razor.css', 'a/Tela.razor', 'a/app.css'].map((c) => reiniciarQuando.test(c)))
       .toEqual([true, true, false, false]);
   });
 
   it('o banco do primeiro projeto volta à última migration do commit anterior, com a conexão do arquivo', async () => {
-    const { desfazerBanco } = lerReceita('receitas/atividades-juridicas.json').agente;
+    const { desfazerBanco } = lerReceita({ arquivo: 'receitas/atividades-juridicas.json' }).agente;
     const pasta = mkdtempSync(join(tmpdir(), 'api-banco-'));
     pastas.push(pasta);
     const repositorio = join(pasta, 'repositorio');
@@ -214,25 +218,123 @@ describe('lerReceita', () => {
 
   it('recusa arquivo inexistente, JSON inválido e conteúdo que não é objeto, citando o caminho', () => {
     const ausente = join(tmpdir(), 'nao-existe', 'receita.json');
-    expect(() => lerReceita(ausente)).toThrow(`Não foi possível ler o arquivo da receita: ${ausente}`);
+    expect(() => lerReceita({ arquivo: ausente })).toThrow(`Não foi possível ler o arquivo da receita: ${ausente}`);
     const invalida = arquivo('{ "porta": ');
-    expect(() => lerReceita(invalida)).toThrow(`O arquivo da receita não é um JSON válido: ${invalida}`);
+    expect(() => lerReceita({ arquivo: invalida })).toThrow(`O arquivo da receita não é um JSON válido: ${invalida}`);
     const lista = arquivo('[]');
-    expect(() => lerReceita(lista)).toThrow(`O arquivo da receita deve conter um objeto JSON: ${lista}`);
+    expect(() => lerReceita({ arquivo: lista })).toThrow(`O arquivo da receita deve conter um objeto JSON: ${lista}`);
   });
 });
 
 describe('aplicarDados', () => {
   it('é opcional', () => {
-    expect(lerReceita(arquivo(receita))).not.toHaveProperty('aplicarDados');
-    expect(lerReceita(arquivo({ ...receita, aplicarDados: 'aplicar' })).aplicarDados).toBe('aplicar');
+    expect(lerReceita({ arquivo: arquivo(receita) })).not.toHaveProperty('aplicarDados');
+    expect(lerReceita({ arquivo: arquivo({ ...receita, aplicarDados: 'aplicar' }) }).aplicarDados).toBe('aplicar');
   });
 
   it.each(['', 4, null])('recusa %j', (valor) => recusa({ ...receita, aplicarDados: valor }, 'aplicarDados'));
 
   it('a receita do projeto aplica o script em /srv/dados-ficticios.sql, parando no primeiro erro', () => {
-    const { aplicarDados } = lerReceita('receitas/atividades-juridicas.json');
+    const { aplicarDados } = lerReceita({ arquivo: 'receitas/atividades-juridicas.json' });
     expect(aplicarDados).toContain('ON_ERROR_STOP=1');
     expect(aplicarDados).toContain('< /srv/dados-ficticios.sql');
+  });
+});
+
+describe('a receita que veio de um agente', () => {
+  const recusar = (dados: unknown, campo: string, motivo: RegExp = /./) => {
+    const erro = (() => { try { return lerReceita({ dados }) as never; } catch (e) { return e as Error; } })();
+    expect(erro).toBeInstanceOf(Error);
+    expect(erro.message).toContain(`"${campo}"`);
+    expect(erro.message).toMatch(motivo);
+  };
+  const comApoio = (...apoio: object[]) => ({ ...TELA_E_API, apoio: apoio.map((item) => ({ ...TELA_E_API.apoio![0], ...item })) });
+
+  it('é lida de dados, com processos de apoio, ajuste e demonstração, e só com os campos conhecidos', () => {
+    const completa = { ...TELA_E_API, ajuste: AJUSTE, demonstracao: DEMONSTRACAO };
+    expect(lerReceita({ dados: { ...completa, estranho: 1 } })).toEqual(completa);
+    expect(() => lerReceita({ dados: [] })).toThrow('A receita deve ser um objeto');
+  });
+
+  it.each([5190, 1023, 80])('recusa a porta %d, na entrada e no apoio', (porta) => {
+    recusar({ ...TELA_E_API, porta }, 'porta');
+    recusar(comApoio({ porta }), 'apoio[0].porta');
+  });
+
+  it('recusa portas, nomes e caminhos repetidos', () => {
+    recusar(comApoio({ porta: TELA_E_API.porta }), 'apoio[0].porta', /repetida/);
+    recusar(comApoio({}, { nome: 'outro', caminhos: [] }), 'apoio[1].porta', /repetida/);
+    recusar(comApoio({}, { porta: 4000, caminhos: [] }), 'apoio[1].nome', /repetido/);
+    recusar(comApoio({}, { nome: 'outro', porta: 4000 }), 'apoio[1].caminhos[0]', /repetido/);
+  });
+
+  it.each(['', 'API', 'a b', 'a/b', 'a.b', 'a\nUser=root', 'a%i', 'a'.repeat(21), 1, undefined])('recusa o nome de apoio %j', (nome) => {
+    recusar(comApoio({ nome }), 'apoio[0].nome');
+  });
+
+  it.each([
+    'api', '', '/', '//', '/api/', '/a//b', '/../x', '/a/..', '/a/./b', '/a?b', '/a#b', '/a b', '/a%2f', '/a\\b', '/a\nb', '/a\r\nHost: x',
+    '/_plataforma', '/_plataforma/api', '/_PLATAFORMA/x', `/${'a'.repeat(100)}`, 1,
+  ])('recusa o caminho de apoio %j', (caminho) => recusar(comApoio({ caminhos: [caminho] }), 'apoio[0].caminhos[0]'));
+
+  it.each([
+    [{ apoio: {} }, 'apoio'], [{ apoio: ['x'] }, 'apoio[0]'], [comApoio({ caminhos: '/api' }), 'apoio[0].caminhos'],
+    [comApoio({ comando: '' }), 'apoio[0].comando'], [comApoio(...Array.from({ length: 6 }, (_, i) => ({ nome: `a${i}`, porta: 4000 + i, caminhos: [] }))), 'apoio'],
+  ])('recusa %j', (campos, campo) => recusar({ ...TELA_E_API, ...campos }, campo));
+
+  it.each(['reiniciarQuando', 'sinais.percebida', 'sinais.aplicada', 'sinais.caiu'])('recusa agente.%s inválida ou com mais de 500 caracteres', (qual) => {
+    const com = (valor: string) => {
+      const { agente } = TELA_E_API;
+      const [, sinal] = qual.split('.');
+      return { ...TELA_E_API, agente: sinal ? { ...agente, sinais: { ...agente.sinais, [sinal]: valor } } : { ...agente, [qual]: valor } };
+    };
+    recusar(com('('), `agente.${qual}`);
+    recusar(com('a'.repeat(501)), `agente.${qual}`, /500/);
+    expect(lerReceita({ dados: com('a'.repeat(500)) })).toEqual(com('a'.repeat(500)));
+  });
+
+  it('recusa o ajuste grande demais ou que não é um patch, sem repeti-lo', () => {
+    const grande = AJUSTE + `+${'segredo-inventado '.repeat(12_000)}\n`;
+    for (const [ajuste, motivo] of [
+      [grande, /200 KB/], ['segredo-inventado', /patch/], ['', /./], [1, /./], ['diff --git a/x b/x\n', /patch/], [`texto\n${AJUSTE}`, /patch/],
+      // Um atalho ou um submódulo levaria o que é gravado depois para fora do projeto.
+      ['diff --git a/x b/x\nnew file mode 120000\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+/etc\n', /atalho/],
+      ['diff --git a/x b/x\nindex 1111111..2222222 120000\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-/a\n+/b\n', /atalho/],
+      ['diff --git a/x b/x\nnew file mode 160000\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+Subproject commit 1\n', /atalho/],
+      ['diff --git a/x b/x\nnew file mode 0120777\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+/etc\n', /atalho/], // o git também o lê como atalho
+    ] as const) {
+      recusar({ ...TELA_E_API, ajuste }, 'ajuste', motivo);
+      expect(() => lerReceita({ dados: { ...TELA_E_API, ajuste } })).toThrow(/^(?!.*segredo-inventado)/);
+    }
+    const executavel = 'diff --git a/x b/x\nnew file mode 100755\nindex 0000000..1111111\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+new file mode 120000\n';
+    expect(lerReceita({ dados: { ...TELA_E_API, ajuste: executavel } }).ajuste).toBe(executavel);
+    // O fim de linha que o patch exige pode ter se perdido no caminho.
+    expect(lerReceita({ dados: { ...TELA_E_API, ajuste: AJUSTE.trimEnd() } }).ajuste).toBe(AJUSTE);
+  });
+
+  it('num arquivo, que é versionado, recusa a demonstração, que tem senhas', () => {
+    const caminho = arquivo({ ...TELA_E_API, demonstracao: DEMONSTRACAO });
+    expect(() => lerReceita({ arquivo: caminho })).toThrow(/"demonstracao".*arquivo à parte/);
+  });
+
+  it('recusa a demonstração inválida citando o campo, e nunca a senha', () => {
+    const usuarios = [{ perfil: 'P', senha: 'segredo-inventado' }];
+    recusar({ ...TELA_E_API, demonstracao: { ...DEMONSTRACAO, usuarios } }, 'demonstracao.usuarios[0].usuario', /^(?!.*segredo-inventado)/);
+    recusar({ ...TELA_E_API, demonstracao: 'x' }, 'demonstracao.entrar');
+  });
+
+  // A imagem é um argumento do `incus launch`, que roda na workstation.
+  it.each(['--config=security.privileged=true', '-c', 'local:api-base-x', 'api-base-x', 'images:', 'images:--x', 'images:ubuntu 24', 'outra:ubuntu/24.04', 'images:ubuntu/24.04\n'])(
+    'recusa a imagem base %j', (imagemBase) => recusar({ ...TELA_E_API, imagemBase }, 'imagemBase', /images:/));
+
+  it.each(['entrar', 'http://outro.invalid/', '/a b', '/a\r\nX: 1', `/${'a'.repeat(500)}`])('recusa a prontidão no caminho %j', (caminho) => {
+    recusar({ ...TELA_E_API, prontidao: { ...TELA_E_API.prontidao, caminho } }, 'prontidao.caminho');
+  });
+
+  it('recusa textos com caractere nulo, ou longos demais, e uma espera de mais de uma hora', () => {
+    recusar({ ...TELA_E_API, comando: 'a\0b' }, 'comando');
+    recusar({ ...TELA_E_API, servicos: ['x'.repeat(10_001)] }, 'servicos');
+    recusar({ ...TELA_E_API, variaveis: { A: 'a\0' } }, 'variaveis.A');
+    recusar({ ...TELA_E_API, prontidao: { ...TELA_E_API.prontidao, limiteSegundos: 3601 } }, 'prontidao.limiteSegundos');
   });
 });

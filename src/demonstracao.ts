@@ -19,10 +19,11 @@ export function lerDemonstracao(caminho: string): Demonstracao {
     throw new Error(`${motivo}: ${caminho}`);
   }
 
-  function invalido(campo: string): Error {
-    return new Error(`Campo "${campo}" ausente ou inválido no arquivo de demonstração: ${caminho}`);
-  }
+  return conferirDemonstracao(dados, (campo) => new Error(`Campo "${campo}" ausente ou inválido no arquivo de demonstração: ${caminho}`));
+}
 
+/** `invalido`: o erro para um campo. */
+export function conferirDemonstracao(dados: unknown, invalido: (campo: string) => Error): Demonstracao {
   function objeto(valor: unknown, campo: string): Record<string, unknown> {
     if (!eObjeto(valor)) throw invalido(campo);
     return valor;
@@ -36,8 +37,7 @@ export function lerDemonstracao(caminho: string): Demonstracao {
   const raiz = objeto(dados, 'entrar');
   const entrar = objeto(raiz.entrar, 'entrar');
   const destino = texto(entrar.caminho, 'entrar.caminho');
-  // O navegador lê `\` como `/`.
-  if (!/^\/(?![/\\])/.test(destino)) throw invalido('entrar.caminho');
+  if (!eDaAplicacao(destino)) throw invalido('entrar.caminho');
   const { usuarios } = raiz;
   if (!Array.isArray(usuarios) || usuarios.length === 0) throw invalido('usuarios');
 
@@ -57,4 +57,15 @@ export function lerDemonstracao(caminho: string): Demonstracao {
       };
     }),
   };
+}
+
+/** Como o navegador o entende: ele lê `\` como `/`, tira as tabulações e resolve os `..`. A plataforma fica no mesmo endereço. */
+function eDaAplicacao(caminho: string): boolean {
+  const base = 'http://sala.invalid';
+  try {
+    const { origin, pathname } = new URL(caminho, base);
+    return caminho.startsWith('/') && origin === base && !/^\/+_plataforma(\/|$)/i.test(decodeURIComponent(pathname));
+  } catch {
+    return false;
+  }
 }

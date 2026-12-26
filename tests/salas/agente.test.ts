@@ -6,6 +6,7 @@ import { lerConfiguracao } from '../../agente/src/configuracao.ts';
 import { executarProcesso } from '../../src/comando.js';
 import type { Projeto } from '../../src/projetos/projetos.js';
 import type { Receita } from '../../src/receita.js';
+import { AJUSTE, DEMONSTRACAO, TELA_E_API } from '../apoio/receitas-de-exemplo.js';
 import {
   empacotarAgente, escaparParaEnvironmentFile, INSTALACAO_DO_AGENTE, montarAmbienteDoAgente,
 } from '../../src/salas/agente.js';
@@ -76,6 +77,16 @@ describe('montarAmbienteDoAgente', () => {
       ambienteDoAgente: { DOTNET_NOLOGO: '1', HOME: '/home/sala', LANG: 'C.UTF-8' },
     });
   });
+});
+
+it('o agente recebe os processos de apoio, e nunca o ajuste nem as senhas da demonstração', async () => {
+  const receita = { ...TELA_E_API, ajuste: AJUSTE, demonstracao: DEMONSTRACAO };
+  const texto = montarAmbienteDoAgente({ token: 't', projeto: { modelo: 'm' }, receita });
+  expect(lerConfiguracao(await lerComoShell(texto)).receita).toEqual({
+    ...TELA_E_API.agente, porta: 5173, prontidao: { caminho: '/', status: 200 },
+    apoio: [{ nome: 'api', porta: 3001, caminhos: ['/api', '/imagens'] }, { nome: 'fila', porta: 3002 }],
+  });
+  expect(texto).not.toMatch(/senha-de-mentira|diff --git/);
 });
 
 describe('instalação do agente', () => {

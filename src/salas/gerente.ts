@@ -1,3 +1,4 @@
+import type { RotaDoApoio } from '../../agente/src/rotas.ts';
 import type { Projeto } from '../projetos/projetos.js';
 
 // 'desligada': a VM parou, por exemplo com a workstation, e a aplicação não volta com ela. O disco continua inteiro.
@@ -16,7 +17,8 @@ export interface Sala {
   temposMs: Partial<Record<EtapaDaCriacao, number>>;
 }
 
-export interface Endereco { host: string; porta: number }
+/** `apoio`: na mesma máquina, as portas que atendem parte dos caminhos. */
+export interface Endereco { host: string; porta: number; apoio?: RotaDoApoio[] }
 
 export interface Prontidao { caminho: string; status: number } // o que a aplicação responde quando está no ar
 

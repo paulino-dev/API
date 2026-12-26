@@ -1,15 +1,17 @@
 import { Acompanhamento, type PrazosDoAcompanhamento, type Relogio } from './acompanhamento.ts';
-import { CODIGO_DO_PRAZO } from './aplicacao.ts';
+import { CODIGO_DO_PRAZO, comandoDoRegistro } from './aplicacao.ts';
 import { criarFiltro, protegidos } from './segredos.ts';
 
 export interface AmbienteDaPublicacao {
   projeto: string; // /srv/projeto, de onde a aplicação roda
   rascunho: string; // /srv/rascunho, worktree do mesmo repositório em que o agente trabalha
   receita: {
-    compilar: string;
-    reiniciarQuando: string;
-    desfazerBanco: string;
-    sinais: { percebida: string; aplicada: string; caiu: string }; // expressões sobre as linhas do registro
+    compilar?: string;
+    desfazerBanco?: string;
+    // Sem estes dois, toda publicação reinicia a aplicação.
+    reiniciarQuando?: string;
+    sinais?: { percebida: string; aplicada: string; caiu: string }; // expressões sobre as linhas do registro
+    apoio?: { nome: string }[]; // os outros processos, que reiniciam com a aplicação
   };
   segredos?: Record<string, string>; // os de teste, por nome: chegam só aos comandos da receita
   executar(
@@ -26,7 +28,6 @@ export type ResultadoDaPublicacao =
   // `voltou`: o código anterior foi restaurado e a aplicação voltou a responder.
   | { situacao: 'nao-subiu'; registro: string; voltou: boolean };
 
-const LER_REGISTRO = 'journalctl -u api-app -n 40 --no-pager -o cat';
 const INICIO_DA_SALA = 'refs/sala/inicio';
 // O git diz onde fica: o de uma worktree não está no .git dela.
 const DESTRAVAR = 'trava=$(git rev-parse --git-path index.lock) && rm -f -- "$trava"';
@@ -48,14 +49,15 @@ type Volta = { voltou: true; desde: number } | { voltou: false; motivo: string; 
 export class Publicador {
   private readonly ambiente: AmbienteDaPublicacao;
   private readonly aplicacao: Acompanhamento;
-  private readonly reiniciarQuando: RegExp;
+  private readonly reiniciarQuando?: RegExp;
   private readonly limpar: (texto: string) => string;
   private fila: Promise<unknown> = Promise.resolve();
 
   constructor(ambiente: AmbienteDaPublicacao, prazos?: Partial<PrazosDoAcompanhamento>, relogio?: Relogio) {
     this.ambiente = ambiente;
     this.aplicacao = new Acompanhamento(ambiente, prazos, relogio);
-    this.reiniciarQuando = new RegExp(ambiente.receita.reiniciarQuando);
+    const { sinais, reiniciarQuando } = ambiente.receita;
+    if (sinais && reiniciarQuando) this.reiniciarQuando = new RegExp(reiniciarQuando);
     this.limpar = criarFiltro(protegidos(ambiente.segredos ?? {}));
   }
 
@@ -71,8 +73,10 @@ export class Publicador {
       const arvore = await this.arvoreDoRascunho();
       if (arvore === (await this.arvoreDe(anterior))) return { situacao: 'sem-mudanca' };
 
-      const compilacao = await this.executarDaReceita(receita.compilar, LIMITE_DA_COMPILACAO_MS);
-      if (compilacao.codigo !== 0) return { situacao: 'nao-compila', erros: resumirErros(compilacao) };
+      if (receita.compilar) {
+        const compilacao = await this.executarDaReceita(receita.compilar, LIMITE_DA_COMPILACAO_MS);
+        if (compilacao.codigo !== 0) return { situacao: 'nao-compila', erros: resumirErros(compilacao) };
+      }
 
       // Criado a partir da árvore compilada, o commit junta num só os que o agente tenha feito por conta própria.
       const commit = await this.git(rascunho, `${COMO_SALA} commit-tree ${arvore} -p ${anterior} -m "$RESUMO"`, {
@@ -201,9 +205,11 @@ export class Publicador {
   }
 
   private async pedeReinicio(de: string, ate: string): Promise<boolean> {
+    const { reiniciarQuando } = this;
+    if (!reiniciarQuando) return true;
     // `-z` não escapa acentos; sem `--no-renames`, a origem de um arquivo movido não apareceria.
     const caminhos = await this.git(this.ambiente.projeto, `diff --name-only --no-renames -z ${de} ${ate}`);
-    return caminhos.split('\0').some((caminho) => caminho && this.reiniciarQuando.test(caminho));
+    return caminhos.split('\0').some((caminho) => caminho && reiniciarQuando.test(caminho));
   }
 
   private async descartar(): Promise<void> {
@@ -254,7 +260,7 @@ export class Publicador {
       await this.exigirProjetoLimpo();
       // Desfazer o banco compila o rascunho, que precisa ser igual ao publicado.
       await this.descartar();
-      if (comBanco) {
+      if (comBanco && receita.desfazerBanco) {
         mexeuNoBanco = true;
         const { codigo, saida } = await this.executarDaReceita(receita.desfazerBanco, LIMITE_DO_BANCO_MS, { COMMIT_ANTERIOR: anterior });
         if (codigo !== 0) throw new Error(`O banco não pôde ser desfeito.\n${ultimasLinhas(saida)}`);
@@ -278,8 +284,9 @@ export class Publicador {
     anterior: string,
     comBanco: boolean,
   ): Promise<{ registro: string; voltou: boolean }> {
-    const { projeto, rascunho } = this.ambiente;
-    const { saida } = await this.ambiente.executar(LER_REGISTRO, { pasta: projeto, limiteMs: LIMITE_DO_REGISTRO_MS });
+    const { projeto, rascunho, receita } = this.ambiente;
+    const lerRegistro = `${comandoDoRegistro(receita.apoio)} -n 40 --no-pager -o cat`;
+    const { saida } = await this.ambiente.executar(lerRegistro, { pasta: projeto, limiteMs: LIMITE_DO_REGISTRO_MS });
     const registro = this.limpar(saida).trim();
     const volta = await this.voltar(anterior, comBanco);
     if (volta.voltou) {

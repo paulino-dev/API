@@ -19,7 +19,6 @@ import { criarPortao } from './portao/portao.js';
 import { conferirCadastro } from './projetos/conferencia.js';
 import { Projetos } from './projetos/projetos.js';
 import { verificarProntidao } from './prontidao.js';
-import { lerReceita } from './receita.js';
 import { empacotarAgente, montarAmbienteDoAgente } from './salas/agente.js';
 import { CicloDeVida } from './salas/ciclo-de-vida.js';
 import { arquivosAlterados, obterCodigo } from './salas/codigo.js';
@@ -81,7 +80,7 @@ try {
   const anotacoes = new BuscaDeAnotacoes({ banco, conhecimento, cliente: (salaId) => chat.cliente(salaId) });
   const gerente = new GerenteIncus({
     incus: new ClienteIncus(executarProcesso),
-    lerReceita: ({ receita }) => lerReceita(receita),
+    lerReceita: ({ id }) => projetos.receita(id),
     // As chaves são lidas só na hora do uso: uma trocada no cadastro já vale para a próxima sala.
     obterCodigo: async (projeto) =>
       obterCodigo(executarProcesso, projeto, (await projetos.chaves(projeto.id, projeto.repositorio)).github, pastaDeDados),

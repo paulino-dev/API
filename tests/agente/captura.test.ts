@@ -20,6 +20,7 @@ class NavegadorFalso {
   travar = false;
   destino: string | undefined;
   sessoes = new Set<object>();
+  desviar: ((url: string) => string | undefined) | undefined;
 
   abrir = async () => {
     this.abertos++;
@@ -27,7 +28,15 @@ class NavegadorFalso {
   };
   contexto() {
     this.contextos++;
-    const contexto = { newPage: async () => this.pagina(contexto), close: async () => {}, setDefaultTimeout: () => {} };
+    const contexto = { newPage: async () => this.pagina(contexto), close: async () => {}, setDefaultTimeout: () => {},
+      route: async (serve: (url: URL) => boolean, tratar: (rota: object) => Promise<void>) => {
+        this.desviar = (url) => {
+          let novo: string | undefined;
+          if (serve(new URL(url))) void tratar({ request: () => ({ url: () => url }), continue: async (o: { url: string }) => void (novo = o.url) });
+          return novo;
+        };
+      },
+    };
     return contexto;
   }
   pagina(contexto: object) {
@@ -162,4 +171,16 @@ describe('captura de tela', () => {
     await Promise.all([captura.tela('/a', 'computador'), captura.tela('/b', 'celular')]);
     expect(navegador.passos).toEqual(['1366x820', 'ir /a', 'foto', '390x844', 'ir /b', 'foto']);
   });
+});
+
+it('os caminhos dos processos de apoio vão à porta deles, como no proxy', async () => {
+  await criar({ apoio: [{ porta: 3001, caminhos: ['/api'] }, { porta: 3002 }] }).tela('/', 'computador');
+  const desviar = navegador.desviar!;
+  expect(desviar(`${BASE}/api/x?y=1`)).toBe('http://127.0.0.1:3001/api/x?y=1');
+  for (const url of [`${BASE}/apis`, `${BASE}/`, 'http://fora.invalid/api/x', 'http://127.0.0.1:9000/api']) expect(desviar(url)).toBeUndefined();
+});
+
+it('sem processos de apoio, nenhum pedido é desviado', async () => {
+  await criar().tela('/', 'computador');
+  expect(navegador.desviar).toBeUndefined();
 });

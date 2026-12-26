@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { Acompanhamento, type PrazosDoAcompanhamento } from '../../agente/src/acompanhamento.ts';
+import type { AmbienteDaPublicacao } from '../../agente/src/publicacao.ts';
 import { lerReceita } from '../../src/receita.js';
 
 const REINICIO = 'sudo systemctl restart api-app';
+const ESTADO = 'systemctl show -p ActiveState --value api-app';
 const COMECO = 1_800_000_000_000;
-const { agente: receita } = lerReceita('receitas/atividades-juridicas.json');
+const { agente: receita } = lerReceita({ arquivo: 'receitas/atividades-juridicas.json' });
 
 const MUDOU = 'dotnet watch ⌚ File updated: ./src/Tela.razor';
 const APLICOU = 'dotnet watch 🔥 C# and Razor changes applied in 12ms.';
@@ -17,15 +19,16 @@ let codigoDoReinicio: number;
 let reinicios: number[];
 let comandos: string[];
 let responde: (segundo: number) => boolean | Promise<boolean>;
+let estadoDaUnidade: () => string;
 
 const segundo = () => (agora - COMECO) / 1000;
 
-function criar(prazos: Partial<PrazosDoAcompanhamento> = {}): Acompanhamento {
+function criar(prazos: Partial<PrazosDoAcompanhamento> = {}, daReceita: AmbienteDaPublicacao['receita'] = receita): Acompanhamento {
   return new Acompanhamento(
     {
       projeto: '/projeto',
       rascunho: '/rascunho',
-      receita,
+      receita: daReceita,
       async executar(comando) {
         comandos.push(comando);
         if (comando === REINICIO) {
@@ -34,7 +37,8 @@ function criar(prazos: Partial<PrazosDoAcompanhamento> = {}): Acompanhamento {
           for (const { depois, linha } of aoReiniciar) registro.push({ em: segundo() + depois, linha });
           return { codigo: codigoDoReinicio, saida: '' };
         }
-        const desde = /^journalctl -u api-app --since @(\d+\.\d{3}) --no-pager -o cat$/.exec(comando)?.[1];
+        if (comando === ESTADO) return { codigo: 0, saida: `${estadoDaUnidade()}\n` };
+        const desde = /^journalctl -u api-app(?: -u api-app-api)? --since @(\d+\.\d{3}) --no-pager -o cat$/.exec(comando)?.[1];
         if (desde === undefined) return { codigo: 0, saida: '' };
         const visiveis = registro.filter(({ em }) => COMECO + em * 1000 >= Number(desde) * 1000 && em <= segundo());
         return { codigo: 0, saida: visiveis.map(({ linha }) => `${linha}\n`).join('') };
@@ -54,6 +58,7 @@ beforeEach(() => {
   reinicios = [];
   comandos = [];
   responde = () => true;
+  estadoDaUnidade = () => 'active';
 });
 
 describe('mudança sem reinício', () => {
@@ -213,4 +218,32 @@ describe('reinício', () => {
     expect(renovar).toBeGreaterThanOrEqual(0);
     expect(renovar).toBeLessThan(comandos.indexOf(REINICIO));
   });
+});
+
+describe('receita sem sinais', () => {
+  it('chega quando a aplicação responde depois do reinício, sem falhar durante a acomodação, e sem ler o registro', async () => {
+    responde = (s) => s >= 20 && s !== 22;
+    expect(await criar({}, {}).reiniciar('c')).toBe(true);
+    expect(segundo()).toBe(26); // responde de novo aos 23 s, e fica 3 s
+    expect(comandos.some((comando) => comando.startsWith('journalctl'))).toBe(false);
+  });
+
+  it('se o processo terminou com erro, falha na hora', async () => {
+    responde = () => false;
+    estadoDaUnidade = () => (segundo() >= 5 ? 'failed' : 'active');
+    expect(await criar({}, {}).reiniciar('c')).toBe(false);
+    expect(segundo()).toBe(5);
+  });
+
+  it('se nunca responde, falha no prazo do reinício', async () => {
+    responde = () => false;
+    expect(await criar({}, {}).reiniciar('c')).toBe(false);
+    expect(segundo()).toBe(121);
+  });
+});
+
+it('com processos de apoio, os sinais valem para o registro de todos', async () => {
+  registro = [{ em: 1, linha: MUDOU }, { em: 3, linha: APLICOU }];
+  expect(await criar({}, { ...receita, apoio: [{ nome: 'api' }] }).mudancaChegou(COMECO, 'c')).toBe(true);
+  expect(comandos.filter((comando) => comando.startsWith('journalctl')).every((comando) => comando.includes('-u api-app -u api-app-api '))).toBe(true);
 });

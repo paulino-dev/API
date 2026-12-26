@@ -61,11 +61,13 @@ const travarProjeto = () => gravar(projeto, '.git/index.lock', '');
 const destravarProjeto = () => rmSync(join(projeto, '.git/index.lock'), { force: true });
 const vezes = (comando: string) => chamadas.filter((c) => c.comando === comando).length;
 
-function criar(prazos: Partial<PrazosDoAcompanhamento> = {}, segredos?: Record<string, string>): Publicador {
+const RECEITA: AmbienteDaPublicacao['receita'] = { compilar: 'compilar', reiniciarQuando: '/Migrations/', desfazerBanco: 'voltar-banco', sinais: SINAIS };
+
+function criar(prazos: Partial<PrazosDoAcompanhamento> = {}, segredos?: Record<string, string>, receita = RECEITA): Publicador {
   const ambiente: AmbienteDaPublicacao = {
     projeto,
     rascunho,
-    receita: { compilar: 'compilar', reiniciarQuando: '/Migrations/', desfazerBanco: 'voltar-banco', sinais: SINAIS },
+    receita,
     segredos,
     async executar(comando, opcoes) {
       chamadas.push({ comando, opcoes });
@@ -737,4 +739,60 @@ describe('com segredos de teste', () => {
     expect(JSON.stringify([resultado, registrar.mock.calls])).not.toContain('inventada');
     registrar.mockRestore();
   });
+});
+
+describe('receita sem sinais', () => {
+  const semRecarga = (receita: AmbienteDaPublicacao['receita'] = {}) => criar({}, undefined, receita);
+  beforeEach(() => {
+    simulados['systemctl show -p ActiveState --value api-app'] = () => ok('active');
+    sinais = () => expect.unreachable();
+  });
+
+  it('toda publicação reinicia, sem compilar, e espera a prontidão', async () => {
+    gravar(rascunho, 'tela.txt', 'novo');
+    let segundos = 0;
+    responde = () => ++segundos > 20;
+    expect(await semRecarga().publicar('x')).toEqual({ situacao: 'publicada' });
+    expect(segundos).toBeGreaterThan(20);
+    expect(chamadas.map((c) => c.comando).filter((c) => c in simulados && !c.startsWith('systemctl'))).toEqual([REINICIO]);
+    expect(ler(projeto, 'tela.txt')).toBe('novo');
+  });
+
+  it('se não subir, volta atrás e reinicia de novo', async () => {
+    gravar(rascunho, 'tela.txt', 'quebrado');
+    responde = () => ler(projeto, 'tela.txt') !== 'quebrado';
+    expect(await semRecarga().publicar('x')).toEqual({ situacao: 'nao-subiu', registro: 'linha do registro', voltou: true });
+    expect(vezes(REINICIO)).toBe(2);
+    await tudoVoltouAo(inicio);
+  });
+
+  it('desfazer também reinicia, e desfaz o banco quando a receita diz como', async () => {
+    for (const receita of [{}, { desfazerBanco: 'voltar-banco' }]) {
+      const publicador = semRecarga(receita);
+      gravar(rascunho, 'tela.txt', 'novo');
+      await publicador.publicar('x');
+      chamadas = [];
+      expect(await publicador.desfazer()).toBe('desfeita');
+      expect([vezes(REINICIO), vezes('voltar-banco')]).toEqual([1, 'desfazerBanco' in receita ? 1 : 0]);
+      await tudoVoltouAo(inicio);
+    }
+  });
+
+  it('sem comando para o banco, a volta que falha não diz que mexeu nele', async () => {
+    gravar(rascunho, 'tela.txt', 'novo');
+    const publicador = semRecarga();
+    await publicador.publicar('x');
+    travarProjeto();
+    const antes = vezes(REINICIO);
+    expect(await publicador.desfazer().finally(destravarProjeto)).toBe('falhou');
+    expect(vezes(REINICIO)).toBe(antes);
+  });
+});
+
+it('o registro da versão que não subiu reúne os processos de apoio', async () => {
+  simulados['journalctl -u api-app -u api-app-api -n 40 --no-pager -o cat'] = () => ok('erro da api');
+  gravar(rascunho, 'tela.txt', 'x');
+  responde = () => ler(projeto, 'tela.txt') !== 'x';
+  const publicador = criar({}, undefined, { ...RECEITA, apoio: [{ nome: 'api' }] });
+  expect(await publicador.publicar('x')).toMatchObject({ registro: 'erro da api', voltou: true });
 });

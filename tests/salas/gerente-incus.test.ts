@@ -1,22 +1,25 @@
 import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import {
   existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { format } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EntregaDeConhecimento } from '../../agente/src/protocolo.ts';
-import type { Resultado } from '../../src/comando.js';
+import { executarProcesso, type Resultado } from '../../src/comando.js';
 import type { Projeto } from '../../src/projetos/projetos.js';
 import type { Receita } from '../../src/receita.js';
 import { obterCodigo } from '../../src/salas/codigo.js';
 import { montarAmbienteDaAplicacao } from '../../src/salas/ambiente-da-aplicacao.js';
 import { INSTALACAO_DO_AGENTE, montarAmbienteDoAgente } from '../../src/salas/agente.js';
 import type { Endereco, Sala } from '../../src/salas/gerente.js';
-import { GerenteIncus } from '../../src/salas/gerente-incus.js';
+import { comandoDasPortas, GerenteIncus } from '../../src/salas/gerente-incus.js';
 import { COMANDO_DE_ATUALIZACAO } from '../../src/salas/imagem-base.js';
 import { CONSULTA } from '../apoio/executor-falso.js';
+import { AJUSTE, DEMONSTRACAO, TELA_E_API } from '../apoio/receitas-de-exemplo.js';
 import { incusFalso } from '../apoio/incus-falso.js';
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -48,7 +51,7 @@ const atualizar = (n: string) => [
   'setpriv', '--reuid', '1500', '--regid', '1500', '--init-groups', 'bash', '-lc', COMANDO_DE_ATUALIZACAO,
 ];
 const SUBIR =
-  'systemd-run --unit api-app --uid sala --property TimeoutStopSec=3 --property EnvironmentFile=/etc/api-app.env ' +
+  'systemd-run --unit api-app --uid sala --property RemainAfterExit=yes --property TimeoutStopSec=3 --property EnvironmentFile=/etc/api-app.env ' +
   '/bin/bash -l /srv/iniciar-aplicacao.sh';
 const PASTA_DO_AMBIENTE = 'rm -rf /srv/envio-do-ambiente && install -d -m 700 -o root -g root /srv/envio-do-ambiente';
 const ENTREGAR_AMBIENTE =
@@ -60,7 +63,7 @@ const PASTA_DE_ENVIO = 'rm -rf /srv/envio-do-agente && install -d -m 700 -o root
 const INICIAR_AGENTE =
   'systemd-run --unit api-agente --uid sala --working-directory /srv/agente ' +
   '--property EnvironmentFile=/etc/api-agente.env --property Restart=on-failure --property RestartSec=2 ' +
-  '--property TimeoutStopSec=15 node src/principal.ts';
+  '--property TimeoutStopSec=15 /usr/local/node/bin/node src/principal.ts';
 
 const comoRoot = (n: string, comando: string) => ['exec', n, '--', 'bash', '-lc', comando];
 const comoSala = (n: string, comando: string) => [
@@ -246,7 +249,7 @@ describe('GerenteIncus: criar', () => {
       comoRoot(nome, INICIAR_AGENTE),
     ]);
     expect(enviados[1]!.conteudo).toBe(montarAmbienteDaAplicacao(receita, {}));
-    expect(enviados[2]!.conteudo).toBe('#!/bin/bash\ncd /srv/projeto\nexec npm run dev -- --nome "a b"\n');
+    expect(enviados[2]!.conteudo).toBe('#!/bin/bash\ncd /srv/projeto || exit 1\nnpm run dev -- --nome "a b"\n');
 
     // As chaves já conhecidas são gravadas entre a cópia e o início.
     const operacoes = chamadas.map(([operacao]) => operacao);
@@ -820,7 +823,7 @@ describe('GerenteIncus: várias salas', () => {
     expect([...instancias.keys()].sort()).toEqual(['sala-x-00000001', 'sala-x-y-00000002']);
     expect(chamadas).toContainEqual(['copy', 'api-base-x/pronta', 'sala-x-00000001']);
     expect(chamadas).toContainEqual(['copy', 'api-base-x-y/pronta', 'sala-x-y-00000002']);
-    expect(enviados.filter(({ destino }) => destino === '/srv/iniciar-aplicacao.sh').map(({ conteudo }) => conteudo.split('exec ')[1]).sort())
+    expect(enviados.filter(({ destino }) => destino === '/srv/iniciar-aplicacao.sh').map(({ conteudo }) => conteudo.split('exit 1\n')[1]).sort())
       .toEqual(['npm run dev -- --nome "a b"\n', 'subir outra\n']);
     expect((await gerente.consultar()).salas.map(({ sala, endereco, prontidao }) => [sala.projetoId, endereco?.porta, prontidao])).toEqual([
       ['x', 5133, { caminho: '/entrar', status: 200 }], ['x-y', 6000, { caminho: '/outra', status: 200 }],
@@ -941,6 +944,121 @@ describe('GerenteIncus: várias salas', () => {
     await criar(ID);
     expect(await terminar(ID)).toMatchObject({ estado: 'falhou', etapa: 'vm', motivoDaFalha: 'A receita sumiu.' });
     expect(chamadas.filter(([operacao]) => operacao !== 'query')).toEqual([]);
+  });
+});
+
+describe('GerenteIncus: processos de apoio, ajuste e demonstração da receita', () => {
+  const { apoio } = TELA_E_API;
+  const ROTAS = [{ porta: 3001, caminhos: ['/api', '/imagens'] }];
+  const subirApoio = (nome: string) =>
+    `systemd-run --unit api-app-${nome} --uid sala --property PartOf=api-app.service --property Before=api-app.service ` +
+    '--property Restart=always --property RestartSec=1 --property StartLimitIntervalSec=0 ' +
+    `--property TimeoutStopSec=3 --property EnvironmentFile=/etc/api-app.env /bin/bash -l /srv/iniciar-aplicacao-${nome}.sh`;
+
+  it('sobem antes da aplicação, cada um na unidade dele, e a sala leva os caminhos no endereço', async () => {
+    const prontas: Endereco[] = [];
+    const { gerente, criar, terminar, chamadas, enviados } = montar({ receita: { apoio }, aoFicarPronta: (_sala, endereco) => prontas.push(endereco) });
+    await criar(ID);
+    expect((await terminar(ID)).estado).toBe('pronta');
+    const comandos = chamadas.map((c) => c.at(-1)!);
+    expect(comandos.filter((c) => c.startsWith('systemd-run --unit api-app'))).toEqual([subirApoio('api'), subirApoio('fila'), SUBIR]);
+    expect(enviados.find(({ destino }) => destino === '/srv/iniciar-aplicacao-api.sh')?.conteudo)
+      .toBe('#!/bin/bash\ncd /srv/projeto || exit 1\ncd api && PORT=3001 npm start\n');
+    const esperado = { host: '10.77.0.23', porta: 5133, apoio: ROTAS };
+    expect(prontas).toEqual([esperado]);
+    expect(await gerente.endereco(ID)).toEqual(esperado);
+    await gerente.pausar(ID);
+    expect((await gerente.retomar(ID)).endereco).toEqual(esperado);
+  });
+
+  it('a sala só fica pronta com todos aceitando conexão: os que têm caminhos, de fora da VM; os outros, de dentro', async () => {
+    let recusas = 2;
+    const { criar, terminar, chamadas } = montar({
+      receita: { apoio },
+      interceptar: (a) => (a.at(-1)!.includes('/dev/tcp/') && recusas-- > 0 ? { codigo: 1, saida: '3001\n', erro: '' } : undefined),
+    });
+    await criar(ID);
+    expect((await terminar(ID)).estado).toBe('pronta');
+    const consultas = chamadas.map((c) => c.at(-1)!).filter((c) => c.includes('/dev/tcp/'));
+    expect(consultas).toHaveLength(3);
+    expect(consultas[0]).toContain('for alvo in 10.77.0.23/3001 localhost/3002; do');
+  });
+
+  it('o que nunca aceita conexão é citado na falha, com o registro de todos', async () => {
+    const { criar, terminar } = montar({
+      receita: { apoio },
+      interceptar: (a) => {
+        const comando = a.at(-1)!;
+        if (comando.includes('/dev/tcp/')) return { codigo: 1, saida: '3001\n', erro: '' };
+        return comando.startsWith('journalctl -u api-app -u api-app-api -u api-app-fila -n 40') ? { codigo: 0, saida: 'erro da api\n', erro: '' } : undefined;
+      },
+    });
+    await criar(ID);
+    const sala = await terminar(ID);
+    expect(sala).toMatchObject({ estado: 'falhou', etapa: 'aplicacao' });
+    expect(sala.motivoDaFalha).toMatch(/processo de apoio "api" não aceitou conexão na porta 3001/);
+    expect(sala.motivoDaFalha).toMatch(/0\.0\.0\.0[^]*erro da api/);
+  });
+
+  it('a consulta às portas, no shell de verdade, diz a primeira que não aceita', async () => {
+    const servidor = createServer().listen(0, '127.0.0.1');
+    await once(servidor, 'listening');
+    const { port } = servidor.address() as AddressInfo;
+    const consultar = (portas: number[]) => executarProcesso('bash', ['-c', comandoDasPortas(portas.map((porta) => ({ host: '127.0.0.1', porta })))]);
+    expect(await consultar([port])).toEqual({ codigo: 0, saida: '', erro: '' });
+    expect(await consultar([port, 1])).toEqual({ codigo: 1, saida: '1\n', erro: '' });
+    servidor.close();
+  });
+
+  it('a configuração estragada na instância não leva o proxy a lugar nenhum', async () => {
+    const { gerente, instalar } = montar();
+    for (const apoio of ['x', [{ porta: 'x', caminhos: ['/api'] }], [{ porta: 3001, caminhos: '/api' }], [null]]) {
+      instalar(NOME, { ...configPronta, 'user.api.aplicacao': JSON.stringify({ porta: 5133, caminho: '/', status: 200, apoio }) }, '10.77.0.9');
+      expect(await gerente.endereco(ID)).toBeUndefined();
+    }
+  });
+
+  it('o ajuste é enviado antes de o código ser atualizado, e o arquivo sai da VM depois', async () => {
+    const { criar, terminar, chamadas, enviados } = montar({ receita: { ajuste: AJUSTE } });
+    await criar(ID);
+    expect((await terminar(ID)).estado).toBe('pronta');
+    const onde = chamadas.findIndex((c) => c.at(-1) === `${NOME}/srv/ajuste.patch`);
+    expect(chamadas[onde + 1]).toEqual(atualizar(NOME));
+    expect(chamadas[onde + 2]).toEqual(comoRoot(NOME, 'rm -rf /srv/chegada /srv/ajuste.patch'));
+    const enviado = enviados.find(({ destino }) => destino === '/srv/ajuste.patch')!;
+    expect(enviado.conteudo).toBe(AJUSTE);
+    expect(existsSync(enviado.origem)).toBe(false);
+  });
+
+  it('o ajuste que não se aplica mais diz isso no motivo da falha', async () => {
+    const { criar, terminar } = montar({
+      receita: { ajuste: AJUSTE },
+      interceptar: (a) => (a.at(-1) === COMANDO_DE_ATUALIZACAO ? falha('error: patch failed: porta.txt:1\najuste-nao-se-aplica\n') : undefined),
+    });
+    await criar(ID);
+    const { estado, etapa, motivoDaFalha } = await terminar(ID);
+    expect([estado, etapa]).toEqual(['falhou', 'codigo']);
+    expect(motivoDaFalha).toMatch(/^O ajuste .*não se aplica mais.*prepar.*\nerror: patch failed: porta\.txt:1$/i);
+    expect(motivoDaFalha).not.toContain('commit-tree');
+  });
+
+  it('a demonstração da receita vai num arquivo só do dono; a do projeto vale mais', async () => {
+    const doProjeto = join(pasta, 'demonstracao.json');
+    writeFileSync(doProjeto, '{"do":"projeto"}');
+    for (const [id, demonstracao, conteudo] of [
+      ['00000001', undefined, JSON.stringify(DEMONSTRACAO)], ['00000002', doProjeto, '{"do":"projeto"}'],
+    ] as const) {
+      let modo = 0;
+      const { criar, terminar, chamadas, enviados } = montar({
+        receita: { demonstracao: DEMONSTRACAO }, projeto: { demonstracao },
+        interceptar: (a) => { if (a.at(-1)!.endsWith('envio-do-agente/demonstracao.json')) modo = statSync(a[2]!).mode & 0o777; return undefined; },
+      });
+      await criar(id);
+      expect((await terminar(id)).estado).toBe('pronta');
+      expect(enviados.filter(({ destino }) => destino.endsWith('/demonstracao.json')).map((e) => e.conteudo)).toEqual([conteudo]);
+      if (!demonstracao) expect(modo).toBe(0o600);
+      expect(JSON.stringify(chamadas)).not.toContain('senha-de-mentira');
+    }
   });
 });
 

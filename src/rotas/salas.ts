@@ -127,7 +127,7 @@ function paraTela(sala: SalaDoUsuario, usuario: Usuario) {
     id, projetoId, projetoNome, estado, etapa, criadaEm, usadaEm, temposMs,
     minha: sala.donoId === usuario.id,
     ...(sala.comDadosFicticios && { comDadosFicticios: true }),
-    ...(sala.demonstracao !== undefined && { comDemonstracao: true }),
+    ...(sala.comDemonstracao && { comDemonstracao: true }),
     comAgente: true,
     ...(usuario.papel === 'administrador' && soDoAdministrador(sala)),
   };

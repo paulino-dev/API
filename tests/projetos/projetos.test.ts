@@ -7,6 +7,7 @@ import { conferirDadosFicticios, ErroDeProjeto, Projetos, type DadosDoProjeto } 
 import { criarCifra } from '../../src/seguranca/cifra.js';
 import type { Usuario } from '../../src/usuarios/usuarios.js';
 import { criarEsquemaDeTeste, type EsquemaDeTeste } from '../apoio/banco-de-teste.js';
+import { DEMONSTRACAO, TELA_E_API } from '../apoio/receitas-de-exemplo.js';
 import { CHAVES, criarRaizDeTeste, DADOS } from '../apoio/projeto-de-teste.js';
 
 let raiz: string;
@@ -364,5 +365,73 @@ describe('comSegredos', () => {
     expect(avisar).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/GitHub do projeto "loja"/));
     expect(JSON.stringify(avisar.mock.calls)).not.toContain(CHAVES.github);
     await expect(projetos.comSegredos('nenhum')).rejects.toThrow(ErroDeProjeto);
+  });
+});
+
+describe('a receita que um preparo escreveu', () => {
+  const comDemonstracao = { ...TELA_E_API, demonstracao: DEMONSTRACAO };
+  const { dadosFicticios: _semDados, ...SEM_DADOS } = DADOS;
+  const guardado = async () => (await banco.consultar<Record<string, unknown>>('SELECT * FROM projetos'))[0]!;
+
+  it('sem ela, vale a do arquivo; com ela, ela vale mais', async () => {
+    await projetos.criar({ ...SEM_DADOS, receita: 'receitas/sem-dados.json' });
+    expect(await projetos.receita('loja')).toMatchObject({ porta: 5000, comando: 'subir' });
+    await projetos.guardarReceita('loja', { ...comDemonstracao, estranho: 1 });
+    expect(await projetos.receita('loja')).toEqual(comDemonstracao);
+    await projetos.guardarReceita('loja', TELA_E_API); // sem usuários, os de antes saem
+    expect(await projetos.receita('loja')).toEqual(TELA_E_API);
+    await expect(projetos.receita('nenhum')).rejects.toThrow('Projeto não encontrado');
+    await expect(projetos.guardarReceita('nenhum', TELA_E_API)).rejects.toThrow('Projeto não encontrado');
+  });
+
+  it('as senhas da demonstração ficam cifradas, à parte, e não aparecem para o administrador', async () => {
+    await projetos.criar(SEM_DADOS);
+    await projetos.guardarReceita('loja', { ...comDemonstracao, aplicarDados: 'x' });
+    const linha = await guardado();
+    expect(linha.receita_aprendida).toEqual({ ...TELA_E_API, aplicarDados: 'x' });
+    expect(linha.demonstracao_aprendida).toEqual(expect.any(String));
+    for (const visto of [linha, await projetos.listar(), await projetos.obter('loja')]) expect(JSON.stringify(visto)).not.toMatch(/senha-de-mentira|gerente@/);
+    expect(JSON.stringify(await projetos.listar())).not.toMatch(/aprendida/);
+  });
+
+  it('se elas não puderem ser lidas, a receita vale sem elas', async () => {
+    const aviso = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await projetos.criar(SEM_DADOS);
+    await projetos.guardarReceita('loja', { ...comDemonstracao, aplicarDados: 'x' });
+    const outra = new Projetos(banco, criarCifra(randomBytes(32)), raiz);
+    expect(await outra.receita('loja')).toEqual({ ...TELA_E_API, aplicarDados: 'x' });
+    expect(aviso).toHaveBeenCalledWith(expect.stringContaining('demonstração'));
+  });
+
+  it('a inválida é recusada, e a que valia continua', async () => {
+    await projetos.criar({ ...SEM_DADOS, receita: 'receitas/sem-dados.json' });
+    await projetos.guardarReceita('loja', TELA_E_API);
+    for (const ruim of [null, {}, { ...TELA_E_API, porta: 5190 }, { ...TELA_E_API, instrucoes: 1, agente: {} }]) {
+      expect(await campoRecusado(projetos.guardarReceita('loja', ruim))).toBe('receita');
+    }
+    expect(await projetos.receita('loja')).toEqual(TELA_E_API);
+  });
+
+  it('nem a chave nem um segredo de teste do projeto podem ficar nela, em nenhuma parte', async () => {
+    await projetos.criar({ ...SEM_DADOS, ...CHAVES, receita: 'receitas/sem-dados.json', segredosDeTeste: { SENHA: 'segredo-inventado "x"' } });
+    for (const valor of [CHAVES.github, CHAVES.anthropic, 'segredo-inventado "x"']) {
+      const usuarios = [{ ...DEMONSTRACAO.usuarios[0], senha: valor }];
+      for (const receita of [
+        { ...TELA_E_API, comando: `SENHA='${valor}' subir` }, { ...TELA_E_API, variaveis: { A: valor } }, { ...TELA_E_API, demonstracao: { ...DEMONSTRACAO, usuarios } },
+      ]) {
+        const erro = await projetos.guardarReceita('loja', receita).then(() => expect.unreachable(), (motivo: Error) => motivo);
+        expect(erro.message).toMatch(/chave ou um segredo de teste/);
+        expect(erro.message).not.toContain(valor);
+      }
+    }
+    expect((await guardado()).receita_aprendida).toBeNull();
+  });
+
+  it('os dados fictícios são conferidos com a que vale', async () => {
+    await projetos.criar(DADOS); // a do arquivo sabe aplicá-los
+    expect(await campoRecusado(projetos.guardarReceita('loja', TELA_E_API))).toBe('dadosFicticios');
+    await projetos.alterar('loja', { dadosFicticios: null });
+    await projetos.guardarReceita('loja', TELA_E_API);
+    expect(await campoRecusado(projetos.alterar('loja', { dadosFicticios: DADOS.dadosFicticios }))).toBe('dadosFicticios');
   });
 });

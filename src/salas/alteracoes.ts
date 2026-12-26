@@ -11,12 +11,13 @@ const PRAZO_DO_GIT_MS = 60_000;
 // Do início da sala ao que está publicado. O `diff-tree`, ao contrário do `diff`, não segue as preferências que o git da
 // sala tiver, como `diff.noprefix`, com a qual o patch não se aplicaria. As opções são contra os programas que ele chamaria.
 export const DIFF = 'git -c core.fsmonitor=false diff-tree -p --binary --no-ext-diff --no-textconv refs/sala/inicio HEAD';
-// O git se recusa a fazer um bundle vazio: sem commits, não sai nada. As salas de antes da origem abriram sem ajuste, e
-// nelas os dois são o mesmo commit.
+// O git se recusa a fazer um bundle vazio: sem nada publicado, nada sai. O ajuste da receita, que fica entre a origem e o
+// início, vai junto com o que foi publicado, mas sozinho não conta. As salas de antes da origem abriram sem ele, e nelas os
+// dois são o mesmo commit.
 const COMMITS = [
   'set -e',
   'git rev-parse -q --verify refs/sala/origem >/dev/null || git update-ref refs/sala/origem refs/sala/inicio',
-  'novo=$(git rev-list -n 1 refs/sala/origem..HEAD)',
+  'novo=$(git rev-list -n 1 refs/sala/inicio..HEAD)',
   `if [ -n "$novo" ]; then ${BUNDLE}; fi`,
 ].join('\n');
 

@@ -4,13 +4,13 @@ import type { Publicador } from '../../agente/src/publicacao.ts';
 
 type Conteudo = { type: string; text?: string; data?: string; mimeType?: string };
 
-function preparar({ publicador = {}, tela = async () => Buffer.from('png'), saida = 'linha', perfis = () => ['Diretor', 'Cliente'] }: {
-  publicador?: Record<string, unknown>; tela?: () => Promise<Buffer>; saida?: string; perfis?: () => string[];
+function preparar({ publicador = {}, tela = async () => Buffer.from('png'), saida = 'linha', perfis = () => ['Diretor', 'Cliente'], apoio }: {
+  publicador?: Record<string, unknown>; tela?: () => Promise<Buffer>; saida?: string; perfis?: () => string[]; apoio?: { nome: string }[];
 } = {}) {
   const avisos: Aviso[] = [];
   const captura = { tela: vi.fn(tela) };
   const executar = vi.fn(async () => ({ codigo: 0, saida }));
-  const ferramentas = definirFerramentas(publicador as unknown as Publicador, captura, perfis, (a) => avisos.push(a), executar);
+  const ferramentas = definirFerramentas(publicador as unknown as Publicador, captura, perfis, (a) => avisos.push(a), executar, apoio);
   async function usar(nome: string, entrada: object = {}) {
     const ferramenta = ferramentas.find((f) => f.name === nome)!;
     const resultado = await ferramenta.handler(entrada as never, undefined);
@@ -117,5 +117,11 @@ describe('ferramentas do agente', () => {
     const { usar, executar } = preparar({ saida: 'fim do registro' });
     expect((await usar('ver_registro')).texto).toContain('fim do registro');
     expect(executar).toHaveBeenCalledWith('journalctl -u api-app -n 60 --no-pager -o cat', expect.objectContaining({ limiteMs: expect.any(Number) }));
+  });
+
+  it('ver_registro reúne os processos de apoio', async () => {
+    const { usar, executar } = preparar({ apoio: [{ nome: 'api' }] });
+    await usar('ver_registro');
+    expect(executar).toHaveBeenCalledWith('journalctl -u api-app -u api-app-api -n 60 --no-pager -o cat', expect.anything());
   });
 });

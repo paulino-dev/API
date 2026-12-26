@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { setTimeout as esperar } from 'node:timers/promises';
 import { describe, expect, it } from 'vitest';
-import { CODIGO_DO_PRAZO, executar, responde } from '../../agente/src/aplicacao.ts';
+import { CODIGO_DO_PRAZO, comandoDoRegistro, executar, responde, todosRespondem } from '../../agente/src/aplicacao.ts';
 
 const pasta = tmpdir();
 
@@ -50,4 +50,26 @@ it('responde diz se a aplicação deu o status esperado, sem seguir redirecionam
   servidor.close();
   await once(servidor, 'close');
   expect(await responde(port, { caminho: '/entrar', status: 200 })).toBe(false);
+});
+
+it('todosRespondem: a aplicação e cada processo de apoio, que só precisa aceitar a conexão', async () => {
+  const [aplicacao, apoio] = [createServer((_req, res) => res.end()), createServer((_req, res) => res.writeHead(500).end())];
+  const portas = [];
+  for (const servidor of [aplicacao, apoio]) {
+    servidor.listen(0, '127.0.0.1');
+    await once(servidor, 'listening');
+    portas.push((servidor.address() as AddressInfo).port);
+  }
+  const receita = { porta: portas[0]!, prontidao: { caminho: '/', status: 200 }, apoio: [{ porta: portas[1]! }] };
+  expect(await todosRespondem(receita)).toBe(true);
+  apoio.close();
+  await once(apoio, 'close');
+  expect(await todosRespondem(receita)).toBe(false);
+  expect(await todosRespondem({ ...receita, apoio: undefined })).toBe(true);
+  aplicacao.close();
+});
+
+it('o registro reúne a aplicação e os processos de apoio', () => {
+  expect(comandoDoRegistro()).toBe('journalctl -u api-app');
+  expect(comandoDoRegistro([{ nome: 'api' }, { nome: 'fila' }])).toBe('journalctl -u api-app -u api-app-api -u api-app-fila');
 });

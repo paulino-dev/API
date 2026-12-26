@@ -115,6 +115,14 @@ afterEach(async () => {
 });
 
 describe('enviarBranch', () => {
+  it('leva o ajuste da receita, que vem antes das publicações', async () => {
+    const ajuste = await publicar('porta.txt', '8000', 'Ajuste para rodar na sala');
+    await naVm('update-ref', 'refs/sala/inicio', ajuste);
+    const primeiro = await publicar('a.txt', 'a');
+    expect(await enviar({ bundle: await tirarBundle() })).toEqual({ commit: primeiro });
+    expect((await noGithub('rev-list', `refs/heads/sala/${SALA}`)).split('\n').slice(0, 3)).toEqual([primeiro, ajuste, origem]);
+  });
+
   it('leva os commits da sala à branch dela, com os mesmos hashes', async () => {
     const primeiro = await publicar('a.txt', 'a');
     const segundo = await publicar('b.txt', 'b');

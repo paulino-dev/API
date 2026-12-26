@@ -24,6 +24,17 @@ describe('configuração do serviço', () => {
     expect(ambiente.PATH).toBe('/bin');
   });
 
+  it('aceita a receita sem compilação, banco nem sinais, e com processos de apoio', () => {
+    const { compilar: _c, reiniciarQuando: _r, desfazerBanco: _d, sinais: _s, ...minima } = RECEITA;
+    const ler = (receita: object) => lerConfiguracao({ ...completo(), API_AGENTE_RECEITA: JSON.stringify(receita) }).receita;
+    const prontidao = { caminho: '/conta/entrar', status: 200 };
+    expect(ler(minima)).toEqual({ instrucoes: 'Siga.', porta: 5133, prontidao });
+    const apoio = [{ nome: 'api', porta: 3001, caminhos: ['/api'] }, { nome: 'fila', porta: 3002 }];
+    expect(ler({ ...RECEITA, apoio })).toEqual({ ...RECEITA, prontidao, apoio });
+    // O nome entra num comando.
+    for (const ruim of [[{ nome: 'a; b', porta: 1 }], [{ nome: 'a' }], 'x']) expect(() => ler({ ...RECEITA, apoio: ruim })).toThrow('API_AGENTE_RECEITA');
+  });
+
   it('separa os segredos de teste, por nome, e os tira do ambiente do processo', () => {
     const ambiente = { ...completo(), API_AGENTE_SEGREDO_SENHA_DO_PACOTE: 'valor-inventado', API_AGENTE_SEGREDO__X: ' a=b ' };
     const lida = lerConfiguracao(ambiente);
@@ -40,7 +51,8 @@ describe('configuração do serviço', () => {
     ['API_AGENTE_RECEITA', 'valor-ruim'], ['API_AGENTE_RECEITA', JSON.stringify({ ...RECEITA, porta: 'valor-ruim' })],
     ['API_AGENTE_RECEITA', JSON.stringify({ ...RECEITA, reiniciarQuando: '(valor-ruim' })],
     ['API_AGENTE_RECEITA', JSON.stringify({ ...RECEITA, prontidao: null })],
-    ['API_AGENTE_RECEITA', JSON.stringify({ ...RECEITA, sinais: undefined })],
+    ['API_AGENTE_RECEITA', JSON.stringify({ ...RECEITA, sinais: null })],
+    ['API_AGENTE_RECEITA', JSON.stringify({ ...RECEITA, reiniciarQuando: undefined })],
     ['API_AGENTE_RECEITA', JSON.stringify({ ...RECEITA, sinais: { ...RECEITA.sinais, caiu: '(valor-ruim' } })],
     ['API_AGENTE_RECEITA', JSON.stringify({ ...RECEITA, sinais: { ...RECEITA.sinais, aplicada: '' } })],
   ])('%s = %j falha citando só o nome', (nome, valor) => {

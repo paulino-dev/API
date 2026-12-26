@@ -1,4 +1,5 @@
 import { setTimeout as esperar } from 'node:timers/promises';
+import { comandoDoRegistro } from './aplicacao.ts';
 import type { AmbienteDaPublicacao } from './publicacao.ts';
 
 export interface PrazosDoAcompanhamento {
@@ -27,6 +28,7 @@ const PRAZOS: PrazosDoAcompanhamento = {
 const RELOGIO: Relogio = { agora: () => Date.now(), esperar: (ms) => esperar(ms) };
 
 const REINICIAR = 'sudo systemctl restart api-app';
+const LER_ESTADO = 'systemctl show -p ActiveState --value api-app';
 const LIMITE_DO_REINICIO_MS = 120_000;
 const LIMITE_DO_COMANDO_MS = 15_000;
 
@@ -35,14 +37,16 @@ export class Acompanhamento {
   private readonly ambiente: AmbienteDaPublicacao;
   private readonly prazos: PrazosDoAcompanhamento;
   private readonly relogio: Relogio;
-  private readonly sinais: { percebida: RegExp; aplicada: RegExp; caiu: RegExp };
+  private readonly sinais?: { percebida: RegExp; aplicada: RegExp; caiu: RegExp }; // sem eles, só o reinício serve
 
   constructor(ambiente: AmbienteDaPublicacao, prazos: Partial<PrazosDoAcompanhamento> = {}, relogio = RELOGIO) {
-    const { percebida, aplicada, caiu } = ambiente.receita.sinais;
+    const { sinais } = ambiente.receita;
     this.ambiente = ambiente;
     this.prazos = { ...PRAZOS, ...prazos };
     this.relogio = relogio;
-    this.sinais = { percebida: new RegExp(percebida), aplicada: new RegExp(aplicada), caiu: new RegExp(caiu) };
+    this.sinais = sinais && {
+      percebida: new RegExp(sinais.percebida), aplicada: new RegExp(sinais.aplicada), caiu: new RegExp(sinais.caiu),
+    };
   }
 
   /** Para guardar antes de mudar o código e passar a `mudancaChegou`. */
@@ -52,6 +56,7 @@ export class Acompanhamento {
 
   /** Espera a aplicação aplicar sozinha a mudança. Só reinicia se ela não der sinal; se ela cair, desiste na hora. */
   async mudancaChegou(desde: number, outraVersao: string): Promise<boolean> {
+    if (!this.sinais) return this.reiniciar(outraVersao);
     const desfecho = await this.acompanhar(desde, false);
     return desfecho === 'sem-desfecho' ? this.reiniciar(outraVersao) : desfecho === 'chegou';
   }
@@ -87,10 +92,8 @@ export class Acompanhamento {
     let aplicadaAntes = -1;
     let respondeDesde: number | undefined;
     for (;;) {
-      const linhas = await this.lerRegistro(desde);
-      if (linhas.some((linha) => this.sinais.caiu.test(linha))) return 'caiu';
-      const percebida = linhas.findLastIndex((linha) => this.sinais.percebida.test(linha));
-      const aplicada = linhas.findLastIndex((linha) => this.sinais.aplicada.test(linha));
+      const { caiu, percebida, aplicada } = await this.lerSinais(desde);
+      if (caiu) return 'caiu';
       if (!reiniciada && !notada && percebida >= 0) {
         notada = true;
         fim = this.agora() + desfechoMs;
@@ -111,9 +114,25 @@ export class Acompanhamento {
     }
   }
 
+  /** `percebida` e `aplicada`: a última linha do registro em que cada sinal aparece, ou -1. */
+  private async lerSinais(desde: number): Promise<{ caiu: boolean; percebida: number; aplicada: number }> {
+    const { sinais } = this;
+    if (!sinais) {
+      // Sem sinais, basta a aplicação reiniciada responder, a menos que o processo dela já tenha terminado com erro.
+      const { saida } = await this.ambiente.executar(LER_ESTADO, { pasta: this.ambiente.projeto, limiteMs: LIMITE_DO_COMANDO_MS });
+      return { caiu: saida.trim() === 'failed', percebida: -1, aplicada: 0 };
+    }
+    const linhas = await this.lerRegistro(desde);
+    return {
+      caiu: linhas.some((linha) => sinais.caiu.test(linha)),
+      percebida: linhas.findLastIndex((linha) => sinais.percebida.test(linha)),
+      aplicada: linhas.findLastIndex((linha) => sinais.aplicada.test(linha)),
+    };
+  }
+
   private async lerRegistro(desde: number): Promise<string[]> {
     const { saida } = await this.ambiente.executar(
-      `journalctl -u api-app --since @${(desde / 1000).toFixed(3)} --no-pager -o cat`,
+      `${comandoDoRegistro(this.ambiente.receita.apoio)} --since @${(desde / 1000).toFixed(3)} --no-pager -o cat`,
       { pasta: this.ambiente.projeto, limiteMs: LIMITE_DO_COMANDO_MS },
     );
     return saida.split('\n');

@@ -18,7 +18,7 @@ export interface SalaDoUsuario extends Sala {
   tetoUsd: number;
   gastoUsd: number;
   comDadosFicticios: boolean;
-  demonstracao?: string;              // caminho do arquivo do projeto
+  comDemonstracao: boolean;           // os usuários vêm do arquivo do projeto, ou do preparo dele
   branchNoGithub?: string;            // o endereço da branch da sala; falta se ela não foi criada
   atrasoDaBranch?: string;            // por que ela não tem o que está na sala
 }
@@ -109,7 +109,7 @@ interface Linha {
   projetoId: string;
   projetoNome: string;
   comDadosFicticios: boolean;
-  demonstracao: string | null;
+  comDemonstracao: boolean;
   donoId: string;
   donoNome: string;
   branch: string;
@@ -720,7 +720,8 @@ export class Salas {
 
   private lerLinhas(condicaoEOrdem: string, parametros: unknown[]): Promise<Linha[]> {
     return this.d.banco.consultar<Linha>(
-      `SELECT salas.id, projeto_id AS "projetoId", projetos.nome AS "projetoNome", projetos.demonstracao,
+      `SELECT salas.id, projeto_id AS "projetoId", projetos.nome AS "projetoNome",
+         coalesce(projetos.demonstracao, projetos.demonstracao_aprendida) IS NOT NULL AS "comDemonstracao",
          projetos.dados_ficticios IS NOT NULL AS "comDadosFicticios", usuario_id AS "donoId", usuarios.nome AS "donoNome",
          salas.branch, salas.commit, criada_em AS "criadaEm", usada_em AS "usadaEm", encerrada_em AS "encerradaEm",
          teto_usd AS "tetoUsd", gasto_usd AS "gastoUsd", alteracoes_guardadas AS guardou,
@@ -767,15 +768,14 @@ function cruzar(linhas: Linha[], { salas }: Panorama): { comLinha: { linha: Linh
 }
 
 function juntar<T extends Pick<Sala, 'id' | 'commit' | 'criadaEm' | 'temposMs'>>(sala: T, linha: Linha) {
-  const { projetoId, projetoNome, comDadosFicticios, demonstracao, donoId, donoNome, branch, commit } = linha;
+  const { projetoId, projetoNome, comDadosFicticios, comDemonstracao, donoId, donoNome, branch, commit } = linha;
   return {
-    ...sala, projetoId, projetoNome, comDadosFicticios, donoId, donoNome, branch,
+    ...sala, projetoId, projetoNome, comDadosFicticios, comDemonstracao, donoId, donoNome, branch,
     commit: commit || sala.commit,
     criadaEm: sala.criadaEm || linha.criadaEm.toISOString(),
     usadaEm: linha.usadaEm.toISOString(),
     tetoUsd: Number(linha.tetoUsd),
     gastoUsd: Number(linha.gastoUsd),
-    ...(demonstracao !== null && { demonstracao }),
     ...daBranch(linha),
   };
 }
@@ -790,6 +790,6 @@ function daBranch({ id, repositorio, branchCommit, branchErro }: Linha) {
 function semLinha(sala: Sala): SalaDoUsuario {
   return {
     ...sala, projetoNome: sala.projetoId || 'projeto desconhecido', donoNome: SEM_DONO, usadaEm: sala.criadaEm,
-    tetoUsd: 0, gastoUsd: 0, comDadosFicticios: false,
+    tetoUsd: 0, gastoUsd: 0, comDadosFicticios: false, comDemonstracao: false,
   };
 }

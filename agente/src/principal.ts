@@ -3,8 +3,8 @@
 // Variáveis, em /etc/api-agente.env:
 //   API_AGENTE_TOKEN      token que a plataforma apresenta em cada chamada; sai do ambiente
 //   API_AGENTE_MODELO     modelo, como `claude-opus-5-6`
-//   API_AGENTE_RECEITA    JSON num objeto só: compilar, reiniciarQuando, desfazerBanco, instrucoes e sinais (a
-//                         parte `agente` da receita), mais porta e prontidao { caminho, status } da aplicação
+//   API_AGENTE_RECEITA    JSON num objeto só: a parte `agente` da receita, em que só `instrucoes` é obrigatório,
+//                         mais porta e prontidao { caminho, status } da aplicação, e apoio [{ nome, porta, caminhos }]
 //   API_AGENTE_SEGREDO_*  opcionais; os segredos de teste do projeto, um em cada, que também saem do ambiente
 //   API_AGENTE_DADOS      opcional; pasta do estado, das anotações, do demonstracao.json e do conhecimento.json
 //                         (padrão: /srv/agente-dados)
@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { setTimeout as esperar } from 'node:timers/promises';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { Anotacoes } from './anotacoes.ts';
-import { executar, responde } from './aplicacao.ts';
+import { executar, todosRespondem } from './aplicacao.ts';
 import { CapturaDoNavegador, lerDemonstracao } from './captura.ts';
 import { lerConfiguracao } from './configuracao.ts';
 import { lerConhecimento } from './conhecimento.ts';
@@ -38,10 +38,10 @@ try {
     receita,
     segredos,
     executar,
-    responde: () => responde(receita.porta, receita.prontidao),
+    responde: () => todosRespondem(receita),
   });
   const demonstracao = join(pastaDeDados, 'demonstracao.json');
-  const captura = new CapturaDoNavegador({ porta: receita.porta, demonstracao });
+  const captura = new CapturaDoNavegador({ porta: receita.porta, apoio: receita.apoio, demonstracao });
   const perfis = () => lerDemonstracao(demonstracao)?.usuarios.map(({ perfil }) => perfil) ?? [];
   const anotacoes = new Anotacoes(pastaDeDados);
   const conhecidas = lerConhecimento(join(pastaDeDados, 'conhecimento.json'));
@@ -56,7 +56,7 @@ try {
     publicador,
     ferramentas: criarFerramentas(
       publicador, captura, perfis, (aviso) => conversa.avisar(aviso), definirFerramentasDeConhecimento(anotacoes, conhecidas),
-      executarSemSegredos,
+      executarSemSegredos, receita.apoio,
     ),
     modelo,
     tetoAtingido: portao.tetoAtingido,

@@ -13,6 +13,8 @@ export const PASTA_DO_AGENTE = '/srv/agente';
 export const PASTA_DOS_NAVEGADORES = '/srv/navegadores';
 export const PASTA_DE_DADOS_DO_AGENTE = '/srv/agente-dados';
 export const UNIDADE_DO_AGENTE = 'api-agente';
+/** O Node do agente. O projeto pode ter outro, e é o dele que fica no PATH. */
+export const PASTA_DO_NODE = '/usr/local/node';
 export const PACOTE_DO_AGENTE = 'agente.tar.gz';
 
 const AMBIENTE = '/etc/api-agente.env';
@@ -55,7 +57,7 @@ export const INSTALACAO_DO_AGENTE = [
 export const INICIO_DO_AGENTE =
   `systemd-run --unit ${UNIDADE_DO_AGENTE} --uid ${USUARIO_DA_SALA.nome} --working-directory ${PASTA_DO_AGENTE} ` +
   `--property EnvironmentFile=${AMBIENTE} --property Restart=on-failure --property RestartSec=2 ` +
-  '--property TimeoutStopSec=15 node src/principal.ts';
+  `--property TimeoutStopSec=15 ${PASTA_DO_NODE}/bin/node src/principal.ts`;
 
 /** Grava em `destino` o código do serviço e as dependências declaradas, sem `node_modules`. */
 export async function empacotarAgente(executor: Executor, destino: string): Promise<void> {
@@ -83,7 +85,10 @@ export function montarAmbienteDoAgente({ token, projeto, receita, segredos = {} 
     API_AGENTE_TOKEN: token,
     API_AGENTE_MODELO: projeto.modelo,
     API_AGENTE_DADOS: PASTA_DE_DADOS_DO_AGENTE,
-    API_AGENTE_RECEITA: JSON.stringify({ ...receita.agente, porta: receita.porta, prontidao: { caminho, status } }),
+    API_AGENTE_RECEITA: JSON.stringify({
+      ...receita.agente, porta: receita.porta, prontidao: { caminho, status },
+      ...(receita.apoio && { apoio: receita.apoio.map(({ nome, porta, caminhos }) => ({ nome, porta, caminhos })) }),
+    }),
     ...Object.fromEntries(Object.entries(segredos).map(([nome, valor]) => [`${PREFIXO_DOS_SEGREDOS}${nome}`, valor])),
   };
   return paraEnvironmentFile(variaveis);

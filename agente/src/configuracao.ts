@@ -1,13 +1,16 @@
 import type { AmbienteDaPublicacao } from './publicacao.ts';
 
+interface ApoioDoAgente { nome: string; porta: number; caminhos?: string[] }
+
 export interface ReceitaDoAgente {
-  compilar: string;
-  reiniciarQuando: string;
-  desfazerBanco: string;
+  compilar?: string;
+  desfazerBanco?: string;
   instrucoes: string;
-  sinais: { percebida: string; aplicada: string; caiu: string };
+  reiniciarQuando?: string; // com os sinais; sem eles, toda publicação reinicia
+  sinais?: { percebida: string; aplicada: string; caiu: string };
   porta: number;
   prontidao: { caminho: string; status: number };
+  apoio?: ApoioDoAgente[]; // os outros processos da aplicação
 }
 
 export interface Configuracao {
@@ -58,24 +61,38 @@ function lerReceita(json: string): ReceitaDoAgente {
   try {
     const receita = JSON.parse(json) as Record<string, unknown>;
     const prontidao = receita.prontidao as Record<string, unknown>;
-    const sinais = receita.sinais as Record<string, unknown>;
     return {
-      compilar: texto(receita.compilar),
-      reiniciarQuando: expressao(receita.reiniciarQuando),
-      desfazerBanco: texto(receita.desfazerBanco),
+      ...(receita.compilar !== undefined && { compilar: texto(receita.compilar) }),
+      ...(receita.desfazerBanco !== undefined && { desfazerBanco: texto(receita.desfazerBanco) }),
       instrucoes: texto(receita.instrucoes),
-      sinais: {
-        percebida: expressao(sinais.percebida),
-        aplicada: expressao(sinais.aplicada),
-        caiu: expressao(sinais.caiu),
-      },
+      ...(receita.sinais !== undefined && {
+        reiniciarQuando: expressao(receita.reiniciarQuando), sinais: lerSinais(receita.sinais as Record<string, unknown>),
+      }),
       porta: inteiro(receita.porta),
       prontidao: { caminho: texto(prontidao.caminho), status: inteiro(prontidao.status) },
+      ...(receita.apoio !== undefined && { apoio: lerApoio(receita.apoio) }),
     };
   } catch {
     // A mensagem original do JSON.parse mostraria um pedaço do valor.
     throw new Error('Variável de ambiente inválida: API_AGENTE_RECEITA');
   }
+}
+
+function lerSinais({ percebida, aplicada, caiu }: Record<string, unknown>) {
+  return { percebida: expressao(percebida), aplicada: expressao(aplicada), caiu: expressao(caiu) };
+}
+
+function lerApoio(valor: unknown): ApoioDoAgente[] {
+  return lista(valor).map((item) => {
+    const { nome, porta, caminhos } = item as Record<string, unknown>;
+    if (!/^[a-z0-9-]{1,20}$/.test(texto(nome))) throw new Error('nome inválido'); // vai para um comando
+    return { nome: nome as string, porta: inteiro(porta), ...(caminhos !== undefined && { caminhos: lista(caminhos).map(texto) }) };
+  });
+}
+
+function lista(valor: unknown): unknown[] {
+  if (!Array.isArray(valor)) throw new Error('lista esperada');
+  return valor;
 }
 
 function texto(valor: unknown): string {

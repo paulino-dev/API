@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { get } from 'node:http';
+import { connect } from 'node:net';
 import type { AmbienteDaPublicacao } from './publicacao.ts';
 
 const LIMITE_DA_SAIDA = 8 * 1024 * 1024;
@@ -81,4 +82,31 @@ export function responde(porta: number, { caminho, status }: { caminho: string; 
     });
     pedido.on('error', () => resolver(false));
   });
+}
+
+/** Nunca rejeita. A aplicação deu o status de prontidão, e cada processo de apoio aceita conexão. */
+export async function todosRespondem({ porta, prontidao, apoio = [] }: {
+  porta: number; prontidao: { caminho: string; status: number }; apoio?: { porta: number }[];
+}): Promise<boolean> {
+  const respostas = await Promise.all([responde(porta, prontidao), ...apoio.map((processo) => aceitaConexao(processo.porta))]);
+  return respostas.every(Boolean);
+}
+
+function aceitaConexao(porta: number): Promise<boolean> {
+  return new Promise((resolver) => {
+    // Pelo nome: alguns servidores só ouvem no endereço IPv6 da máquina.
+    const conexao = connect({ host: 'localhost', port: porta });
+    const terminar = (aceita: boolean) => {
+      conexao.destroy();
+      resolver(aceita);
+    };
+    conexao.setTimeout(PRAZO_DA_RESPOSTA_MS, () => terminar(false));
+    conexao.once('connect', () => terminar(true));
+    conexao.once('error', () => terminar(false));
+  });
+}
+
+/** O começo do comando que lê o registro da aplicação, com o dos processos de apoio. */
+export function comandoDoRegistro(apoio: { nome: string }[] = []): string {
+  return ['journalctl -u api-app', ...apoio.map(({ nome }) => `-u api-app-${nome}`)].join(' ');
 }

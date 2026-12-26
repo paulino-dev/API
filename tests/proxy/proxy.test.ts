@@ -202,6 +202,47 @@ describe('requisição repassada', () => {
   });
 });
 
+describe('processos de apoio', () => {
+  it('cada caminho vai à porta do processo dele, e o resto à de entrada, com o mesmo tratamento', async () => {
+    const vistos: IncomingHttpHeaders[] = [];
+    const subir = (nome: string) => subirAplicacao((req, res) => {
+      vistos.push(req.headers);
+      res.setHeader('set-cookie', ['plataforma_sessao=x', 'a=1']);
+      res.setHeader('content-type', 'text/html');
+      res.end(`<head></head>${nome} ${req.url}`);
+    });
+    const [entrada, api, imagens, v2] = await Promise.all(['entrada', 'api', 'imagens', 'v2'].map(subir));
+    const proxy = await subirProxy({
+      ...entrada!,
+      apoio: [
+        { porta: api!.porta, caminhos: ['/api', '/outros'] }, { porta: imagens!.porta, caminhos: ['/imagens'] },
+        { porta: v2!.porta, caminhos: ['/api/v2'] },
+      ],
+    });
+    for (const [caminho, nome] of [
+      ['/', 'entrada'], ['/api', 'api'], ['/api/', 'api'], ['/api/x?y=/imagens', 'api'], ['/api?x=1', 'api'], ['/outros/1', 'api'],
+      ['/api/v2', 'v2'], ['/api/v2/z', 'v2'], ['/api/v20', 'api'], ['/imagens/a.png', 'imagens'],
+      ['/apis', 'entrada'], ['/x/api', 'entrada'], ['/?volta=/api/x', 'entrada'], ['/API/x', 'entrada'],
+    ]) {
+      const { texto, cabecalhos } = await pedir(proxy, { path: caminho, headers: { cookie: 'plataforma_sessao=t; b=2', authorization: 'Basic eA==' } });
+      expect(texto).toContain(`${nome} ${caminho}`);
+      expect(texto).toContain(TAG_DO_PREVIEW);
+      expect(cabecalhos['set-cookie']).toEqual(['a=1']);
+    }
+    for (const cabecalhos of vistos) {
+      expect(cabecalhos).toMatchObject({ cookie: 'b=2', 'x-forwarded-for': '127.0.0.1' });
+      expect(cabecalhos).not.toHaveProperty('authorization');
+    }
+  });
+
+  it('com o processo de apoio fora do ar, só os caminhos dele falham', async () => {
+    const entrada = await subirAplicacao((_req, res) => res.end('entrada'));
+    const proxy = await subirProxy({ ...entrada, apoio: [{ porta: (await enderecoForaDoAr()).porta, caminhos: ['/api'] }] });
+    expect((await pedir(proxy, { path: '/api/x' })).status).toBe(502);
+    expect((await pedir(proxy, { path: '/x' })).texto).toBe('entrada');
+  });
+});
+
 describe('resposta repassada', () => {
   it('injeta a tag em resposta text/html e ajusta o content-length', async () => {
     const html = '<head></head><body>ação</body>';
@@ -616,6 +657,17 @@ describe('WebSocket', () => {
       expect(codigo).toBe(4001);
     },
   );
+
+  it('o de um caminho de apoio vai à porta dele, sem o cookie da plataforma', async () => {
+    const [entrada, api] = [await enderecoForaDoAr(), await subirEco()];
+    const { host, porta } = await subirProxy({ ...entrada, apoio: [{ porta: api.aplicacao.porta, caminhos: ['/api'] }] });
+    const cliente = new WebSocket(`ws://${host}:${porta}/api/tempo-real?x=1`, { headers: { cookie: 'plataforma_sessao=t; a=1' } });
+    await once(cliente, 'open');
+    const [, req] = await api.conexao;
+    expect(req.url).toBe('/api/tempo-real?x=1');
+    expect(req.headers.cookie).toBe('a=1');
+    cliente.terminate();
+  });
 
   it.each(['cliente', 'aplicação'])('queda abrupta de um lado encerra o outro (%s)', async (quemCai) => {
     const { aplicacao, conexao } = await subirEco();

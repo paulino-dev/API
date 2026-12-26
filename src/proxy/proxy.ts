@@ -1,6 +1,7 @@
 import { request, type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { connect, type Socket } from 'node:net';
 import { PassThrough, pipeline, type Duplex } from 'node:stream';
+import { portaDe } from '../../agente/src/rotas.ts';
 import type { Endereco } from '../salas/gerente.js';
 import { SALA_DESLIGADA } from '../salas/salas.js';
 import { COOKIE_DA_SESSAO } from '../usuarios/sessoes.js';
@@ -81,7 +82,7 @@ export function criarProxy(
         const destino = await resolverDestino(req);
         if (!destino) return responderSemSala(req, res);
         if (typeof destino === 'string') return responderParada(req, res, salaId!, destino);
-        const conexao = await conectar(destino);
+        const conexao = await conectar(destino, req.url!);
         if (res.destroyed) conexao.destroy();
         else repassarRequisicao(req, res, conexao, salaId);
       } catch {
@@ -95,7 +96,7 @@ export function criarProxy(
         const destino = await resolverDestino(req);
         if (!destino) return recusarUpgrade(socket, '404 Not Found');
         if (typeof destino === 'string') return recusarUpgrade(socket, '503 Service Unavailable');
-        const conexao = await conectar(destino);
+        const conexao = await conectar(destino, req.url!);
         if (socket.destroyed) conexao.destroy();
         else repassarUpgrade(req, socket, cabeca, conexao);
       } catch {
@@ -108,10 +109,13 @@ export function criarProxy(
 /** O fim de cada conexão é tratado pelo evento 'close'; sem ouvinte, 'error' derrubaria o processo. */
 function ignorar(): void {}
 
-/** O prazo vale só para conectar: depois disso a aplicação demora o quanto precisar. */
-function conectar({ host, porta }: Endereco): Promise<Socket> {
+/**
+ * O pedido escolhe, pelo caminho, entre as portas que a receita declarou, e nunca a máquina, que é a VM da sala.
+ * O prazo vale só para conectar: depois disso a aplicação demora o quanto precisar.
+ */
+function conectar({ host, porta, apoio }: Endereco, caminho: string): Promise<Socket> {
   return new Promise((resolve, reject) => {
-    const conexao = connect({ host, port: porta, noDelay: true });
+    const conexao = connect({ host, port: portaDe(caminho, porta, apoio), noDelay: true });
     const prazo = setTimeout(() => conexao.destroy(), PRAZO_DE_CONEXAO_MS);
     conexao.on('error', ignorar);
     conexao.once('connect', () => {
