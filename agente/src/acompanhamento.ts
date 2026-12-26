@@ -5,7 +5,7 @@ import type { AmbienteDaPublicacao } from './publicacao.ts';
 export interface PrazosDoAcompanhamento {
   percepcaoMs: number; // sem reinício, até o observador de arquivos notar a mudança
   desfechoMs: number; // depois de notada, até ela chegar à aplicação
-  comReinicioMs: number; // depois do reinício, até a aplicação subir; sem sinais, vale o prazo da receita, se for maior
+  comReinicioMs: number; // depois do reinício, até a aplicação subir; vale o prazo da receita, se for maior
   acomodacaoMs: number; // por quanto tempo ela precisa responder sem falhar
   intervaloMs: number; // entre uma consulta e outra
   consultaMs: number; // limite de cada pedido à aplicação
@@ -44,7 +44,7 @@ export class Acompanhamento {
     const { sinais, prontidao } = ambiente.receita;
     this.ambiente = ambiente;
     this.prazos = { ...PRAZOS, ...prazos };
-    if (!sinais) this.prazos.comReinicioMs = Math.max(this.prazos.comReinicioMs, (prontidao?.limiteSegundos ?? 0) * 1000);
+    this.prazos.comReinicioMs = Math.max(this.prazos.comReinicioMs, (prontidao?.limiteSegundos ?? 0) * 1000);
     this.relogio = relogio;
     this.sinais = sinais && {
       percebida: new RegExp(sinais.percebida), aplicada: new RegExp(sinais.aplicada), caiu: new RegExp(sinais.caiu),

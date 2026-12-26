@@ -235,19 +235,6 @@ describe('receita sem sinais', () => {
     expect(segundo()).toBe(5);
   });
 
-  it('a aplicação lenta tem o prazo da receita, e o de 120 s é o mínimo', async () => {
-    responde = (s) => s >= 400;
-    expect(await criar({}, { prontidao: { limiteSegundos: 600 } }).reiniciar('c')).toBe(true);
-    expect(segundo()).toBeGreaterThan(400);
-    responde = () => false;
-    for (const [limiteSegundos, fim] of [[600, 600], [30, 120], [undefined, 120]] as const) {
-      const antes = segundo();
-      expect(await criar({}, { prontidao: { limiteSegundos } }).reiniciar('c')).toBe(false);
-      expect(segundo() - antes).toBeGreaterThanOrEqual(fim);
-      expect(segundo() - antes).toBeLessThan(fim + 5);
-    }
-  });
-
   it('se nunca responde, falha no prazo do reinício', async () => {
     responde = () => false;
     expect(await criar({}, {}).reiniciar('c')).toBe(false);
@@ -265,4 +252,19 @@ it('de uma linha enorme do registro, só o começo é comparado com os sinais', 
   registro = [{ em: 1, linha: MUDOU }, { em: 2, linha: `${'x'.repeat(5000)}${APLICOU}` }, { em: 4, linha: `${APLICOU}${'x'.repeat(5000)}` }];
   expect(await criar().mudancaChegou(COMECO, 'c')).toBe(true);
   expect(segundo()).toBeGreaterThanOrEqual(7); // conta a partir dos 4 s
+});
+
+it.each([['com sinais', receita], ['sem sinais', {}]])('%s, a aplicação lenta tem, depois do reinício, o prazo da receita, e 120 s é o mínimo', async (_qual, base) => {
+  aoReiniciar = [{ depois: 390, linha: SUBIU }];
+  responde = (s) => s >= 400;
+  expect(await criar({}, { ...base, prontidao: { limiteSegundos: 600 } }).reiniciar('c')).toBe(true);
+  expect(segundo()).toBeGreaterThan(400);
+  aoReiniciar = [];
+  responde = () => false;
+  for (const [limiteSegundos, fim] of [[600, 600], [30, 120], [undefined, 120]] as const) {
+    const antes = segundo();
+    expect(await criar({}, { ...base, prontidao: { limiteSegundos } }).reiniciar('c')).toBe(false);
+    expect(segundo() - antes).toBeGreaterThanOrEqual(fim);
+    expect(segundo() - antes).toBeLessThan(fim + 5);
+  }
 });

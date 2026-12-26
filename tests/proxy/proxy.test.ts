@@ -42,14 +42,14 @@ async function subirProxy(
   return escutar(servidor);
 }
 
-/** Porta que acabou de ser liberada: a conexão é recusada. */
+/** A porta é a de saída de uma conexão aberta: ninguém ouve nela, e nenhum outro teste em paralelo pode ocupá-la. */
 async function enderecoForaDoAr(): Promise<Endereco> {
   const servidor = net.createServer().listen(0, '127.0.0.1');
   await once(servidor, 'listening');
-  const { port } = servidor.address() as AddressInfo;
-  servidor.close();
-  await once(servidor, 'close');
-  return { host: '127.0.0.1', porta: port };
+  const conexao = net.connect((servidor.address() as AddressInfo).port, '127.0.0.1');
+  const [[outraPonta]] = await Promise.all([once(servidor, 'connection') as Promise<[net.Socket]>, once(conexao, 'connect')]);
+  encerramentos.push(() => { conexao.destroy(); outraPonta.destroy(); servidor.close(); });
+  return { host: '127.0.0.1', porta: conexao.localPort! };
 }
 
 interface Opcoes extends http.RequestOptions { corpo?: string | Buffer }

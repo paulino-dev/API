@@ -765,21 +765,6 @@ describe('receita sem sinais', () => {
     await tudoVoltouAo(inicio);
   });
 
-  it('a aplicação que leva mais de 120 s, dentro do prazo da receita, é publicada, desfeita e volta de uma falha', async () => {
-    let subiuEm = 0;
-    simulados[REINICIO] = () => { subiuEm = Date.now() + 300_000; return ok(); };
-    responde = () => Date.now() >= subiuEm && ler(projeto, 'tela.txt') !== 'quebrado';
-    vi.useFakeTimers({ toFake: ['Date'] });
-    const relogio = { agora: () => Date.now(), esperar: async (ms: number) => void vi.setSystemTime(Date.now() + ms) };
-    const publicador = criar({}, undefined, { prontidao: { limiteSegundos: 400 } }, relogio);
-    gravar(rascunho, 'tela.txt', 'novo');
-    expect(await publicador.publicar('x')).toEqual({ situacao: 'publicada' });
-    gravar(rascunho, 'tela.txt', 'quebrado');
-    expect(await publicador.publicar('y')).toMatchObject({ situacao: 'nao-subiu', voltou: true });
-    expect(await publicador.desfazer()).toBe('desfeita');
-    vi.useRealTimers();
-  });
-
   it('desfazer também reinicia, e desfaz o banco quando a receita diz como', async () => {
     for (const receita of [{}, { desfazerBanco: 'voltar-banco' }]) {
       const publicador = semRecarga(receita);
@@ -809,4 +794,20 @@ it('o registro da versão que não subiu reúne os processos de apoio', async ()
   responde = () => ler(projeto, 'tela.txt') !== 'x';
   const publicador = criar({}, undefined, { ...RECEITA, apoio: [{ nome: 'api' }] });
   expect(await publicador.publicar('x')).toMatchObject({ registro: 'erro da api', voltou: true });
+});
+
+it.each([['com sinais', { sinais: SINAIS, reiniciarQuando: 'tela' }], ['sem sinais', {}]])('%s, a aplicação que leva mais de 120 s, dentro do prazo da receita, é publicada, desfeita e volta de uma falha', async (_qual, receita) => {
+  simulados['systemctl show -p ActiveState --value api-app'] = () => ok('active');
+  let subiuEm = 0;
+  simulados[REINICIO] = () => { subiuEm = Date.now() + 300_000; return ok(); };
+  responde = () => Date.now() >= subiuEm && ler(projeto, 'tela.txt') !== 'quebrado';
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const relogio = { agora: () => Date.now(), esperar: async (ms: number) => void vi.setSystemTime(Date.now() + ms) };
+  const publicador = criar({}, undefined, { ...receita, prontidao: { limiteSegundos: 400 } }, relogio);
+  gravar(rascunho, 'tela.txt', 'novo');
+  expect(await publicador.publicar('x')).toEqual({ situacao: 'publicada' });
+  gravar(rascunho, 'tela.txt', 'quebrado');
+  expect(await publicador.publicar('y')).toMatchObject({ situacao: 'nao-subiu', voltou: true });
+  expect(await publicador.desfazer()).toBe('desfeita');
+  vi.useRealTimers();
 });
