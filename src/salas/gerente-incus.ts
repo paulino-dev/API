@@ -1,5 +1,6 @@
 import { access, chmod, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { EntregaDeConhecimento } from '../../agente/src/protocolo.ts';
 import { conferirDadosFicticios, type Projeto } from '../projetos/projetos.js';
 import { comLimite } from '../com-limite.js';
 import { comPastaTemporaria } from '../pasta-temporaria.js';
@@ -56,6 +57,7 @@ const INTERVALO_DA_PRONTIDAO_MS = 2000;
 const LINHAS_DO_REGISTRO = 40;
 const PRAZO_DO_AGENTE_MS = 20_000;
 const INTERVALO_DO_AGENTE_MS = 500;
+const PRAZO_DO_CONHECIMENTO_MS = 10_000;
 
 const PRAZO_DA_RETOMADA_MS = 60_000; // depois de descongelada, até a aplicação responder
 const INTERVALO_DA_RETOMADA_MS = 500;
@@ -80,6 +82,7 @@ export interface ServicoDoAgente {
   empacotar: (destino: string) => Promise<void>;
   montarAmbiente: (salaId: string, projeto: Projeto, receita: Receita) => Promise<string>; // conteúdo do EnvironmentFile, com o token
   responde: (host: string, salaId: string) => Promise<boolean>;
+  conhecimento?: (projeto: Projeto, receita: Receita, commit: string) => Promise<EntregaDeConhecimento>; // o que o agente já começa sabendo
 }
 
 export interface DependenciasDoGerente {
@@ -590,6 +593,7 @@ export class GerenteIncus implements GerenteDeSalas {
       if (demonstracao) {
         await this.passo(montagem, () => this.incus.enviarArquivo(nome, demonstracao, ENVIOS.demonstracao));
       }
+      await this.enviarConhecimento(montagem, receita, pasta);
     });
     const saida = await this.passo(montagem, () => this.incus.executarComSucesso(nome, INSTALACAO_DO_AGENTE));
     if (saida.includes(DEPENDENCIAS_DIFERENTES)) {
@@ -597,6 +601,23 @@ export class GerenteIncus implements GerenteDeSalas {
         'Sala %s: as dependências do agente mudaram desde a imagem base. Refaça-a com `npm run imagem-base -- %s`.',
         id, projeto.id,
       );
+    }
+  }
+
+  /** Sem ele, o agente trabalha do mesmo jeito. */
+  private async enviarConhecimento({ nome, projeto, sala: { id, commit } }: Montagem, receita: Receita, pasta: string): Promise<void> {
+    const { conhecimento } = this.d.agente;
+    if (!conhecimento) return;
+    try {
+      const entrega = await comLimite(PRAZO_DO_CONHECIMENTO_MS, () => conhecimento(projeto, receita, commit), () => {
+        throw new Error(`não ficou pronto em ${PRAZO_DO_CONHECIMENTO_MS / 1000} s`);
+      });
+      if (entrega.anotacoes.length === 0) return;
+      const arquivo = join(pasta, 'conhecimento.json');
+      await writeFile(arquivo, JSON.stringify(entrega), { mode: 0o600 });
+      await this.incus.enviarArquivo(nome, arquivo, ENVIOS.conhecimento);
+    } catch (erro) {
+      console.error('Sala %s: o conhecimento do projeto não foi enviado ao agente: %s', id, resumirFalha(erro));
     }
   }
 

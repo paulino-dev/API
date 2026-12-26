@@ -1,9 +1,12 @@
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { Executor, Resultado } from '../comando.js';
 import { criarGit } from '../github/git.js';
 import type { Projeto } from '../projetos/projetos.js';
+
+/** O cache do repositório, sem uma cópia dos arquivos. */
+const caminhoDoCache = (pastaDeDados: string, projetoId: string) => join(resolve(pastaDeDados, 'repos'), `${projetoId}.git`);
 
 export interface CodigoObtido { arquivoTar: string; commit: string }
 
@@ -21,12 +24,11 @@ export async function obterCodigo(
   pastaDeDados: string,
 ): Promise<CodigoObtido> {
   const { git, gitNaRede, executar } = criarComandos(executor, token);
-  const repositorios = resolve(pastaDeDados, 'repos');
   const temporarios = resolve(pastaDeDados, 'tmp');
-  await mkdir(repositorios, { recursive: true });
+  const cache = caminhoDoCache(pastaDeDados, projeto.id);
+  await mkdir(dirname(cache), { recursive: true });
   await mkdir(temporarios, { recursive: true });
 
-  const cache = join(repositorios, `${projeto.id}.git`);
   const trabalho = await mkdtemp(join(temporarios, `${projeto.id}-`));
   try {
     if (existsSync(cache)) {
@@ -62,6 +64,22 @@ export async function obterCodigo(
   } finally {
     await rm(trabalho, { recursive: true, force: true });
   }
+}
+
+const FORMATO_DO_COMMIT = /^[0-9a-f]{40}$/;
+const ARQUIVOS_ALTERADOS = 50;
+const PRAZO_DA_COMPARACAO_MS = 5000;
+
+/** O que mudou no repositório entre os dois, segundo o cache; `undefined` se ele não tiver um deles. */
+export async function arquivosAlterados(
+  executor: Executor, projetoId: string, pastaDeDados: string, de: string, ate: string,
+): Promise<{ arquivos: string[]; total: number } | undefined> {
+  if (![de, ate].every((commit) => FORMATO_DO_COMMIT.test(commit))) return undefined;
+  const { git } = criarGit((programa, argumentos, ambiente) => executor(programa, argumentos, ambiente, PRAZO_DA_COMPARACAO_MS), '');
+  const { codigo, saida } = await git('-C', caminhoDoCache(pastaDeDados, projetoId), 'diff', '--name-only', '--no-renames', '-z', de, ate, '--');
+  if (codigo !== 0) return undefined;
+  const arquivos = saida.split('\0').filter(Boolean);
+  return { arquivos: arquivos.slice(0, ARQUIVOS_ALTERADOS), total: arquivos.length };
 }
 
 async function removerBranchesDasSalas(git: (...argumentos: string[]) => Promise<string>, cache: string): Promise<void> {

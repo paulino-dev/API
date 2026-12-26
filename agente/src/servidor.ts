@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
-import type { Evento } from './protocolo.ts';
+import type { Anotacao, Evento } from './protocolo.ts';
 
 export interface ConversaDoServico {
   pedir(texto: string, saldoUsd: number): 'aceito' | 'ocupado' | 'teto';
@@ -10,6 +10,7 @@ export interface ConversaDoServico {
 }
 
 export interface OpcoesDoServidor {
+  anotacoes?: (desde: number) => Anotacao[]; // as primeiras com n > desde
   intervaloDaLinhaVaziaMs?: number;
   aceitarPortao?: (socket: Socket) => void; // cada conexão aberta para levar as chamadas do agente à plataforma
 }
@@ -36,6 +37,7 @@ export function criarServidorDoAgente(conversa: ConversaDoServico, token: string
   const rotas: Record<string, { metodo: string; atender(req: IncomingMessage, res: ServerResponse, consulta: URLSearchParams): unknown }> = {
     '/saude': { metodo: 'GET', atender: (_req, res) => res.writeHead(200).end() },
     '/eventos': { metodo: 'GET', atender: (_req, res, consulta) => transmitir(res, consulta.get('desde') ?? '0') },
+    '/anotacoes': { metodo: 'GET', atender: (_req, res, consulta) => entregarAnotacoes(res, consulta.get('desde') ?? '0') },
     '/pedidos': { metodo: 'POST', atender: receberPedido },
     '/interromper': {
       metodo: 'POST',
@@ -75,11 +77,15 @@ export function criarServidorDoAgente(conversa: ConversaDoServico, token: string
     res.writeHead(202).end();
   }
 
+  function entregarAnotacoes(res: ServerResponse, desde: string): void {
+    if (!eNumeroDeOrdem(desde)) return recusar(res, 400, DESDE_INVALIDO);
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(JSON.stringify(opcoes.anotacoes?.(Number(desde)) ?? []));
+  }
+
   /** Um evento por linha, até o cliente sair. */
   function transmitir(res: ServerResponse, desde: string): void {
-    if (!/^\d+$/.test(desde) || !Number.isSafeInteger(Number(desde))) {
-      return recusar(res, 400, '`desde` deve ser um número inteiro, a partir de 0.');
-    }
+    if (!eNumeroDeOrdem(desde)) return recusar(res, 400, DESDE_INVALIDO);
     res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
     res.flushHeaders();
 
@@ -125,6 +131,9 @@ export function criarServidorDoAgente(conversa: ConversaDoServico, token: string
   });
   return servidor;
 }
+
+const DESDE_INVALIDO = '`desde` deve ser um número inteiro, a partir de 0.';
+const eNumeroDeOrdem = (valor: string) => /^\d+$/.test(valor) && Number.isSafeInteger(Number(valor));
 
 function recusar(res: ServerResponse, status: number, erro: string, cabecalhos: Record<string, string> = {}): void {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...cabecalhos });

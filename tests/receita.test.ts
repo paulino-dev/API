@@ -73,6 +73,20 @@ describe('lerReceita', () => {
     expect(lerReceita(arquivo(vazia))).toEqual(vazia);
   });
 
+  it('as tecnologias são opcionais, com a versão também opcional', () => {
+    const tecnologias = [{ nome: '.NET', versao: '10' }, { nome: 'Docker' }];
+    expect(lerReceita(arquivo({ ...receita, tecnologias })).tecnologias).toEqual(tecnologias);
+    expect(lerReceita(arquivo(receita))).not.toHaveProperty('tecnologias');
+    const { tecnologias: doProjeto } = lerReceita('receitas/atividades-juridicas.json');
+    expect(doProjeto).toEqual(expect.arrayContaining([{ nome: '.NET', versao: '10' }, { nome: 'PostgreSQL', versao: '17' }]));
+  });
+
+  it.each([
+    ['tecnologias', '.NET'], ['tecnologias', ['.NET']], ['tecnologias.nome', [{ versao: '10' }]], ['tecnologias.nome', [{ nome: 'x'.repeat(61) }]],
+    ['tecnologias.versao', [{ nome: 'x', versao: 10 }]], ['tecnologias.versao', [{ nome: 'x', versao: '1'.repeat(31) }]],
+    ['tecnologias', Array(21).fill({ nome: 'x' })],
+  ])('recusa %s inválido', (campo, tecnologias) => recusa({ ...receita, tecnologias }, campo));
+
   it.each(['imagemBase', 'preparo', 'variaveis', 'servicos', 'comando', 'porta', 'prontidao', 'aquecimento', 'agente'])(
     'recusa a falta do campo %s, citando o campo e o caminho',
     (campo) => recusa({ ...receita, [campo]: undefined }, campo),

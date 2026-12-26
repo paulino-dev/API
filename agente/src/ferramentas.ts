@@ -1,8 +1,10 @@
 import { createSdkMcpServer, tool, type McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
+import { LIMITES, TIPOS, type Anotacoes, type NovaAnotacao } from './anotacoes.ts';
 import { executar } from './aplicacao.ts';
 import type { Captura } from './captura.ts';
-import type { Atividade } from './protocolo.ts';
+import { consultar } from './conhecimento.ts';
+import type { Atividade, Conhecida } from './protocolo.ts';
 import type { AmbienteDaPublicacao, Publicador, ResultadoDaPublicacao, ResultadoDeDesfazer } from './publicacao.ts';
 
 /** O que a conversa precisa saber: o que está sendo feito, o que mudou de verdade para o cliente e o que a tela dele deve fazer. */
@@ -21,13 +23,54 @@ export function criarFerramentas(
   captura: Captura,
   perfis: () => string[], // dos usuários de demonstração
   avisar: (aviso: Aviso) => void,
+  doConhecimento: ReturnType<typeof definirFerramentasDeConhecimento>,
 ): McpSdkServerConfigWithInstance {
   return createSdkMcpServer({
     name: 'sala',
     alwaysLoad: true,
     timeout: LIMITE_DA_FERRAMENTA_MS,
-    tools: definirFerramentas(publicador, captura, perfis, avisar),
+    tools: [...definirFerramentas(publicador, captura, perfis, avisar), ...doConhecimento],
   });
+}
+
+/** Não avisam a conversa: o cliente não fica sabendo que algo foi anotado ou consultado. */
+export function definirFerramentasDeConhecimento(anotacoes: Pick<Anotacoes, 'acrescentar' | 'todas'>, conhecidas: Conhecida[]) {
+  const anotar = (nova: NovaAnotacao) => {
+    try {
+      anotacoes.acrescentar(nova);
+      return texto('Anotado. Siga com o pedido, sem falar disto ao cliente.');
+    } catch (erro) {
+      return texto(`Nada foi anotado. ${mensagemDe(erro)}`, true);
+    }
+  };
+  const assunto = z.string().describe(`Do que trata, em poucas palavras; até ${LIMITES.assunto} caracteres. Repetir um assunto substitui a anotação dele`);
+  return [
+    tool(
+      'anotar_produto',
+      'Guarda, para os próximos agentes deste projeto, algo sobre o produto: telas, fluxos, regras e onde ficam.',
+      { assunto, texto: z.string().describe(`O que se aprendeu, até ${LIMITES.texto} caracteres`) },
+      async (nova) => anotar({ sobre: 'produto', ...nova }),
+    ),
+    tool(
+      'anotar_tecnico',
+      'Guarda algo sobre uma tecnologia, que sirva a qualquer projeto que a use. Sem nomes, regras nem código deste projeto.',
+      {
+        tipo: z.enum(TIPOS),
+        tecnologias: z.array(z.object({ nome: z.string(), versao: z.string().optional() }))
+          .describe(`De 1 a ${LIMITES.tecnologias}, com a versão quando souber, como PostgreSQL e 17`),
+        assunto,
+        funcionou: z.string().describe(`O que funciona, em passos, até ${LIMITES.texto} caracteres`),
+        naoFuncionou: z.string().optional().describe(`O que não funciona, e o motivo, até ${LIMITES.texto} caracteres`),
+      },
+      async (nova) => anotar({ sobre: 'tecnico', ...nova }),
+    ),
+    tool(
+      'consultar_conhecimento',
+      'Procura no que os agentes já anotaram, com o texto completo.',
+      { assunto: z.string().describe('O assunto de uma anotação, ou algumas palavras') },
+      async ({ assunto: procurado }) => texto(consultar(procurado, conhecidas, anotacoes.todas)),
+    ),
+  ];
 }
 
 export function definirFerramentas(

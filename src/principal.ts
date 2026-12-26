@@ -7,7 +7,9 @@ import { Chat } from './chat/chat.js';
 import { ClienteDoAgente, tokenDoAgente } from './chat/cliente-do-agente.js';
 import { executarEmGrupo, executarProcesso } from './comando.js';
 import { carregarConfiguracao } from './config.js';
+import { BuscaDeAnotacoes } from './conhecimento/busca.js';
 import { Conhecimento } from './conhecimento/conhecimento.js';
+import { montarEntrega } from './conhecimento/entrega.js';
 import { lerDemonstracao } from './demonstracao.js';
 import { encerrarComSinal } from './encerramento.js';
 import { conferirAcesso } from './github/acesso.js';
@@ -19,7 +21,7 @@ import { verificarProntidao } from './prontidao.js';
 import { lerReceita } from './receita.js';
 import { empacotarAgente, montarAmbienteDoAgente } from './salas/agente.js';
 import { CicloDeVida } from './salas/ciclo-de-vida.js';
-import { obterCodigo } from './salas/codigo.js';
+import { arquivosAlterados, obterCodigo } from './salas/codigo.js';
 import { Espelho } from './salas/espelho.js';
 import { GerenteIncus } from './salas/gerente-incus.js';
 import { ClienteIncus } from './salas/incus.js';
@@ -51,6 +53,7 @@ try {
   const usuarios = new Usuarios(banco, sessoes);
   await criarPrimeiroAdministrador(usuarios, configuracao.primeiroAdministrador);
   const projetos = new Projetos(banco, cifra);
+  const conhecimento = new Conhecimento(banco, projetos);
   const clienteDoAgente = (host: string, salaId: string) =>
     new ClienteDoAgente({ host, porta: PORTA_DO_AGENTE }, tokenDoAgente(segredo, salaId));
   const portao = criarPortao({
@@ -67,12 +70,14 @@ try {
     usou: (salaId) => ciclo.usou(salaId),
     aoMudarCodigo: (salaId) => espelho.mudou(salaId),
     aoPoderMudar: (salaId) => espelho.conferir(salaId),
+    aoPoderAnotar: (salaId) => anotacoes.buscar(salaId),
     // Chamado também quando a VM muda de endereço: o portão acompanha a sala junto com a conversa.
     conectar: (sala, { host }) => {
       conexoesDoPortao.manter(sala.id, { host, porta: PORTA_DO_AGENTE });
       return clienteDoAgente(host, sala.id);
     },
   });
+  const anotacoes = new BuscaDeAnotacoes({ banco, conhecimento, cliente: (salaId) => chat.cliente(salaId) });
   const gerente = new GerenteIncus({
     incus: new ClienteIncus(executarProcesso),
     lerReceita: ({ receita }) => lerReceita(receita),
@@ -86,6 +91,10 @@ try {
       montarAmbiente: async (salaId, projeto, receita) =>
         montarAmbienteDoAgente({ token: tokenDoAgente(segredo, salaId), projeto, receita }),
       responde: (host, salaId) => clienteDoAgente(host, salaId).responde(),
+      conhecimento: async ({ id }, receita, commit) => montarEntrega(
+        { conhecimento, alterados: (de, ate) => arquivosAlterados(executarProcesso, id, pastaDeDados, de, ate) },
+        { projetoId: id, tecnologias: await projetos.tecnologias(id, receita.tecnologias), commit },
+      ),
     },
     aoObterCodigo: (salaId, commit) => salas.registrarCommit(salaId, commit),
     aoConhecerEndereco: (salaId, endereco) => {
@@ -97,6 +106,7 @@ try {
   const salas = new Salas({
     banco, projetos, gerente, limites: configuracao.limites, pastaDeDados,
     terminarEspelho: (id, prazoMs) => espelho.terminar(id, prazoMs),
+    terminarAnotacoes: (id, prazoMs) => anotacoes.terminar(id, prazoMs),
   });
   const espelho = new Espelho({
     banco, projetos, salas, gerente, pastaDeDados,
@@ -111,13 +121,17 @@ try {
     salas, token: (salaId) => tokenDoAgente(segredo, salaId), receber: (socket, salaId) => portao.receber(socket, salaId),
   });
   const servidor = criarServidor({
-    salas, projetos, chat, usuarios, conhecimento: new Conhecimento(banco, projetos), sessoes, verificarProntidao, lerDemonstracao, pastaPublica: PASTA_PUBLICA,
+    salas, projetos, chat, usuarios, conhecimento, sessoes, verificarProntidao, lerDemonstracao, pastaPublica: PASTA_PUBLICA,
     usou: (salaId) => ciclo.usou(salaId), porQueNaoGuardou: (salaId) => ciclo.porQueNaoGuardou(salaId),
     conferirPermissao: (projetoId) => espelho.conferirPermissao(projetoId),
   });
 
   let pararPrazos = () => {};
-  encerrarComSinal({ pararPrazos: () => pararPrazos(), servidor, conexoes: conexoesDoPortao, portao, espelho, banco });
+  const pararDeRepetir = () => {
+    pararPrazos();
+    anotacoes.parar();
+  };
+  encerrarComSinal({ pararPrazos: pararDeRepetir, servidor, conexoes: conexoesDoPortao, portao, espelho, banco });
   await escutar(servidor, porta);
   console.log(`plataforma ouvindo na porta ${porta}`);
   if ((await projetos.listar()).length === 0) {

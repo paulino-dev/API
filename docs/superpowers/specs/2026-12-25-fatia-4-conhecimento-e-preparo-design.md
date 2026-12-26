@@ -162,6 +162,8 @@ Não entram senhas, chaves, dados de pessoas nem o que o cliente disse. O técni
 
 Chega como informação a conferir, nunca como ordem. Há um limite de tamanho por entrega; o que passar dele aparece só pelo assunto, e o agente pode consultar o texto.
 
+**[proposta]** O limite é de 24.000 caracteres para as que vão inteiras, divididos entre produto e técnico (o que um não usa fica para o outro), e de 12.000 para os assuntos das demais; o que nem assim couber só aparece quando o agente procura. Nas instruções, a anotação de outro commit diz quantos arquivos mudaram desde ela, e a consulta mostra até 50 deles: com a lista inteira em cada uma, caberiam poucas anotações. O técnico de outro projeto chega sem dizer que é de outro.
+
 ### 6.4 Aprovação do técnico que vem de sala de cliente **[proposta]**
 
 O que um cliente diz pode influenciar o que o agente anota, e uma anotação técnica chega a outros clientes. Por isso:

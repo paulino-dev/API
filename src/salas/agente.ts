@@ -17,6 +17,7 @@ export const PACOTE_DO_AGENTE = 'agente.tar.gz';
 const AMBIENTE = '/etc/api-agente.env';
 const NOME_DO_AMBIENTE = 'api-agente.env';
 const NOME_DA_DEMONSTRACAO = 'demonstracao.json';
+const NOME_DO_CONHECIMENTO = 'conhecimento.json';
 // Só o root entra: o arquivo com o token não fica legível para `sala` em nenhum momento.
 const PASTA_DE_ENVIO = '/srv/envio-do-agente';
 
@@ -27,7 +28,12 @@ export const ENVIOS = {
   pacote: `${PASTA_DE_ENVIO}/${PACOTE_DO_AGENTE}`,
   ambiente: `${PASTA_DE_ENVIO}/${NOME_DO_AMBIENTE}`,
   demonstracao: `${PASTA_DE_ENVIO}/${NOME_DA_DEMONSTRACAO}`,
+  conhecimento: `${PASTA_DE_ENVIO}/${NOME_DO_CONHECIMENTO}`,
 } as const;
+
+// Os dois só vêm quando há o que mandar.
+const instalarSeVeio = (nome: string) =>
+  `[ ! -f ${nome} ] || install -m 600 -o ${USUARIO_DA_SALA.nome} -g ${USUARIO_DA_SALA.nome} ${nome} ${PASTA_DE_DADOS_DO_AGENTE}/${nome}`;
 
 // As dependências são as da imagem; o código, o que acabou de chegar.
 export const INSTALACAO_DO_AGENTE = [
@@ -40,9 +46,8 @@ export const INSTALACAO_DO_AGENTE = [
   `rm -rf ${PASTA_DO_AGENTE}/src`,
   `mv src ${PASTA_DO_AGENTE}/src`,
   `install -m 600 -o root -g root ${NOME_DO_AMBIENTE} ${AMBIENTE}`,
-  // Só vem quando o projeto tem usuários de demonstração: a captura de tela entra com eles.
-  `[ ! -f ${NOME_DA_DEMONSTRACAO} ] || install -m 600 -o ${USUARIO_DA_SALA.nome} -g ${USUARIO_DA_SALA.nome} ` +
-    `${NOME_DA_DEMONSTRACAO} ${PASTA_DE_DADOS_DO_AGENTE}/${NOME_DA_DEMONSTRACAO}`,
+  instalarSeVeio(NOME_DA_DEMONSTRACAO), // a captura de tela entra com os usuários dele
+  instalarSeVeio(NOME_DO_CONHECIMENTO),
   `cmp -s package-lock.json ${PASTA_DO_AGENTE}/package-lock.json || echo ${DEPENDENCIAS_DIFERENTES}`,
 ].join('\n');
 

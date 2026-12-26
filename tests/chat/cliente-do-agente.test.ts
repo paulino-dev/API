@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import http, { type RequestListener } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Evento } from '../../agente/src/protocolo.ts';
+import { criarServidorDoAgente } from '../../agente/src/servidor.ts';
 import { ClienteDoAgente, tokenDoAgente, type PrazosDoCliente } from '../../src/chat/cliente-do-agente.js';
 import type { Endereco } from '../../src/salas/gerente.js';
 import { ConversaFalsa, escutar, pedido, subirServico, TOKEN } from '../apoio/servico-falso.js';
@@ -83,6 +84,65 @@ describe('ClienteDoAgente: pedidos', () => {
       expect(erro).toBeInstanceOf(Error);
       expect(String(erro)).not.toContain(TOKEN);
     }
+  });
+});
+
+describe('ClienteDoAgente: anotações', () => {
+  const nota = (n: unknown) => ({ n, sobre: 'produto', assunto: `a${n}`, texto: 't' });
+  async function responder(corpo: string, status = 200) {
+    const pedidos: (string | undefined)[] = [];
+    const endereco = await subirCru((req, res) => {
+      pedidos.push(req.url);
+      res.writeHead(status).end(corpo);
+    });
+    return { cliente: new ClienteDoAgente(endereco, TOKEN), pedidos };
+  }
+
+  it('pede as posteriores à última e as devolve em ordem, no máximo 50 de cada vez', async () => {
+    const muitas = Array.from({ length: 80 }, (_, i) => nota(80 - i));
+    const { cliente, pedidos } = await responder(JSON.stringify(muitas));
+    const recebidas = await cliente.anotacoes(7);
+    expect(pedidos).toEqual(['/anotacoes?desde=7']);
+    expect(recebidas.map(({ n }) => n)).toEqual(Array.from({ length: 50 }, (_, i) => i + 8));
+  });
+
+  it('o agente de verdade as entrega', async () => {
+    const servico = await escutar(criarServidorDoAgente(new ConversaFalsa(), TOKEN, { anotacoes: (desde) => [nota(desde + 1)] as never }));
+    encerramentos.push(servico.parar);
+    expect(await new ClienteDoAgente(servico.endereco, TOKEN).anotacoes(4)).toEqual([nota(5)]);
+  });
+
+  it('a sala de uma versão anterior responde 404: não há nada, e não é falha', async () => {
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(await (await responder('{"erro":"Rota desconhecida."}', 404)).cliente.anotacoes(0)).toEqual([]);
+    expect(registro).not.toHaveBeenCalled();
+  });
+
+  it('o que não tem um número válido é ignorado, com um aviso só e sem o conteúdo', async () => {
+    const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { cliente } = await responder(JSON.stringify([null, 3, 'conteudo', nota('1'), nota(-1), nota(1.5), nota(2 ** 40), nota(2)]));
+    expect(await cliente.anotacoes(0)).toEqual([nota(2)]);
+    expect(registro).toHaveBeenCalledOnce();
+    expect(JSON.stringify(registro.mock.calls)).not.toContain('conteudo');
+  });
+
+  it.each([
+    ['que não é JSON', '{"n":', 200], ['que não é uma lista', '{"n":1}', 200], ['com outro status', '[]', 500],
+    ['de mais de 1 MB', JSON.stringify([{ ...nota(1), texto: 'x'.repeat(1024 * 1024) }]), 200],
+    ['com listas demais uma dentro da outra', '['.repeat(500_000), 200],
+  ])('resposta %s: lança sem o conteúdo', async (_caso, corpo, status) => {
+    const erro: unknown = await (await responder(corpo, status)).cliente.anotacoes(0).catch((motivo: unknown) => motivo);
+    expect(erro).toBeInstanceOf(Error);
+    expect((erro as Error).message.length).toBeLessThan(200);
+  });
+
+  it('sem resposta no prazo, ou cancelada, lança', async () => {
+    const mudo = await subirCru((_req, res) => void res.writeHead(200).write('['));
+    await expect(new ClienteDoAgente(mudo, TOKEN, { respostaMs: 50 }).anotacoes(0)).rejects.toThrow();
+    const desistencia = new AbortController();
+    const pedido = new ClienteDoAgente(mudo, TOKEN).anotacoes(0, desistencia.signal);
+    desistencia.abort();
+    await expect(pedido).rejects.toThrow();
   });
 });
 

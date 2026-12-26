@@ -25,7 +25,7 @@ const lanca = (mensagem: string) => vi.fn(async () => { throw new Error(mensagem
 describe('ferramentas do agente', () => {
   it('são cinco, num servidor chamado sala', () => {
     expect(preparar().nomes).toEqual(['publicar', 'desfazer', 'capturar_tela', 'entrar_na_aplicacao', 'ver_registro']);
-    const servidor = criarFerramentas({} as Publicador, { tela: async () => Buffer.from('') }, () => [], () => {});
+    const servidor = criarFerramentas({} as Publicador, { tela: async () => Buffer.from('') }, () => [], () => {}, []);
     expect(servidor).toMatchObject({ type: 'sdk', name: 'sala' });
   });
 

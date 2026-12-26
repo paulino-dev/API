@@ -100,6 +100,7 @@ export interface DependenciasDasSalas {
   limites: Limites;
   pastaDeDados: string;
   prazoDaConsultaMs?: number;         // ao Incus
+  terminarAnotacoes?: (id: string, prazoMs: number) => Promise<void>; // busca as últimas do agente; também nunca rejeita
   terminarEspelho?: (id: string, prazoMs: number) => Promise<void>; // o último envio da branch; nunca rejeita nem passa do prazo
 }
 
@@ -138,6 +139,7 @@ const PRAZO_PARA_GUARDAR_MS = 75_000;
 const MINIMO_PARA_GUARDAR_MS = 60_000; // com menos que isso não se tenta, porque a sala é destruída mesmo se não der certo
 const RESERVA_PARA_REMOVER_MS = 25_000; // a VM que estava ligando pode recusar a remoção por até 15 s
 const PRAZO_DO_ULTIMO_ENVIO_MS = 15_000; // da branch, dentro do que sobrar dos outros
+const PRAZO_DAS_ANOTACOES_MS = 5000; // ao mesmo tempo que o envio
 const VALIDADE_DO_INICIO_MS = 2000;
 const SEM_DONO = 'sem dono';
 const ENCERRADAS_POR_VEZ = 20;
@@ -376,10 +378,16 @@ export class Salas {
     return guardou;
   }
 
-  /** A branch não segura o encerramento: o que não couber no prazo continua depois, com o que já tiver sido copiado. */
+  /**
+   * O que só existe na VM. Nada disto segura o encerramento: o envio da branch que não couber no prazo continua depois, com o
+   * que já tiver sido copiado.
+   */
   private async enviarPorUltimo(id: string, sobraMs = Infinity): Promise<void> {
-    const prazoMs = Math.min(PRAZO_DO_ULTIMO_ENVIO_MS, sobraMs);
-    if (prazoMs > 0) await this.d.terminarEspelho?.(id, prazoMs);
+    if (sobraMs <= 0) return;
+    await Promise.all([
+      this.d.terminarEspelho?.(id, Math.min(PRAZO_DO_ULTIMO_ENVIO_MS, sobraMs)),
+      this.d.terminarAnotacoes?.(id, Math.min(PRAZO_DAS_ANOTACOES_MS, sobraMs)),
+    ]);
   }
 
   private naoEncerrou(id: string, motivo: unknown): never {

@@ -11,6 +11,7 @@ export interface DependenciasDoChat {
   usou?: (salaId: string) => void; // um pedido enviado daqui foi aceito, ou terminou
   aoMudarCodigo?: (salaId: string) => void; // uma publicação ou um "desfazer" acabou de chegar
   aoPoderMudar?: (salaId: string) => void; // o código pode ter mudado sem que isso fosse dito
+  aoPoderAnotar?: (salaId: string) => void; // pode haver anotações novas do agente
   limiteDoHistorico?: number; // por sala, em bytes
   esperaDaReposicaoMs?: number;
 }
@@ -128,6 +129,12 @@ export class Chat {
     return conversa.ocupada;
   }
 
+  /** Quem fala com o agente da sala, enquanto houver ligação com ele. */
+  cliente(salaId: string): ClienteDoAgente | undefined {
+    const conversa = this.conversas.get(salaId);
+    return conversa?.conectado ? conversa.cliente : undefined;
+  }
+
   /** Solta a VM, que vai ser congelada. Até `retomar`, nada volta a se ligar a ela. */
   pausar(salaId: string): void {
     this.pausadas.add(salaId);
@@ -191,6 +198,7 @@ export class Chat {
         // Ao conectar, o serviço manda de novo o que estiver em andamento.
         if (conectado) conversa.atividade = conversa.parcial = undefined;
         this.mudarConexao(conversa, conectado);
+        if (conectado) protegido(() => this.d.aoPoderAnotar?.(salaId));
       },
       receber: (evento) => {
         if (!('n' in evento)) return this.enfileirar(conversa, evento);
@@ -199,7 +207,10 @@ export class Chat {
           this.anotarAndamento(salaId, conversa, evento);
           if (evento.tipo === 'publicada' || evento.tipo === 'desfeita') protegido(() => this.d.aoMudarCodigo?.(salaId));
           // Uma publicação que não subiu, ou interrompida, pode ter ficado.
-          if (evento.tipo === 'fim') protegido(() => this.d.aoPoderMudar?.(salaId));
+          if (evento.tipo === 'fim') {
+            protegido(() => this.d.aoPoderMudar?.(salaId));
+            protegido(() => this.d.aoPoderAnotar?.(salaId));
+          }
           return this.guardar(salaId, conversa, evento);
         }
         // O serviço só manda o que vem depois do último: ele perdeu os dados e recomeçou a contagem.

@@ -1,4 +1,11 @@
 {
+  "tecnologias": [
+    { "nome": ".NET", "versao": "10" },
+    { "nome": "Blazor" },
+    { "nome": "EF Core" },
+    { "nome": "PostgreSQL", "versao": "17" },
+    { "nome": "Docker" }
+  ],
   "imagemBase": "images:ubuntu/24.04",
   "preparo": [
     "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y git curl ca-certificates libicu74 docker.io docker-compose-v2 sudo xz-utils",

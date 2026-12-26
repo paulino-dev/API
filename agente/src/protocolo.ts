@@ -19,3 +19,27 @@ export type EventoPassageiro =
   | { tipo: 'entrar'; perfil: string }; // a tela entra na aplicação com o usuário de demonstração desse perfil
 
 export type Evento = EventoGuardado | EventoPassageiro;
+
+export interface Tecnologia { nome: string; versao?: string }
+export interface AnotacaoDeProduto { assunto: string; texto: string }
+export interface AnotacaoTecnica {
+  tipo: 'como-rodar' | 'problema' | 'dica';
+  tecnologias: Tecnologia[];
+  assunto: string;
+  funcionou: string;
+  naoFuncionou?: string;
+}
+type SobreAlgo = ({ sobre: 'produto' } & AnotacaoDeProduto) | ({ sobre: 'tecnico' } & AnotacaoTecnica);
+
+/** O que o agente aprendeu nesta VM. `n`: a posição dela no arquivo daqui, a partir de 1. */
+export type Anotacao = { n: number } & SobreAlgo;
+
+/** O que já se sabia quando a VM foi criada. `detalhe`: o que dela vai nas instruções; o resto, só ao consultar. */
+export type Conhecida = SobreAlgo & {
+  detalhe: 'inteira' | 'assunto' | 'busca';
+  mudou?: { arquivos: string[]; total: number } | 'nao-se-sabe'; // no projeto, desde a anotação; falta se nada mudou
+  outraVersao?: true; // é de uma versão da tecnologia que o projeto não usa
+};
+
+/** O conteúdo do conhecimento.json, que a plataforma manda ao criar a VM. */
+export interface EntregaDeConhecimento { anotacoes: Conhecida[] }

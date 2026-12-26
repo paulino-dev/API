@@ -343,6 +343,17 @@ describe('o acesso ao GitHub', () => {
   });
 });
 
+describe('tecnologias', () => {
+  it('as da receita ficam guardadas no projeto; sem elas, valem as que já estavam', async () => {
+    await projetos.criar({ ...DADOS, ...CHAVES });
+    expect(await projetos.tecnologias('loja')).toEqual([]);
+    expect(await projetos.tecnologias('loja', [{ nome: 'Node', versao: '24' }])).toEqual([{ nome: 'Node', versao: '24' }]);
+    expect(await projetos.tecnologias('loja')).toEqual([{ nome: 'Node', versao: '24' }]);
+    expect(await projetos.tecnologias('loja', [{ nome: 'Ruby' }])).toEqual([{ nome: 'Ruby' }]);
+    expect(await projetos.tecnologias('outro', [{ nome: 'Ruby' }])).toEqual([]);
+  });
+});
+
 describe('comSegredos', () => {
   it('devolve as chaves que existem, e a que não pode ser lida não impede', async () => {
     await projetos.criar({ ...DADOS, github: CHAVES.github });

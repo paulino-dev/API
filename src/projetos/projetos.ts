@@ -1,5 +1,6 @@
 import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { join, posix, sep } from 'node:path';
+import type { Tecnologia } from '../../agente/src/protocolo.ts';
 import type { Banco } from '../banco/banco.js';
 import { lerDemonstracao } from '../demonstracao.js';
 import type { Permissao } from '../github/acesso.js';
@@ -192,6 +193,15 @@ export class Projetos {
       }
     });
     return { projeto: paraProjeto(linha), segredos };
+  }
+
+  /** As do projeto. As que a receita informar tomam o lugar das guardadas. */
+  async tecnologias(id: string, daReceita?: Tecnologia[]): Promise<Tecnologia[]> {
+    const [linha] = await this.banco.consultar<{ tecnologias: Tecnologia[] | null }>(
+      daReceita ? 'UPDATE projetos SET tecnologias = $2 WHERE id = $1 RETURNING tecnologias' : 'SELECT tecnologias FROM projetos WHERE id = $1',
+      [id, ...(daReceita ? [JSON.stringify(daReceita)] : [])],
+    );
+    return linha?.tecnologias ?? [];
   }
 
   /** Guarda o que `perguntar` responder. Sem `agora`, não há o que conferir, ou a chave foi trocada nesse meio-tempo. */

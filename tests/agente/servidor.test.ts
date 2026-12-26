@@ -87,7 +87,7 @@ describe('serviço do agente', () => {
   });
 
   it.each([
-    ['GET', '/saude'], ['GET', '/eventos'], ['POST', '/pedidos'], ['POST', '/interromper'], ['GET', '/nada'],
+    ['GET', '/saude'], ['GET', '/eventos'], ['POST', '/pedidos'], ['POST', '/interromper'], ['GET', '/anotacoes'], ['GET', '/nada'],
   ])('exige o token em %s %s', async (method, caminho) => {
     const { url, conversa } = await subir();
     const corpo = method === 'POST' ? JSON.stringify({ texto: 'oi' }) : undefined;
@@ -101,6 +101,21 @@ describe('serviço do agente', () => {
     expect(conversa.pedidos).toEqual([]);
     expect(conversa.interrupcoes).toBe(0);
     expect(conversa.desdes).toEqual([]);
+  });
+
+  it('entrega as anotações posteriores a `desde`, só com o token', async () => {
+    const desdes: number[] = [];
+    const anotacoes = [{ n: 3, sobre: 'produto' as const, assunto: 'Pedidos', texto: 'Só o dono cancela.' }];
+    const { pedir, url } = await subir({ anotacoes: (desde) => (desdes.push(desde), anotacoes) });
+    expect((await fetch(`${url}/anotacoes?desde=0`)).status).toBe(401);
+    expect(desdes).toEqual([]);
+    const res = await pedir('/anotacoes?desde=2');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(anotacoes);
+    await pedir('/anotacoes');
+    expect(desdes).toEqual([2, 0]);
+    for (const desde of ['-1', 'x', '1.5', '99999999999999999999']) expect((await pedir(`/anotacoes?desde=${desde}`)).status).toBe(400);
+    expect((await pedir('/anotacoes', { method: 'POST' })).status).toBe(405);
   });
 
   it('responde à saúde', async () => {

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { format } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { EntregaDeConhecimento } from '../../agente/src/protocolo.ts';
 import type { Resultado } from '../../src/comando.js';
 import type { Projeto } from '../../src/projetos/projetos.js';
 import type { Receita } from '../../src/receita.js';
@@ -112,6 +113,7 @@ interface Opcoes {
   aoObterCodigo?: (salaId: string, commit: string) => Promise<void>;
   aoConhecerEndereco?: (salaId: string, endereco: Endereco) => void;
   montarAmbiente?: (salaId: string, projeto: Projeto) => Promise<string>;
+  conhecimento?: (projeto: Projeto, receita: Receita, commit: string) => Promise<EntregaDeConhecimento>;
   projeto?: Partial<Projeto>;
   receita?: Partial<Receita>;
 }
@@ -143,6 +145,7 @@ function montar(opcoes: Opcoes = {}) {
       montarAmbiente: opcoes.montarAmbiente ??
         (async () => montarAmbienteDoAgente({ token: TOKEN_DO_AGENTE, projeto, receita })),
       responde: opcoes.agenteResponde ?? (async () => true),
+      conhecimento: opcoes.conhecimento,
     },
     aoFicarPronta: opcoes.aoFicarPronta,
   });
@@ -357,6 +360,47 @@ describe('GerenteIncus: agente', () => {
     expect(enviados.at(-1)!.conteudo).toContain(TOKEN_DO_AGENTE);
     expect(JSON.stringify(chamadas)).not.toContain(TOKEN_DO_AGENTE);
     expect(registro).not.toHaveBeenCalled();
+  });
+
+  it('o conhecimento vai num arquivo 600, com o commit da sala, sem passar por argumento', async () => {
+    const entrega: EntregaDeConhecimento = { anotacoes: [{ detalhe: 'inteira', sobre: 'produto', assunto: 'Pedidos', texto: 'texto-da-anotacao' }] };
+    const conhecimento = vi.fn(async () => entrega);
+    const modos: number[] = [];
+    const { criar, terminar, chamadas, enviados } = montar({
+      conhecimento,
+      interceptar: (a) => {
+        if (a.at(-1)!.endsWith('/conhecimento.json')) modos.push(statSync(a[2]!).mode & 0o777);
+        return undefined;
+      },
+    });
+    const { id } = await criar();
+    expect((await terminar(id)).estado).toBe('pronta');
+    expect(conhecimento).toHaveBeenCalledWith(expect.objectContaining({ id: 'x' }), expect.objectContaining({ porta: 5133 }), COMMIT);
+    expect(modos).toEqual([0o600]);
+    const envio = chamadas.find((c) => c.at(-1) === `sala-x-${id}/srv/envio-do-agente/conhecimento.json`)!;
+    expect(JSON.parse(enviados.find(({ origem }) => origem === envio[2])!.conteudo)).toEqual(entrega);
+    expect(JSON.stringify(chamadas)).not.toContain('texto-da-anotacao');
+    expect(INSTALACAO_DO_AGENTE).toContain(
+      '[ ! -f conhecimento.json ] || install -m 600 -o sala -g sala conhecimento.json /srv/agente-dados/conhecimento.json',
+    );
+  });
+
+  it.each([
+    ['falha', async () => { throw new Error('banco fora'); }],
+    ['não termina', () => new Promise<never>(() => {})],
+  ])('o conhecimento que %s não impede a sala nem o agente', async (_caso, conhecimento) => {
+    const { criar, terminar, chamadas } = montar({ conhecimento });
+    const { id } = await criar();
+    expect((await terminar(id)).estado).toBe('pronta');
+    expect(chamadas.some((c) => c.at(-1) === INICIAR_AGENTE)).toBe(true);
+    expect(registro).toHaveBeenCalledOnce();
+  });
+
+  it('nem o envio dele que falha', async () => {
+    const conhecimento = async (): Promise<EntregaDeConhecimento> => ({ anotacoes: [{ detalhe: 'inteira', sobre: 'produto', assunto: 'a', texto: 't' }] });
+    const { criar, terminar, chamadas } = montar({ conhecimento, interceptar: (a) => (a.at(-1)!.endsWith('/conhecimento.json') ? falha('quebrou') : undefined) });
+    expect((await terminar((await criar()).id)).estado).toBe('pronta');
+    expect(chamadas.some((c) => c.at(-1) === INICIAR_AGENTE)).toBe(true);
   });
 
   it.each([

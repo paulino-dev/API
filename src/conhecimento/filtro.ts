@@ -1,15 +1,9 @@
+import { LIMITES, TIPOS } from '../../agente/src/anotacoes.ts';
 import { eObjeto } from '../json.js';
 import type { Projeto } from '../projetos/projetos.js';
 import type { Anotacao } from './conhecimento.js';
 import { criarCitador } from './nomes.js';
 
-export const TIPOS = ['como-rodar', 'problema', 'dica'] as const;
-
-const LIMITE_DO_ASSUNTO = 120;
-const LIMITE_DO_TEXTO = 4000;
-const LIMITE_DE_TECNOLOGIAS = 10;
-const LIMITE_DO_NOME = 60;
-const LIMITE_DA_VERSAO = 30;
 const MAIOR_N = 2 ** 31 - 1; // cabe no `integer` do banco
 
 // De controle, invisíveis (que esconderiam uma chave) e metades de um caractere, que o banco recusa. O braille vazio também não se vê.
@@ -26,8 +20,8 @@ export function motivoDaRecusa(anotacao: Anotacao, contexto: { projeto: Projeto;
   if (!eNumero(dados.n)) return 'O número da anotação é inválido.';
   const { sobre } = dados;
   if (sobre !== 'produto' && sobre !== 'tecnico') return 'A anotação precisa ser sobre "produto" ou "tecnico".';
-  const problema = problemaDoTexto('O assunto', dados.assunto, LIMITE_DO_ASSUNTO)
-    ?? (sobre === 'produto' ? problemaDoTexto('O texto', dados.texto, LIMITE_DO_TEXTO, true) : problemaDaTecnica(dados));
+  const problema = problemaDoTexto('O assunto', dados.assunto, LIMITES.assunto)
+    ?? (sobre === 'produto' ? problemaDoTexto('O texto', dados.texto, LIMITES.texto, true) : problemaDaTecnica(dados));
   if (problema) return problema;
 
   const originais = textosDe(anotacao).map(emNfc);
@@ -52,17 +46,17 @@ export function eNumero(n: unknown): n is number {
 
 function problemaDaTecnica({ tipo, tecnologias, funcionou, naoFuncionou }: Record<string, unknown>): string | undefined {
   if (!(TIPOS as readonly unknown[]).includes(tipo)) return `O tipo precisa ser um destes: ${TIPOS.join(', ')}.`;
-  if (!Array.isArray(tecnologias) || tecnologias.length === 0 || tecnologias.length > LIMITE_DE_TECNOLOGIAS) {
-    return `Informe de 1 a ${LIMITE_DE_TECNOLOGIAS} tecnologias.`;
+  if (!Array.isArray(tecnologias) || tecnologias.length === 0 || tecnologias.length > LIMITES.tecnologias) {
+    return `Informe de 1 a ${LIMITES.tecnologias} tecnologias.`;
   }
   for (const tecnologia of tecnologias as unknown[]) {
     if (!eObjeto(tecnologia)) return 'Cada tecnologia precisa ter um nome.';
-    const problema = problemaDoTexto('O nome da tecnologia', tecnologia.nome, LIMITE_DO_NOME)
-      ?? (ausente(tecnologia.versao) ? undefined : problemaDoTexto('A versão da tecnologia', tecnologia.versao, LIMITE_DA_VERSAO));
+    const problema = problemaDoTexto('O nome da tecnologia', tecnologia.nome, LIMITES.nomeDaTecnologia)
+      ?? (ausente(tecnologia.versao) ? undefined : problemaDoTexto('A versão da tecnologia', tecnologia.versao, LIMITES.versaoDaTecnologia));
     if (problema) return problema;
   }
-  return problemaDoTexto('O que funcionou', funcionou, LIMITE_DO_TEXTO, true)
-    ?? (ausente(naoFuncionou) ? undefined : problemaDoTexto('O que não funcionou', naoFuncionou, LIMITE_DO_TEXTO, true));
+  return problemaDoTexto('O que funcionou', funcionou, LIMITES.texto, true)
+    ?? (ausente(naoFuncionou) ? undefined : problemaDoTexto('O que não funcionou', naoFuncionou, LIMITES.texto, true));
 }
 
 const ausente = (opcional: unknown) => opcional === undefined || opcional === '';

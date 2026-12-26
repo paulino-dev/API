@@ -1,6 +1,11 @@
+import { LIMITES } from '../agente/src/anotacoes.ts';
+import type { Tecnologia } from '../agente/src/protocolo.ts';
 import { eObjeto, lerObjetoJson } from './json.js';
 
+const MAXIMO_DE_TECNOLOGIAS = 20;
+
 export interface Receita {
+  tecnologias?: Tecnologia[];         // as do projeto: dizem que conhecimento de outros projetos serve a ele
   imagemBase: string;                 // imagem Incus de partida
   preparo: string[];                  // comandos como root, na construção da imagem base
   variaveis: Record<string, string>;  // ambiente da aplicação
@@ -48,6 +53,22 @@ export function lerReceita(caminho: string): Receita {
     return valor.map((item) => texto(item, campo));
   }
 
+  function tecnologias(valor: unknown): Tecnologia[] {
+    if (!Array.isArray(valor) || valor.length > MAXIMO_DE_TECNOLOGIAS) throw invalido('tecnologias');
+    const curto = (conteudo: unknown, campo: string, limite: number) => {
+      const lido = texto(conteudo, campo);
+      if (lido.length > limite) throw invalido(campo);
+      return lido;
+    };
+    return valor.map((item) => {
+      const { nome, versao } = objeto(item, 'tecnologias');
+      return {
+        nome: curto(nome, 'tecnologias.nome', LIMITES.nomeDaTecnologia),
+        ...(versao !== undefined && { versao: curto(versao, 'tecnologias.versao', LIMITES.versaoDaTecnologia) }),
+      };
+    });
+  }
+
   function objeto(valor: unknown, campo: string): Record<string, unknown> {
     if (!eObjeto(valor)) throw invalido(campo);
     return valor;
@@ -77,6 +98,7 @@ export function lerReceita(caminho: string): Receita {
   const sinais = objeto(agente.sinais, 'agente.sinais');
 
   return {
+    ...(campos.tecnologias !== undefined && { tecnologias: tecnologias(campos.tecnologias) }),
     imagemBase: texto(campos.imagemBase, 'imagemBase'),
     preparo: comandos(campos.preparo, 'preparo'),
     variaveis: variaveis(campos.variaveis),

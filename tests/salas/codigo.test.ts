@@ -4,7 +4,7 @@ import { join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { executarProcesso, type Executor } from '../../src/comando.js';
 import type { Projeto } from '../../src/projetos/projetos.js';
-import { obterCodigo } from '../../src/salas/codigo.js';
+import { arquivosAlterados, obterCodigo } from '../../src/salas/codigo.js';
 
 const TOKEN = 'ghp_segredo123';
 const TOKEN_CODIFICADO = Buffer.from(`x-access-token:${TOKEN}`).toString('base64');
@@ -263,6 +263,23 @@ describe('obterCodigo', () => {
     expect(erro.message).toContain('recusados');
     expect(`${erro.message}${erro.stack}${JSON.stringify(erro)}`).not.toContain(TOKEN);
     expect(`${erro.message}${erro.stack}${JSON.stringify(erro)}`).not.toContain(TOKEN_CODIFICADO);
+  });
+
+  it('diz os arquivos alterados entre dois commits do cache, até 50, com o total', async () => {
+    const antes = await naOrigem('rev-parse', 'HEAD');
+    for (let i = 0; i < 60; i++) writeFileSync(join(origem, `novo ação ${String(i).padStart(2, '0')}.txt`), 'x');
+    await naOrigem('add', '.');
+    await naOrigem('-c', 'user.name=Teste', '-c', 'user.email=teste@exemplo.invalid', 'commit', '-qm', 'muitos');
+    const depois = await naOrigem('rev-parse', 'HEAD');
+    await obterCodigo(executarProcesso, projeto, TOKEN, dados);
+    const comparar = (de: string, ate: string) => arquivosAlterados(executarProcesso, projeto.id, dados, de, ate);
+    const mudou = (await comparar(antes, depois))!;
+    expect(mudou.total).toBe(60);
+    expect(mudou.arquivos).toHaveLength(50);
+    expect(mudou.arquivos[0]).toBe('novo ação 00.txt');
+    expect(await comparar(depois, depois)).toEqual({ arquivos: [], total: 0 });
+    for (const sumido of ['f'.repeat(40), '', '--output=/tmp/x', 'HEAD']) expect(await comparar(sumido, depois)).toBeUndefined();
+    expect(await arquivosAlterados(executarProcesso, 'sem-cache', dados, antes, depois)).toBeUndefined();
   });
 
   it('o token não fica no disco, nem no cache nem no pacote', async () => {

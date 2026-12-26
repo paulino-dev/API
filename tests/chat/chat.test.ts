@@ -51,12 +51,12 @@ afterEach(async () => {
   rmSync(dados, { recursive: true, force: true });
 });
 
-function novoChat(limiteDoHistorico?: number, esperaDaReposicaoMs = 0, aoMudarCodigo?: (salaId: string) => void, aoPoderMudar?: (salaId: string) => void) {
+function novoChat(limiteDoHistorico?: number, esperaDaReposicaoMs = 0, aoMudarCodigo?: (salaId: string) => void, aoPoderMudar?: (salaId: string) => void, aoPoderAnotar?: (salaId: string) => void) {
   const enderecos: Endereco[] = [];
   const usos: string[] = [];
   const chat = new Chat({
     pastaDeDados: dados, contas,
-    limiteDoHistorico, esperaDaReposicaoMs, aoMudarCodigo, aoPoderMudar, usou: (id) => usos.push(id),
+    limiteDoHistorico, esperaDaReposicaoMs, aoMudarCodigo, aoPoderMudar, aoPoderAnotar, usou: (id) => usos.push(id),
     conectar: (_sala, endereco) => {
       enderecos.push(endereco);
       return new ClienteDoAgente(endereco, TOKEN, { esperaInicialMs: 10, esperaMaximaMs: 40 });
@@ -109,6 +109,25 @@ describe('Chat', () => {
     await vi.waitFor(() => expect(conversa.desdes).toHaveLength(2));
     conversa.emitir(publicada!, { n: 5, quando: 'q', tipo: 'publicada' });
     await vi.waitFor(() => expect(depois).toHaveBeenCalledOnce());
+  });
+
+  it('avisa da hora de buscar as anotações ao se ligar e a cada `fim` novo; o cliente só existe com a ligação', async () => {
+    const anotar = vi.fn((_id: string) => { throw new Error('quebrou'); });
+    const { chat } = novoChat(undefined, 0, undefined, undefined, anotar);
+    expect(chat.cliente(sala.id)).toBeUndefined();
+    const tela = abrirTela(chat);
+    expect(chat.cliente(sala.id)).toBeUndefined();
+    await vi.waitFor(() => expect(anotar.mock.calls).toEqual([[sala.id]]));
+    expect(chat.cliente(sala.id)).toBeInstanceOf(ClienteDoAgente);
+    conversa.emitir(pedido(1), pensando, fim(2), fim(2));
+    await vi.waitFor(() => expect(tela.eventos).toHaveLength(3));
+    expect(anotar).toHaveBeenCalledTimes(2);
+    chat.pausar(sala.id);
+    expect(chat.cliente(sala.id)).toBeUndefined();
+    chat.retomar(sala, servico.endereco);
+    await vi.waitFor(() => expect(anotar).toHaveBeenCalledTimes(3));
+    chat.encerrar(sala.id);
+    expect(chat.cliente(sala.id)).toBeUndefined();
   });
 
   it('pede para conferir o código a cada `fim` novo, e ao voltar a uma sala com conversa e sem pedido em andamento', async () => {

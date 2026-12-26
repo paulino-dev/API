@@ -121,6 +121,20 @@ async function terminar(conversa: Conversa, antes = 0) {
   return doTipo(historico(conversa), 'fim').at(-1)!;
 }
 
+it('anotar e consultar não aparecem para o cliente, em nenhum evento', async () => {
+  roteiros = [async function* () {
+    yield inicio();
+    yield novaMensagem;
+    for (const nome of ['anotar_produto', 'anotar_tecnico', 'consultar_conhecimento']) yield usar(`mcp__sala__${nome}`);
+    yield sucesso(0.1, 'Pronto.');
+  }];
+  const conversa = await abrir();
+  const { eventos } = acompanhar(conversa);
+  await pedir(conversa);
+  expect(eventos.map(({ tipo }) => tipo)).toEqual(['pedido', 'atividade', 'resposta', 'fim']);
+  expect(JSON.stringify(eventos)).not.toMatch(/anota|consultar|conhecimento/);
+});
+
 describe('pedido', () => {
   it('guarda pedido, resposta e fim, com `n` sem buracos, e só entrega o que é passageiro', async () => {
     roteiros = [async function* () {

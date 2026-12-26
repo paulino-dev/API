@@ -1,3 +1,4 @@
+import type { Anotacao, AnotacaoDeProduto, AnotacaoTecnica, Tecnologia } from '../../agente/src/protocolo.ts';
 import type { Banco } from '../banco/banco.js';
 import { eObjeto } from '../json.js';
 import type { Projetos } from '../projetos/projetos.js';
@@ -5,18 +6,8 @@ import { emNfc, eNumero, motivoDaRecusa } from './filtro.js';
 import { criarCitador } from './nomes.js';
 import { lerTecnologia, medidorDe, type Proximidade } from './proximidade.js';
 
-export interface Tecnologia { nome: string; versao?: string }
+export type { Anotacao, AnotacaoDeProduto, AnotacaoTecnica, Tecnologia };
 export interface Origem { projetoId: string; salaId?: string; preparoId?: string; branch: string; commit: string } // de uma sala ou de um preparo
-export interface AnotacaoDeProduto { assunto: string; texto: string }
-export interface AnotacaoTecnica {
-  tipo: 'como-rodar' | 'problema' | 'dica';
-  tecnologias: Tecnologia[];
-  assunto: string;
-  funcionou: string;
-  naoFuncionou?: string;
-}
-/** `n`: a posição dela no arquivo da VM, a partir de 1. */
-export type Anotacao = { n: number } & (({ sobre: 'produto' } & AnotacaoDeProduto) | ({ sobre: 'tecnico' } & AnotacaoTecnica));
 
 export interface GuardadaDeProduto extends AnotacaoDeProduto { branch: string; commit: string; atualizadaEm: Date }
 /** A de outro projeto vem sem nada que diga de qual: nem branch e commit, que só a própria tem. */
@@ -180,7 +171,7 @@ export class Conhecimento {
     );
     const [produto, resumos, cheiosDeProduto, cheiosDeTecnico] = await Promise.all([
       ler('produto', TUDO, `WHERE $1::text IS NULL OR projeto_id = $1 ${ORDEM} LIMIT $2`, [projetoId ?? null, produtos + 1]),
-      ler('tecnico', 'guardada.id, projeto_id, tecnologias', ORDEM), // sem os textos, para comparar as tecnologias aqui
+      ler('tecnico', 'guardada.id, projeto_id, guardada.tecnologias', ORDEM), // sem os textos, para comparar as tecnologias aqui
       cheios('produto'), cheios('tecnico'),
     ]);
     const nomes = new Map<string, string>(); // um para cada tecnologia, como a primeira anotação a escreveu
