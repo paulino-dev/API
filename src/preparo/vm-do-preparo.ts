@@ -13,7 +13,7 @@ import {
 import { enviarAmbienteDaAplicacao } from '../salas/ambiente-da-aplicacao.js';
 import type { CodigoObtido } from '../salas/codigo.js';
 import {
-  DESLIGADA, eIdDeSala, lerNomeDoPreparo, LIGADA, MARCA_DO_PREPARO, nomeDoPreparo, resumirFalha,
+  DESLIGADA, eIdDeSala, lerNomeDoPreparo, MARCA_DO_PREPARO, nomeDoPreparo, resumirFalha,
 } from '../salas/configuracao-da-sala.js';
 import { enviarDadosFicticios, exigirDadosFicticios } from '../salas/dados-ficticios.js';
 import {
@@ -32,7 +32,7 @@ export interface DependenciasDaVm {
   token: (id: string) => string;
   responde: (host: string, id: string) => Promise<boolean>;
   conhecimento?: (projeto: Projeto, commit: string) => Promise<EntregaDeConhecimento>; // o que o agente já começa sabendo
-  prazos?: { intervaloMs?: number; servicoMs?: number; remocaoMs?: number };
+  prazos?: { intervaloMs?: number; servicoMs?: number; vmMs?: number; paradaMs?: number; remocaoMs?: number };
 }
 
 /** `emTransicao`: o Incus ainda a cria ou remove, e não há como saber se é da plataforma. */
@@ -43,6 +43,9 @@ const LIMITE_DA_VM_MS = 180_000;
 const PRAZO_DO_SERVICO_MS = 60_000;
 const INTERVALO_MS = 500;
 const PRAZO_PARA_DESLIGAR_MS = 60_000;
+const PRAZO_PARA_FORCAR_MS = 60_000;
+const PRAZO_DA_PARADA_MS = 30_000; // o Incus já disse que parou, e o estado ainda não
+const PRAZO_PARA_GRAVAR_MS = 15_000;
 const PRAZO_DO_CONHECIMENTO_MS = 10_000;
 
 // Só esta VM, descartável, tem esta regra: aqui se instala o que o projeto precisar. Não pode ir para `PREPARO_COMUM`, que
@@ -60,6 +63,8 @@ const GARANTIR_O_AGENTE =
  * imagem: a receita é provada em outra. Só mexe em instâncias com a marca dela.
  */
 export class VmDoPreparo {
+  private readonly emUso = new Map<string, Promise<unknown>>(); // por nome: ligar e desligar são um de cada vez
+
   constructor(private readonly d: DependenciasDaVm) {}
 
   /** Leva minutos. Se falhar, ou se quem pediu desistir, a VM é apagada. */
@@ -78,7 +83,7 @@ export class VmDoPreparo {
 
     try {
       aoAvancar('criando a VM do preparo');
-      await incus.lancarVm(IMAGEM, nome, Object.fromEntries([MARCA_DO_PREPARO]));
+      await incus.lancarVm(IMAGEM, nome, Object.fromEntries([MARCA_DO_PREPARO]), { semSePassarPorOutra: true });
       await incus.aguardarAgente(nome, LIMITE_DA_VM_MS, desistir);
       for (const [indice, comando] of PREPARO_COMUM.entries()) {
         aoAvancar(`preparando a VM, ${indice + 1} de ${PREPARO_COMUM.length}`);
@@ -109,17 +114,32 @@ export class VmDoPreparo {
 
   /** Devolve o endereço, que pode ser outro, com o serviço do agente já respondendo. */
   async ligar(projetoId: string, id: string, desistir: AbortSignal = new AbortController().signal): Promise<string> {
-    const { nome, status } = await this.exigir(projetoId, id);
-    const incus = this.d.incus.ateDesistir(desistir);
-    if (status === DESLIGADA) await incus.iniciar(nome);
-    await incus.aguardarAgente(nome, LIMITE_DA_VM_MS, desistir);
-    return this.iniciarAgente(incus, nome, id, desistir);
+    return this.naVez(nomeDoPreparo(projetoId, id), async () => {
+      const { nome, status } = await this.exigir(projetoId, id);
+      const incus = this.d.incus.ateDesistir(desistir);
+      const noAr = status !== DESLIGADA && (await this.estaNoAr(incus, nome, desistir));
+      if (!noAr) {
+        if (status !== DESLIGADA) await this.forcarParada(projetoId, id);
+        await incus.iniciar(nome);
+        await incus.aguardarAgente(nome, this.d.prazos?.vmMs ?? LIMITE_DA_VM_MS, desistir);
+      }
+      return this.iniciarAgente(incus, nome, id, desistir);
+    });
   }
 
-  /** O disco fica como está; o que roda na VM, não. */
+  /** O disco fica como está; o que roda na VM, não. Só volta com ela parada: é quando a vaga fica livre. */
   async desligar(projetoId: string, id: string): Promise<void> {
-    const { nome, status } = await this.exigir(projetoId, id);
-    if (status !== DESLIGADA) await this.d.incus.parar(nome, PRAZO_PARA_DESLIGAR_MS);
+    await this.naVez(nomeDoPreparo(projetoId, id), async () => {
+      const { nome, status } = await this.exigir(projetoId, id);
+      if (status === DESLIGADA) return;
+      try {
+        await this.d.incus.desligarNoPrazo(nome, PRAZO_PARA_DESLIGAR_MS);
+        await this.aguardarParada(projetoId, id);
+      } catch {
+        // Um serviço que o agente instalou, ou o próprio projeto, pode segurar o desligamento para sempre.
+        await this.forcarParada(projetoId, id);
+      }
+    });
   }
 
   /** A que não existe conta como removida, e a que não é da plataforma fica. */
@@ -132,8 +152,50 @@ export class VmDoPreparo {
     return (await this.d.incus.listar()).flatMap(({ nome, status, config }) => {
       const lido = lerNomeDoPreparo(nome);
       if (!lido || (config && !temAMarca(config))) return [];
-      return [{ ...lido, ligada: status === LIGADA, ...(!config && { emTransicao: true as const }) }];
+      return [{ ...lido, ligada: config !== null && status !== DESLIGADA, ...(!config && { emTransicao: true as const }) }];
     });
+  }
+
+  private async naVez<T>(nome: string, fazer: () => Promise<T>): Promise<T> {
+    const vez = (this.emUso.get(nome) ?? Promise.resolve()).then(fazer);
+    const fim = vez.catch(() => {}).then(() => {
+      if (this.emUso.get(nome) === fim) this.emUso.delete(nome);
+    });
+    this.emUso.set(nome, fim);
+    return vez;
+  }
+
+  /** A que está desligando ainda consta como ligada, como a de uma plataforma que parou no meio do `desligar`. */
+  private async estaNoAr(incus: ClienteIncus, nome: string, desistir: AbortSignal): Promise<boolean> {
+    try {
+      await incus.aguardarAgente(nome, this.d.prazos?.vmMs ?? LIMITE_DA_VM_MS, desistir);
+    } catch {
+      desistir.throwIfAborted();
+      return false;
+    }
+    const { saida } = await incus.executar(nome, 'systemctl is-system-running', { limiteMs: PRAZO_PARA_GRAVAR_MS });
+    return !/^(stopping|offline|unknown)\b/.test(saida.trim());
+  }
+
+  /** Confere a marca de novo: desde a última vez passou tempo, e forçar não tem volta. */
+  private async forcarParada(projetoId: string, id: string): Promise<void> {
+    const { nome, status } = await this.exigir(projetoId, id);
+    if (status === DESLIGADA) return;
+    await this.d.incus.executar(nome, 'sync', { limiteMs: PRAZO_PARA_GRAVAR_MS }).catch(() => {}); // se ainda der
+    let falha = '';
+    await this.d.incus.desligarAForca(nome, PRAZO_PARA_FORCAR_MS).catch((erro: unknown) => (falha = ` ${resumirFalha(erro)}`)); // ela pode ter parado antes
+    await this.aguardarParada(projetoId, id).catch((erro: unknown) => { throw new Error(`${(erro as Error).message}${falha}`); });
+  }
+
+  private async aguardarParada(projetoId: string, id: string): Promise<void> {
+    const { paradaMs = PRAZO_DA_PARADA_MS, intervaloMs = INTERVALO_MS } = this.d.prazos ?? {};
+    const prazo = performance.now() + paradaMs;
+    for (;;) {
+      const { nome, status } = await this.exigir(projetoId, id);
+      if (status === DESLIGADA) return;
+      if (performance.now() >= prazo) throw new Error(`A VM ${nome} não desligou.`);
+      await esperar(intervaloMs);
+    }
   }
 
   private async achar(nome: string): Promise<InstanciaIncus | undefined> {

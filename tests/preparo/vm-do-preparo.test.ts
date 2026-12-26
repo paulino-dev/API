@@ -8,6 +8,7 @@ import { VmDoPreparo, type DependenciasDaVm } from '../../src/preparo/vm-do-prep
 import type { Resultado } from '../../src/comando.js';
 import { PREPARO_COMUM } from '../../src/salas/imagem-base.js';
 import { DEMONSTRACAO } from '../apoio/receitas-de-exemplo.js';
+import { sucesso } from '../apoio/executor-falso.js';
 import { incusFalso } from '../apoio/incus-falso.js';
 
 const projeto: Projeto = {
@@ -51,7 +52,7 @@ const abrir = (extras: Partial<DependenciasDaVm> = {}) => new VmDoPreparo({
   token: (id) => `token-de-${id}`,
   responde,
   conhecimento: async () => ({ anotacoes: [{ assunto: 'Site em PHP' }] } as never),
-  prazos: { intervaloMs: 1, servicoMs: 30, remocaoMs: 30 },
+  prazos: { intervaloMs: 1, servicoMs: 30, paradaMs: 30, remocaoMs: 30 },
   ...extras,
 });
 const comandos = () => incus.chamadas.filter(([operacao]) => operacao === 'exec').map((argumentos) => argumentos.at(-1)!);
@@ -73,7 +74,9 @@ describe('criar', () => {
     expect(pacotes.some(existsSync)).toBe(false);
     expect(mensagens.length).toBeGreaterThan(3);
     expect(responde).toHaveBeenCalledWith('10.77.0.23', ID);
-    expect(incus.instancias.get(NOME)).toMatchObject({ status: 'Running', config: MARCA });
+    expect(incus.instancias.get(NOME)).toMatchObject({ status: 'Running', config: MARCA, placas: { eth0: {
+      type: 'nic', network: 'apibr0', name: 'eth0', 'security.port_isolation': 'true', 'security.mac_filtering': 'true', 'security.ipv4_filtering': 'true',
+    } } });
   });
 
   it('o `sudo` completo é conferido antes de valer', async () => {
@@ -167,6 +170,65 @@ describe('ligar e desligar', () => {
     expect(responde).toHaveBeenCalledWith('10.77.0.41', ID);
   });
 
+  /** A VM ignora o pedido para desligar. `aoForcar`: o que acontece quando ela é forçada. */
+  function prender(aoForcar: () => Resultado | undefined = () => undefined) {
+    interceptar = (a) => (a[0] !== 'stop' ? undefined : a.includes('--force') ? aoForcar() : falha('Error: Failed shutting down instance'));
+  }
+  const ligacoes = () => incus.chamadas.map(([operacao]) => operacao!).filter((operacao) => operacao === 'stop' || operacao === 'start');
+
+  it('a que não desliga sozinha é desligada à força, depois de gravar o disco', async () => {
+    prender();
+    await abrir().desligar('loja', ID);
+    expect(incus.instancias.get(NOME)!.status).toBe('Stopped');
+    expect(incus.chamadas.filter(([operacao]) => operacao === 'stop')).toEqual([['stop', NOME, '--timeout', '60'], ['stop', NOME, '--force']]);
+    expect(comandos()).toEqual(['sync']);
+  });
+
+  it('só termina quando a VM parou de fato', async () => {
+    let listagens = 0;
+    interceptar = (a) => {
+      if (a[0] === 'stop') return sucesso; // sem mudar o estado
+      if (a[1]?.startsWith('/1.0/instances?') && ++listagens === 4) incus.instancias.get(NOME)!.status = 'Stopped';
+      return undefined;
+    };
+    await abrir().desligar('loja', ID);
+    expect(incus.instancias.get(NOME)!.status).toBe('Stopped');
+    expect(incus.chamadas.some((a) => a.includes('--force'))).toBe(false);
+  });
+
+  it('se nem à força ela parar, lança: a vaga não está livre', async () => {
+    prender(() => sucesso);
+    await expect(abrir().desligar('loja', ID)).rejects.toThrow(/não desligou/);
+  });
+
+  it('se, enquanto espera, o nome passou a ser de outra, não força nada', async () => {
+    interceptar = (a) => {
+      if (a[0] !== 'stop') return undefined;
+      incus.instancias.set(NOME, { status: 'Running', config: {} });
+      return falha('Error: Failed shutting down instance');
+    };
+    await expect(abrir().desligar('loja', ID)).rejects.toThrow(/não foi criada pela plataforma/);
+    expect(incus.chamadas.some((a) => a.includes('--force'))).toBe(false);
+  });
+
+  it('ligar durante o desligamento espera por ele, e liga de novo', async () => {
+    prender();
+    const vm = abrir();
+    const [, host] = await Promise.all([vm.desligar('loja', ID), vm.ligar('loja', ID)]);
+    expect(host).toBe('10.77.0.40');
+    expect(ligacoes()).toEqual(['stop', 'stop', 'start']);
+  });
+
+  it.each<[string, (comando: string) => Resultado | undefined]>([
+    ['diz que está desligando', (comando) => (comando.includes('is-system-running') ? { codigo: 1, saida: 'stopping\n', erro: '' } : undefined)],
+    ['não responde mais', () => falha("Error: VM agent isn't currently running")],
+  ])('a que consta como ligada mas %s é parada e ligada de novo', async (_caso, responder) => {
+    interceptar = (a) => (a[0] === 'exec' && !ligacoes().includes('start') ? responder(a.at(-1)!) : undefined);
+    await abrir({ prazos: { intervaloMs: 1, servicoMs: 30, remocaoMs: 30, vmMs: 1 } }).ligar('loja', ID);
+    expect(ligacoes()).toEqual(['stop', 'start']);
+    expect(incus.chamadas.find(([operacao]) => operacao === 'stop')).toContain('--force');
+  });
+
   it('a que já está ligada não é ligada de novo', async () => {
     await abrir().ligar('loja', ID);
     expect(incus.chamadas.some(([operacao]) => operacao === 'start')).toBe(false);
@@ -201,10 +263,10 @@ it('remove só a dela', async () => {
 it('lista só as que têm o nome e a marca, e as que o Incus ainda está criando', async () => {
   for (const [nome, status, config] of [
     [NOME, 'Running', MARCA], ['preparo-x-y-0a1b2c3d', 'Stopped', MARCA], ['preparo-loja-ffffffff', 'Stopped', null],
-    ['preparo-loja-eeeeeeee', 'Running', {}], ['preparo-de-aula', 'Running', MARCA], ['sala-loja-0a1b2c3d', 'Running', MARCA], ['prova-loja-0a1b2c3d', 'Running', MARCA],
+    ['preparo-loja-eeeeeeee', 'Running', {}], ['preparo-de-aula', 'Running', MARCA], ['sala-loja-0a1b2c3d', 'Running', MARCA], ['preparo-z-0a1b2c3d', 'Error', MARCA], ['prova-loja-0a1b2c3d', 'Running', MARCA],
   ] as const) incus.instancias.set(nome, { status, config: config && { ...config } });
   expect(await abrir().listar()).toEqual([
     { projetoId: 'loja', id: ID, ligada: true }, { projetoId: 'x-y', id: '0a1b2c3d', ligada: false },
-    { projetoId: 'loja', id: 'ffffffff', ligada: false, emTransicao: true },
+    { projetoId: 'loja', id: 'ffffffff', ligada: false, emTransicao: true }, { projetoId: 'z', id: '0a1b2c3d', ligada: true },
   ]);
 });

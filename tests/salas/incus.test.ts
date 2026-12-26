@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Executor, Resultado } from '../../src/comando.js';
 import { executarProcesso } from '../../src/comando.js';
@@ -15,6 +16,11 @@ function interfaceDeRede(endereco: string, escopo = 'global') {
   };
 }
 
+const PLACA = [
+  '--device', 'eth0,type=nic', '--device', 'eth0,network=apibr0', '--device', 'eth0,name=eth0', '--device', 'eth0,security.port_isolation=true',
+  '--device', 'eth0,security.mac_filtering=true', '--device', 'eth0,security.ipv4_filtering=true',
+];
+
 const operacoes: [string, (c: ClienteIncus) => Promise<unknown>, string[]][] = [
   [
     'lancarVm',
@@ -31,6 +37,19 @@ const operacoes: [string, (c: ClienteIncus) => Promise<unknown>, string[]][] = [
     (c) => c.copiar('api-nova-x/pronta', 'prova-x-1a2b3c4d', { 'user.api.prova': '1' }),
     ['copy', 'api-nova-x/pronta', 'prova-x-1a2b3c4d', '--config', 'user.api.prova=1'],
   ],
+  [
+    'lancarVm sem poder se passar por outra',
+    (c) => c.lancarVm('images:ubuntu/24.04', 'api-nova-x', { 'user.api.imagem': 'a1' }, { semSePassarPorOutra: true }),
+    ['launch', 'images:ubuntu/24.04', 'api-nova-x', '--vm', '--profile', 'api-sala', '--config', 'user.api.imagem=a1', ...PLACA],
+  ],
+  [
+    'copiar sem poder se passar por outra',
+    (c) => c.copiar('api-nova-x/pronta', 'prova-x-1a2b3c4d', {}, { semSePassarPorOutra: true }),
+    ['copy', 'api-nova-x/pronta', 'prova-x-1a2b3c4d', ...PLACA],
+  ],
+  ['voltarAPlacaDoPerfil', (c) => c.voltarAPlacaDoPerfil('api-nova-x'), ['config', 'device', 'remove', 'api-nova-x', 'eth0']],
+  ['desligarNoPrazo', (c) => c.desligarNoPrazo('preparo-x', 60_000), ['stop', 'preparo-x', '--timeout', '60']],
+  ['desligarAForca', (c) => c.desligarAForca('preparo-x', 60_000), ['stop', 'preparo-x', '--force']],
   ['renomear', (c) => c.renomear('api-nova-x', 'api-base-x'), ['rename', 'api-nova-x', 'api-base-x']],
   [
     'copiar',
@@ -244,7 +263,7 @@ describe('ClienteIncus', () => {
     for (const [, operar] of operacoes) await operar(mudancas.cliente);
     await mudancas.cliente.executar('n', 'true');
     const comLimite = mudancas.chamadas.flatMap(({ argumentos: [operacao] }, i) => (mudancas.limites[i] === undefined ? [] : [operacao]));
-    expect(comLimite.sort()).toEqual(['config', 'pause', 'rename', 'resume']);
+    expect(comLimite.sort()).toEqual(['config', 'config', 'pause', 'rename', 'resume', 'stop', 'stop']);
   });
 
   it('listar traz o endereço da rede das salas', async () => {
@@ -363,4 +382,10 @@ describe('ateDesistir', () => {
     await expect(cliente.executar('n', 'outro')).rejects.toThrow('parou');
     expect(feitas).toEqual(['exec', 'copy']);
   });
+});
+
+it('a placa protegida repete a do perfil: numa cópia de snapshot, o Incus não junta as duas', () => {
+  const script = readFileSync(new URL('../../infra/preparar-host.sh', import.meta.url), 'utf8');
+  expect(script).toContain('garantir_dispositivo eth0 nic "network=$REDE" name=eth0 security.port_isolation=true\n');
+  expect(PLACA.filter((parte) => /filtering/.test(parte))).toHaveLength(2);
 });

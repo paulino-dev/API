@@ -2144,7 +2144,7 @@ describe('GerenteIncus: a imagem e a prova', () => {
     const { gerente, criar, terminar, chamadas } = montar({ prova: true });
     await criar(ID);
     expect(await terminar(ID)).toMatchObject({ estado: 'pronta', projetoId: 'x' });
-    expect(chamadas.find(([operacao]) => operacao === 'copy')).toEqual(['copy', 'api-nova-x/pronta', `prova-x-${ID}`, '--config', 'user.api.prova=1']);
+    expect(chamadas.find(([operacao]) => operacao === 'copy')).toEqual(expect.arrayContaining(['copy', 'api-nova-x/pronta', `prova-x-${ID}`, '--config', 'user.api.prova=1', 'eth0,security.ipv4_filtering=true']));
     expect(await gerente.endereco(ID)).toMatchObject({ host: '10.77.0.23', porta: 5133 });
     await gerente.destruir(ID);
     expect(await gerente.listar()).toEqual([]);

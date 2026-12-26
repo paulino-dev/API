@@ -461,7 +461,7 @@ export class GerenteIncus implements GerenteDeSalas {
     const inicio = this.agora();
     const origem = `${nomeDaImagem(this.d.prova ? 'nova' : 'base', projeto.id)}/${SNAPSHOT_PRONTO}`;
     const marca = this.d.prova ? Object.fromEntries([MARCA_DA_PROVA]) : {};
-    montagem.copia = this.passo(montagem, () => this.incus.copiar(origem, nome, marca));
+    montagem.copia = this.passo(montagem, () => this.incus.copiar(origem, nome, marca, { semSePassarPorOutra: this.d.prova }));
     await montagem.copia;
     montagem.instanciaCriada = true;
     return { receita, inicio };

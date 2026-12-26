@@ -13,7 +13,7 @@ describe('instruções do preparo', () => {
     ['como-rodar antes de entregar', /antes de `entregar_receita`.*`como-rodar`/i], ['sem nomes do projeto', /sem .*nome.* do projeto/i],
     ['`de` visível e único', /`mudanca\.de`.*visível.*uma vez/i], ['`para` não contém `de`', /`mudanca\.para`.*não pode conter `de`/i],
     ['quem vê é o primeiro usuário', /primeiro usuário de demonstração/i], ['a senha', /diferente do nome do usuário.*só números/i],
-    ['as senhas nos comandos', /DEMONSTRACAO_SENHA_1/], ['o motivo de uma falha é informação', /motivo.*informação.*não.*orden/i],
+    ['as senhas nos comandos', /DEMONSTRACAO_SENHA_1/], ['o que se perde ao abrir a sala', /git clean.*ignorado pelo git/i], ['o motivo de uma falha é informação', /motivo.*informação.*não.*orden/i],
   ])('dizem: %s', (_caso, trecho) => {
     expect(montar().split('\n').some((linha) => trecho.test(linha))).toBe(true);
   });
@@ -30,6 +30,11 @@ describe('instruções do preparo', () => {
     expect(comTudo).toMatch(/já tem usuários de demonstração/);
     expect(comTudo).not.toMatch(/crie .*usuário de demonstração/i);
     expect(comTudo).toMatch(/`SENHA_DO_PACOTE`/);
+    // Quem já tem usuários não precisa inventar senhas nem descrever a entrada; quem não tem precisa definir as variáveis.
+    expect(comTudo).not.toMatch(/inventada|entrar\.campo/);
+    expect(comTudo).toMatch(/\/etc\/api-montagem\.env/);
+    expect(montar()).toMatch(/\$DEMONSTRACAO_SENHA_1.*não existe.*nesta VM.*export/i);
+    expect(montar()).not.toMatch(/api-montagem/);
     expect(montar()).not.toMatch(/# Segredos de teste/);
   });
 });

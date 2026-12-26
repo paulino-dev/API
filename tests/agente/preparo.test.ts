@@ -28,6 +28,8 @@ beforeEach(() => {
   projeto = join(pasta, 'projeto');
   dados = join(pasta, 'dados');
   mkdirSync(join(projeto, 'public'), { recursive: true });
+  mkdirSync(join(projeto, 'páginas'));
+  writeFileSync(join(projeto, 'páginas/início "novo".html'), 'Olá, visitante');
   writeFileSync(join(projeto, 'public/index.php'), PAGINA);
   symlinkSync('public/index.php', join(projeto, 'atalho.php'));
   git('init', '-q');
@@ -113,6 +115,10 @@ describe('entregar_receita', () => {
     expect(git('status', '--porcelain')).toBe(antes);
   });
 
+  it('aceita um caminho com acento, espaço e aspas', async () => {
+    expect(await abrir().entregar({}, { arquivo: 'páginas/início "novo".html', de: 'Olá, visitante' })).toMatchObject({ erro: false });
+  });
+
   it('um commit feito pelo agente também não conta', async () => {
     writeFileSync(join(projeto, 'public/index.php'), PAGINA.replace('loja', 'padaria'));
     git('commit', '-qam', 'meu');
@@ -192,7 +198,9 @@ describe('perguntar e desistir', () => {
   it('vale o primeiro desfecho do pedido', async () => {
     const { usar, preparo } = abrir();
     await usar('perguntar', { pergunta: 'Qual?' });
-    expect(await usar('desistir', { motivo: 'm', tentativas: [] })).toMatchObject({ erro: true, encerra: true });
+    expect(await usar('desistir', { motivo: 'm', tentativas: [] })).toMatchObject({
+      erro: false, encerra: true, texto: expect.stringMatching(/já terminou/), // com erro, o SDK não encerraria o turno
+    });
     expect(preparo.desfecho).toMatchObject({ tipo: 'pergunta' });
   });
 });
@@ -215,7 +223,7 @@ describe('o desfecho guardado', () => {
     }
   });
 
-  it('o que não pôde ser gravado não conta, e o que não pôde ser apagado impede o pedido', async () => {
+  it('o que não pôde ser gravado não conta, e o que não pôde ser apagado lança, mas já não vale', async () => {
     const { usar, preparo } = abrir();
     chmodSync(dados, 0o500);
     expect(await usar('perguntar', { pergunta: 'Qual?' })).toMatchObject({ erro: true, encerra: false });
@@ -224,7 +232,7 @@ describe('o desfecho guardado', () => {
     await usar('perguntar', { pergunta: 'Qual?' });
     chmodSync(dados, 0o500);
     expect(() => preparo.esquecer()).toThrow();
-    expect(preparo.desfecho).not.toBeNull();
+    expect(preparo.desfecho).toBeNull();
     chmodSync(dados, 0o700);
   });
 

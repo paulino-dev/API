@@ -16,6 +16,9 @@ const projeto: Projeto = {
 const usuarios = [...DEMONSTRACAO.usuarios, { perfil: 'Cliente', usuario: 'cliente@exemplo.invalid', senha: 'senha-de-mentira-2' }];
 const receita: Receita = { ...TELA_E_API, apoio: undefined, prontidao: { ...TELA_E_API.prontidao, limiteSegundos: 0 }, demonstracao: { ...DEMONSTRACAO, usuarios } };
 const mudanca: MudancaDeTeste = { arquivo: 'src/tela.html', de: 'Bem-vindo', para: 'Olá,   mundo', pagina: '/inicio' };
+const PLACA = {
+  type: 'nic', network: 'apibr0', name: 'eth0', 'security.port_isolation': 'true', 'security.mac_filtering': 'true', 'security.ipv4_filtering': 'true',
+};
 const SEGREDO = 'segredo-inventado-do-projeto';
 const falha = (erro: string): Resultado => ({ codigo: 1, saida: '', erro });
 
@@ -136,6 +139,27 @@ it('nem a imagem nem a VM de prova, montada como uma sala, têm o `sudo` complet
   const regras = incus.chamadas.map((argumentos) => argumentos.at(-1)!).filter((comando) => comando.includes('NOPASSWD'));
   expect(regras).toEqual([expect.stringContaining('sala ALL=(root) NOPASSWD: /usr/bin/systemctl restart api-app')]);
   expect(JSON.stringify(incus.chamadas)).not.toMatch(/NOPASSWD: ALL|api-preparo/);
+});
+
+it('na construção e na prova, a VM não fala por outro endereço; a imagem, de onde saem as salas, fica sem essa placa', async () => {
+  const placas: Record<string, unknown> = {};
+  interceptar = (argumentos) => {
+    if (argumentos.at(-1)!.includes('useradd')) placas.construcao = structuredClone(incus.instancias.get('api-nova-x')!.placas);
+    if (argumentos[0] === 'start') placas.prova = structuredClone(incus.instancias.get(argumentos[1]!)!.placas);
+    if (argumentos[0] === 'snapshot') placas.imagem = structuredClone(incus.instancias.get('api-nova-x')!.placas);
+    return undefined;
+  };
+  expect(await fazer()).toMatchObject({ passou: true });
+  expect(placas).toEqual({ construcao: { eth0: PLACA }, prova: { eth0: PLACA }, imagem: {} });
+  // Como uma sala faria: a cópia do snapshot só tem a placa do perfil.
+  await incus.cliente.copiar('api-nova-x/pronta', 'sala-x-ffffffff');
+  expect(incus.instancias.get('sala-x-ffffffff')!.placas).toBeUndefined();
+});
+
+it('se a placa própria não puder ser retirada, não há imagem', async () => {
+  interceptar = (argumentos) => (argumentos[1] === 'device' ? falha('Error: ocupado') : undefined);
+  await reprovar('imagem', /ocupado/);
+  expect(incus.chamadas.some(([operacao]) => operacao === 'snapshot')).toBe(false);
 });
 
 it('sem mudança de teste, confere só as páginas', async () => {

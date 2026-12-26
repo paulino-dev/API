@@ -49,11 +49,11 @@ export class Preparo {
     return this.guardado;
   }
 
-  /** Um pedido vai começar. Se lançar, ele não pode ser aceito: o desfecho anterior passaria por ser o dele. */
+  /** Um pedido começou. Se lançar, ele não pode seguir: numa queda, o desfecho anterior voltaria do disco como se fosse o dele. */
   esquecer(): void {
-    rmSync(this.caminho, { force: true });
     this.guardado = null;
     this.pedido++;
+    rmSync(this.caminho, { force: true });
   }
 
   /** Lança, com o que corrigir, se a entrega não servir. */
@@ -114,7 +114,7 @@ export class Preparo {
           throw new Error(`O "ajuste" não se aplica ao código do repositório. Use a saída inteira do "git diff", sem mudar nada.\n${(erro.stderr ?? '').slice(0, 1000)}`);
         });
       }
-      const modo = (await git('--literal-pathspecs', 'ls-files', '-s', '--', arquivo)).split('\n').find((linha) => linha.endsWith(`\t${arquivo}`));
+      const modo = (await git('--literal-pathspecs', 'ls-files', '-s', '-z', '--', arquivo)).split('\0').find((linha) => linha.endsWith(`\t${arquivo}`));
       if (!modo?.startsWith('100')) throw new Error(`Na mudança de teste, ${arquivo} não é um arquivo versionado do projeto.`);
       const conteudo = await git('cat-file', 'blob', `:${arquivo}`).catch(() => {
         throw new Error(`Na mudança de teste, ${arquivo} não pôde ser lido: ele pode ser grande demais. Escolha outro.`);
@@ -188,8 +188,8 @@ export class CapturaDoPreparo implements CapturaDeUmaPorta {
 }
 
 const texto = (text: string, isError = false) => ({ content: [{ type: 'text' as const, text }], isError });
-/** Com a marca, o SDK não chama mais o modelo neste pedido. */
-const encerrar = (text: string, isError = false) => ({ ...texto(text, isError), _meta: { 'claude/endTurn': true } });
+/** Com a marca, o SDK não chama mais o modelo neste pedido. Num resultado de erro, ele a ignora. */
+const encerrar = (text: string) => ({ ...texto(text), _meta: { 'claude/endTurn': true } });
 const mensagemDe = (erro: unknown) => (erro instanceof Error ? erro.message : String(erro));
 
 export function criarFerramentasDoPreparo(
@@ -240,7 +240,7 @@ const MUDANCA = z.strictObject({
 
 export function definirFerramentasDoPreparo(preparo: Preparo, captura: CapturaDeUmaPorta, avisar: (aviso: Aviso) => void) {
   async function terminar(fazer: () => void | Promise<void>, feito: string, recusa: string) {
-    if (preparo.desfecho) return encerrar('Este pedido já terminou. Nada mais foi registrado.', true);
+    if (preparo.desfecho) return encerrar('Este pedido já terminou, e vale o primeiro desfecho. Nada mais foi registrado.');
     try {
       await fazer();
       return encerrar(feito);

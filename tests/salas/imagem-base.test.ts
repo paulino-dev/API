@@ -53,7 +53,9 @@ function comoRoot(comando: string): string[] {
 }
 
 const ATE_O_AGENTE = [
-  ['launch', 'images:ubuntu/24.04', 'api-nova-x', '--vm', '--profile', 'api-sala', '--config', expect.stringMatching(/^user\.api\.imagem=[0-9a-f]{16}$/)],
+  ['launch', 'images:ubuntu/24.04', 'api-nova-x', '--vm', '--profile', 'api-sala', '--config', expect.stringMatching(/^user\.api\.imagem=[0-9a-f]{16}$/),
+    ...['type=nic', 'network=apibr0', 'name=eth0', 'security.port_isolation=true', 'security.mac_filtering=true', 'security.ipv4_filtering=true']
+    .flatMap((chave) => ['--device', `eth0,${chave}`])],
   ['exec', 'api-nova-x', '--', 'true'],
 ];
 
@@ -105,6 +107,7 @@ const sequencia = () => [
   comoRoot(REGISTRO_EM_MEMORIA),
   comoRoot(LIMPEZA),
   ['stop', 'api-nova-x'],
+  ['config', 'device', 'remove', 'api-nova-x', 'eth0'],
   ['snapshot', 'create', 'api-nova-x', 'pronta'],
 ];
 
@@ -191,7 +194,7 @@ describe('imagem base', () => {
     for (let vez = 0; vez < 2; vez++) {
       const { cliente, chamadas } = executorFalso(semInstancias, sucesso);
       versoes.push(await construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente));
-      expect(chamadas[1]!.argumentos.at(-1)).toBe(`user.api.imagem=${versoes[vez]}`);
+      expect(chamadas[1]!.argumentos).toContain(`user.api.imagem=${versoes[vez]}`);
     }
     expect(versoes[0]).not.toBe(versoes[1]);
   });
@@ -302,8 +305,8 @@ describe('imagem base', () => {
       [29, 'configurando o registro da VM'],
       [30, 'limpando a VM'],
       [31, 'parando a VM'],
-      [32, 'criando o snapshot'],
-      [33, 'imagem construída'],
+      [33, 'criando o snapshot'],
+      [34, 'imagem construída'],
     ]);
   });
 

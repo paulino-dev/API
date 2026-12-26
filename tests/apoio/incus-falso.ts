@@ -3,7 +3,8 @@ import type { Executor, Gravador, Resultado } from '../../src/comando.js';
 import { ClienteIncus } from '../../src/salas/incus.js';
 import { sucesso } from './executor-falso.js';
 
-export interface InstanciaFalsa { status: string; config: Record<string, string> | null; ipv4?: string; perfis?: string[]; snapshots?: string[] }
+export interface InstanciaFalsa { status: string; config: Record<string, string> | null; ipv4?: string; perfis?: string[]; snapshots?: string[]; placas?: Placas }
+type Placas = Record<string, Record<string, string>>; // as próprias da instância, por nome; as do perfil não aparecem
 type Resposta = Resultado | undefined;
 
 // Um Incus em memória: guarda as instâncias e a configuração delas, e grava as chamadas.
@@ -11,6 +12,7 @@ type Resposta = Resultado | undefined;
 export function incusFalso(interceptar: (argumentos: string[]) => Resposta | Promise<Resposta> = () => undefined) {
   const instancias = new Map<string, InstanciaFalsa>();
   const chamadas: string[][] = [];
+  const placasDosSnapshots = new Map<string, Placas>();
   const enviados: { origem: string; destino: string; conteudo: string }[] = [];
 
   function aplicar(argumentos: string[]): Resultado {
@@ -46,7 +48,14 @@ export function incusFalso(interceptar: (argumentos: string[]) => Resposta | Pro
         return [[chave, valor.join('=')]];
       }));
       if (instancias.has(destino)) return { codigo: 1, saida: '', erro: 'Error: Instance already exists' };
-      instancias.set(destino, { status: operacao === 'copy' ? 'Stopped' : 'Running', config, ipv4: '10.77.0.23' });
+      const placas = structuredClone(placasDosSnapshots.get(alvo) ?? {});
+      for (const [i, argumento] of argumentos.entries()) {
+        const [, placa, chave, valor] = (argumentos[i - 1] === '--device' && /^(\w+),([^=]+)=(.*)$/.exec(argumento)) || [];
+        if (placa) (placas[placa] ??= {})[chave!] = valor!;
+      }
+      instancias.set(destino, {
+        status: operacao === 'copy' ? 'Stopped' : 'Running', config, ipv4: '10.77.0.23', ...(Object.keys(placas).length > 0 && { placas }),
+      });
       return sucesso;
     }
     if (operacao === 'rename') {
@@ -60,6 +69,7 @@ export function incusFalso(interceptar: (argumentos: string[]) => Resposta | Pro
     if (operacao === 'snapshot') {
       const instancia = instancias.get(argumentos[2]!);
       (instancia ? instancia.snapshots ??= [] : []).push(argumentos[3]!);
+      placasDosSnapshots.set(`${argumentos[2]}/${argumentos[3]}`, structuredClone(instancia?.placas ?? {}));
       return instancia ? sucesso : inexistente;
     }
     if (operacao === 'file') {
@@ -67,6 +77,13 @@ export function incusFalso(interceptar: (argumentos: string[]) => Resposta | Pro
       const barra = enviado.indexOf('/');
       if (!instancias.has(enviado.slice(0, barra))) return inexistente;
       enviados.push({ origem: destino, destino: enviado.slice(barra), conteudo: readFileSync(destino, 'utf8') });
+      return sucesso;
+    }
+    if (operacao === 'config' && alvo === 'device') {
+      const { placas } = instancias.get(argumentos[3]!) ?? {};
+      const placa = argumentos[4]!;
+      if (destino !== 'remove' || !placas?.[placa]) return { codigo: 1, saida: '', erro: "Error: Device doesn't exist" };
+      delete placas[placa];
       return sucesso;
     }
     const nome = operacao === 'config' ? destino : alvo;

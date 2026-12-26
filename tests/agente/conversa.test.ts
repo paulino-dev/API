@@ -920,18 +920,26 @@ describe('no preparo, em que não há rascunho', () => {
   });
 });
 
-it('avisa que um pedido vai começar antes de guardá-lo, e só do que é aceito; se isso falhar, o pedido é recusado', async () => {
-  const aoPedir = vi.fn();
-  roteiros = [ateInterromper()];
-  const conversa = await abrir({ aoPedir });
-  expect(conversa.pedir('sem saldo', 0)).toBe('teto');
-  expect(aoPedir).not.toHaveBeenCalled();
-  aoPedir.mockImplementationOnce(() => { throw new Error('disco cheio'); });
-  expect(() => conversa.pedir('mude', 1)).toThrow('disco cheio');
-  expect(historico(conversa)).toEqual([]);
-  expect(conversa.pedir('mude', 1)).toBe('aceito');
-  expect(conversa.pedir('outro', 1)).toBe('ocupado');
-  expect(aoPedir).toHaveBeenCalledTimes(2);
-  conversa.interromper();
-  await terminar(conversa);
+describe('o aviso de que um pedido começou', () => {
+  it('só vem depois de ele ser guardado: o que não pôde ser aceito não apaga nada', async () => {
+    const aoPedir = vi.fn(() => expect(historico(conversa)).toMatchObject([{ tipo: 'pedido', texto: 'mude' }]));
+    roteiros = [ateInterromper()];
+    const conversa = await abrir({ aoPedir });
+    expect(conversa.pedir('sem saldo', 0)).toBe('teto');
+    chmodSync(pasta, 0o555);
+    expect(() => conversa.pedir('sem disco', 1)).toThrow();
+    expect(aoPedir).not.toHaveBeenCalled();
+    chmodSync(pasta, 0o755);
+    expect(conversa.pedir('mude', 1)).toBe('aceito');
+    expect(conversa.pedir('outro', 1)).toBe('ocupado');
+    expect(aoPedir).toHaveBeenCalledOnce();
+    conversa.interromper();
+    await terminar(conversa);
+  });
+
+  it('se falhar, o pedido termina como falho, sem chamar o modelo', async () => {
+    const conversa = await abrir({ aoPedir: () => { throw new Error('disco cheio'); } });
+    expect(await pedir(conversa)).toMatchObject({ situacao: 'falhou' });
+    expect(consultas).toHaveLength(0);
+  });
 });

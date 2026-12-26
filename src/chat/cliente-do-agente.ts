@@ -101,7 +101,8 @@ export class ClienteDoAgente {
 
   /**
    * Como terminou o último pedido do preparo, já conferido; `null` se ele não disse. Lança `RespostaInvalida`, com o motivo e sem o
-   * conteúdo, se o que veio não servir.
+   * conteúdo, se o que veio não servir. O filtro da VM não garante que os textos vêm sem segredos, porque nela o agente é root e
+   * pode forjar o arquivo: quem chama os oculta antes de guardar ou mostrar.
    */
   async desfecho(desistir?: AbortSignal): Promise<DesfechoDoPreparo | null> {
     const { status, corpo } = await this.baixar('/desfecho', LIMITE_DO_DESFECHO, desistir);

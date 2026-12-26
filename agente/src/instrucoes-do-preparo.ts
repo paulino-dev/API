@@ -49,7 +49,7 @@ Uma vez, na construção da imagem:
 
 Em cada sala, numa cópia da imagem recém-ligada:
 
-6. O código é atualizado para o commit mais novo. O que o git ignora continua lá.
+6. O código é atualizado para o commit mais novo, com \`git reset --hard\` e \`git clean -qfd\`, em /srv/projeto e em /srv/rascunho. **Todo arquivo que não está num commit nem é ignorado pelo git se perde aqui**, inclusive o que \`aquecimento\` criou ou mudou. O que \`aquecimento\` gera e a aplicação usa precisa estar num caminho ignorado pelo git ou ser gerado de novo em \`servicos\` ou \`comando\`.
 7. \`servicos\`: como \`sala\`, em /srv/projeto, antes da aplicação. Cada comando tem 5 minutos e precisa terminar. Espere aqui o banco responder, aplique as migrations e crie os usuários de demonstração, de um jeito que possa rodar de novo sem erro.
 8. \`apoio\` e \`comando\`: como \`sala\`, em /srv/projeto, em primeiro plano. São os processos da aplicação, em modo de desenvolvimento.
 9. A plataforma espera \`prontidao.caminho\` responder exatamente \`prontidao.status\`, sem seguir redirecionamento, em até \`limiteSegundos\` (no máximo 900). Dê folga, porque a máquina pode estar ocupada.
@@ -92,18 +92,27 @@ export function montarInstrucoesDoPreparo({ conhecidas, segredos, tem }: { conhe
   return [GERAIS, descreverUsuarios(tem), descreverDados(tem), descreverSegredos(segredos), descreverConhecimento(conhecidas)].filter(Boolean).join('\n\n');
 }
 
+const SENHAS_NOS_COMANDOS =
+  '- Nunca escreva a senha num comando nem em outro campo da receita. Os comandos de `servicos`, `aquecimento` e `aplicarDados` recebem as senhas em ' +
+  '`$DEMONSTRACAO_SENHA_1`, `$DEMONSTRACAO_SENHA_2`…, na ordem dos usuários. `comando` e `apoio` não as recebem.';
+
 function descreverUsuarios({ demonstracao }: DadosDoPreparo): string {
-  const doProjeto = 'O projeto já tem usuários de demonstração cadastrados, que a plataforma usa em toda sala: não os troque nem informe `demonstracao` na receita. ' +
-    'Os dados deles estão em /srv/agente-dados/demonstracao.json, e a receita precisa funcionar com eles: se nada os cria no banco, crie-os em `servicos`. ' +
-    'No terminal, as senhas vêm com `set -a; . /etc/api-montagem.env; set +a`.';
+  if (demonstracao) {
+    return `# Usuários de demonstração
+
+O projeto já tem usuários de demonstração cadastrados, que a plataforma usa em toda sala: não os troque nem informe \`demonstracao\` na receita. Os dados deles e a forma de entrar estão em /srv/agente-dados/demonstracao.json, e a receita precisa funcionar com eles: se nada os cria no banco, crie-os em \`servicos\`.
+
+${SENHAS_NOS_COMANDOS} No terminal desta VM, carregue-as com \`set -a; . /etc/api-montagem.env; set +a\`.`;
+  }
   const aCriar = 'Se a aplicação tem login, crie na receita um usuário de demonstração por perfil e informe-os em `demonstracao`, com o mais completo primeiro. ' +
     'Sem isso, o cliente ficaria parado na tela de entrada. Para `capturar_tela` entrar com eles, grave o mesmo conteúdo de `demonstracao` em /srv/agente-dados/demonstracao.json.';
   return `# Usuários de demonstração
 
-${demonstracao ? doProjeto : aCriar}
+${aCriar}
 
 - A senha é inventada, diferente do nome do usuário e não pode ter só números. Use letras e números, com 10 caracteres ou mais.
-- Nunca escreva a senha num comando nem em outro campo da receita. Os comandos de \`servicos\`, \`aquecimento\` e \`aplicarDados\` recebem as senhas em \`$DEMONSTRACAO_SENHA_1\`, \`$DEMONSTRACAO_SENHA_2\`…, na ordem dos usuários. \`comando\` e \`apoio\` não as recebem.
+${SENHAS_NOS_COMANDOS}
+- \`$DEMONSTRACAO_SENHA_1\` e as outras não existem nesta VM, em que a receita ainda não vale: para testar os comandos, defina-as antes no terminal, com \`export\`.
 - \`entrar.campoUsuario\`, \`entrar.campoSenha\` e \`entrar.botao\` são seletores CSS da página \`entrar.caminho\`. Depois do login, a aplicação precisa ir para outro caminho.`;
 }
 

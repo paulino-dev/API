@@ -202,7 +202,7 @@ export async function construirImagemBase(
   }
 
   aoAvancar(`criando a VM a partir de ${receita.imagemBase}`);
-  await incus.lancarVm(receita.imagemBase, nome, { [CHAVE_DA_IMAGEM]: versao });
+  await incus.lancarVm(receita.imagemBase, nome, { [CHAVE_DA_IMAGEM]: versao }, { semSePassarPorOutra: true });
   aoAvancar('aguardando o agente da VM');
   await incus.aguardarAgente(nome, LIMITE_DO_AGENTE_MS);
 
@@ -224,6 +224,7 @@ export async function construirImagemBase(
   await incus.executarComSucesso(nome, LIMPEZA);
   aoAvancar('parando a VM');
   await incus.parar(nome);
+  await incus.voltarAPlacaDoPerfil(nome); // antes do snapshot, de que saem as salas
   aoAvancar('criando o snapshot');
   await incus.criarSnapshot(nome, SNAPSHOT_PRONTO);
   aoAvancar('imagem construída');

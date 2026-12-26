@@ -5,6 +5,16 @@ export const USUARIO_DA_SALA = { nome: 'sala', uid: 1500 } as const;
 export const REDE_DAS_SALAS = { nome: 'apibr0', prefixo: '10.77.0.' } as const;
 export const PERFIL_DA_SALA = 'api-sala';
 
+// Quem é root na VM poderia assumir o endereço de outra e receber o que é dela. Com os filtros, o Incus reserva um endereço para
+// a VM antes de ela ligar e derruba o que sair dela com outro. As demais chaves são as do perfil, repetidas porque a cópia de um
+// snapshot não as junta (infra/preparar-host.sh).
+const PLACA = 'eth0';
+const PLACA_PROTEGIDA = {
+  type: 'nic', network: REDE_DAS_SALAS.nome, name: PLACA, 'security.port_isolation': 'true',
+  'security.mac_filtering': 'true', 'security.ipv4_filtering': 'true',
+};
+export interface OpcoesDaVm { semSePassarPorOutra?: boolean } // para a VM em que roda, como root, o que um agente escreveu
+
 const INTERVALO_DO_AGENTE_MS = 1000;
 const LINHAS_DA_SAIDA_NO_ERRO = 20;
 // Folgado, porque com o disco saturado uma listagem normal já passou de 10 s.
@@ -74,12 +84,17 @@ export class ClienteIncus {
   }
 
   /** `config` já nasce com a instância: se quem a criou parar no meio, ainda se sabe de quem ela é. */
-  async lancarVm(imagem: string, nome: string, config: Record<string, string> = {}): Promise<void> {
-    await this.exigir(['launch', imagem, nome, '--vm', '--profile', PERFIL_DA_SALA, ...argumentosDaConfig(config)]);
+  async lancarVm(imagem: string, nome: string, config: Record<string, string> = {}, opcoes: OpcoesDaVm = {}): Promise<void> {
+    await this.exigir(['launch', imagem, nome, '--vm', '--profile', PERFIL_DA_SALA, ...argumentosDaConfig(config), ...argumentosDaPlaca(opcoes)]);
   }
 
-  async copiar(origem: string, destino: string, config: Record<string, string> = {}): Promise<void> {
-    await this.exigir(['copy', origem, destino, ...argumentosDaConfig(config)]);
+  async copiar(origem: string, destino: string, config: Record<string, string> = {}, opcoes: OpcoesDaVm = {}): Promise<void> {
+    await this.exigir(['copy', origem, destino, ...argumentosDaConfig(config), ...argumentosDaPlaca(opcoes)]);
+  }
+
+  /** Desfaz `semSePassarPorOutra`. Só a instância parada. */
+  async voltarAPlacaDoPerfil(nome: string): Promise<void> {
+    await this.exigir(['config', 'device', 'remove', nome, PLACA], LIMITE_DA_CONFIGURACAO_MS);
   }
 
   /** Só a instância parada. */
@@ -97,6 +112,16 @@ export class ClienteIncus {
 
   async parar(nome: string, limiteMs?: number): Promise<void> {
     await this.exigir(['stop', nome], limiteMs);
+  }
+
+  /** Ao contrário de `parar`, quem desiste no prazo é o Incus: ele não segue esperando a VM depois de o comando sair. */
+  async desligarNoPrazo(nome: string, prazoMs: number): Promise<void> {
+    await this.exigir(['stop', nome, '--timeout', String(Math.ceil(prazoMs / 1000))], prazoMs + TOLERANCIA_DO_EXEC_MS);
+  }
+
+  /** Como tirar da tomada. */
+  async desligarAForca(nome: string, limiteMs: number): Promise<void> {
+    await this.exigir(['stop', nome, '--force'], limiteMs);
   }
 
   async pausar(nome: string): Promise<void> {
@@ -249,6 +274,9 @@ export class ClienteIncus {
 
 const argumentosDaConfig = (config: Record<string, string>) =>
   Object.entries(config).flatMap(([chave, valor]) => ['--config', `${chave}=${valor}`]);
+
+const argumentosDaPlaca = ({ semSePassarPorOutra }: OpcoesDaVm) =>
+  semSePassarPorOutra ? Object.entries(PLACA_PROTEGIDA).flatMap(([chave, valor]) => ['--device', `${PLACA},${chave}=${valor}`]) : [];
 
 function lerIpv4(estado: EstadoDaCli): string | undefined {
   // A VM também tem loopback e as redes do Docker de dentro dela.

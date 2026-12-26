@@ -20,7 +20,7 @@ export interface OpcoesDaConversa {
   pastaDeEstado: string;
   instrucoes: string;
   pastaDeTrabalho?: string; // sem ela, a do rascunho
-  aoPedir?: () => void; // antes de um pedido começar; se lançar, ele é recusado
+  aoPedir?: () => void; // um pedido foi aceito e guardado, e ainda não começou; se lançar, ele termina como falho
   ambiente: Record<string, string>; // o processo do SDK só recebe isto
   segredos: string[]; // nunca aparecem em evento nem no log
 }
@@ -91,7 +91,6 @@ export class Conversa implements ConversaDoServico {
   pedir(texto: string, saldoUsd: number): 'aceito' | 'ocupado' | 'teto' {
     if (this.atual || this.encerrando) return 'ocupado';
     if (saldoUsd < MENOR_ORCAMENTO_USD) return 'teto';
-    this.opcoes.aoPedir?.();
     // Sem conseguir gravar, lança: melhor recusar agora do que perder o pedido numa queda.
     this.emitir(this.registro.acrescentar({ tipo: 'pedido', texto: this.limpar(texto) }, { obrigatorio: true }));
     const pedido: Pedido = {
@@ -166,12 +165,13 @@ export class Conversa implements ConversaDoServico {
 
   private async atender(pedido: Pedido, texto: string): Promise<void> {
     const inicio = performance.now();
+    const avisado = this.avisarDoPedido();
     this.mudarAtividade('pensando');
 
     // Sobre o rascunho de um pedido que não terminou, o modelo publicaria o que foi interrompido.
     if (this.registro.estado.descarte === 'pendente') await this.descartarRascunho();
     const desfecho: Desfecho =
-      this.registro.estado.descarte === 'pendente'
+      !avisado || this.registro.estado.descarte === 'pendente'
         ? { situacao: 'falhou', aviso: AVISO_DE_FALHA }
         : await this.consultarEPublicar(pedido, texto);
 
@@ -190,6 +190,16 @@ export class Conversa implements ConversaDoServico {
       custoDaSalaUsd,
       duracaoMs: Math.round(performance.now() - inicio),
     });
+  }
+
+  private avisarDoPedido(): boolean {
+    try {
+      this.opcoes.aoPedir?.();
+      return true;
+    } catch (erro) {
+      this.registrarFalha('Falha ao começar o pedido', erro);
+      return false;
+    }
   }
 
   /** Volta com o rascunho igual ao publicado, ou com o descarte pendente. */
