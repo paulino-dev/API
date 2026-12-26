@@ -105,14 +105,25 @@ describe('nome do projeto, só na técnica', () => {
 
   it('só palavras inteiras contam, mas o nome pode ter sido escrito junto', () => {
     const gestao = { nome: 'Gestao de' };
-    expect(['digestaode', 'a digestão de', 'gestão demais', 'gestaodeX'].map((texto) => citar(texto, gestao))).toEqual(Array(4).fill(undefined));
+    expect(['digestaode', 'a digestão de', 'gestão demais', 'DigestaoDe', 'gestaodemais'].map((texto) => citar(texto, gestao))).toEqual(Array(5).fill(undefined));
     for (const texto of ['Gestão de', 'gestaode', 'GESTAO-DE']) expect(citar(texto, gestao), texto).toMatch(/projeto/);
     for (const texto of ['pomar azul', 'PomarAzul']) expect(citar(texto, { nome: 'PomarAzul' }), texto).toMatch(/projeto/);
     expect(citar('github.com/exemplo-de-outro/x')).toBeUndefined();
   });
 
   it.each([
-    ['repositório', repositorio('exemplo/api'), ['OpenAPI', '/api/saude', 'a API'], ['exemplo/api', 'https://github.com/Exemplo/API.git']],
+    'QuitandaWebContext', 'quitandaWebDb', 'QUITANDA_WEB_URL', 'QUITANDAWebContext', 'HTTPQuitandaWeb', 'HTTPQuitandaWebURL', 'QUITANDAwebContext', 'IQuitandaWebService',
+    'minha-quitanda-web-db', 'src/QuitandaWeb.Api/Program.cs', 'QuitândaWebContext',
+  ])('dentro de um identificador, nos limites das palavras dele: %s', (texto) => expect(citar(texto)).toMatch(/projeto/));
+
+  it('um nome de uma palavra também é achado no identificador; sem limite entre as palavras, não', () => {
+    const pomar = { id: 'x9', nome: 'Pomar' };
+    for (const texto of ['PomarController', 'IPomarService', 'POMAR_URL', 'dbPomar', 'POMARController', 'POMARcontroller']) expect(citar(texto, pomar), texto).toMatch(/projeto/);
+    for (const texto of ['pomares', 'Pomares', 'POMARES', 'PomaresController', 'empomarado']) expect(citar(texto, pomar), texto).toBeUndefined();
+  });
+
+  it.each([
+    ['repositório', repositorio('exemplo/api'), ['OpenAPI', '/api/saude', 'a API', 'ApiController', 'API_URL'], ['exemplo/api', 'https://github.com/Exemplo/API.git']],
     ['repositório', repositorio('exemplo/front-end'), ['o frontend', 'front-end', 'Front End'], ['exemplo/front-end']],
     ['nome', { nome: 'Web App' }, ['um webapp', 'web-app'], ['github.com/exemplo']],
     ['id', { id: 'app-web' }, ['o app web'], ['api-app-web', 'sala-app-web-0a1b2c3d', 'preparo-app-web-1']],

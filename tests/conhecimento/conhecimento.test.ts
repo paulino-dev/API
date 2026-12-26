@@ -212,6 +212,13 @@ describe('entre projetos', () => {
     expect([await paraOutro(), (await unico() as { nosOutros?: string }).nosOutros]).toEqual([['Rode.'], 'atual']);
   });
 
+  it('a entrega também acha o nome novo dentro de um identificador', async () => {
+    await receber(doPreparo(), tecnico(1, 'a', 'Registre o VitrineContext.'));
+    expect(await paraOutro()).toHaveLength(1);
+    await projetos.alterar('pomar', { nome: 'Vitrine' });
+    expect(await paraOutro()).toEqual([]);
+  });
+
   it('liberar confere de novo o nome do projeto, que pode ter mudado', async () => {
     await receber(daSala(), tecnico(1, 'a', 'Abra a Vitrine e rode.'));
     await projetos.alterar('pomar', { nome: 'Vitrine' });
