@@ -13,6 +13,7 @@ import { ClienteDoAgente } from '../../src/chat/cliente-do-agente.js';
 import { Conhecimento } from '../../src/conhecimento/conhecimento.js';
 import { LimiteDeTentativas } from '../../src/limite-de-tentativas.js';
 import { criarPortao } from '../../src/portao/portao.js';
+import { Pontos } from '../../src/pontos/pontos.js';
 import { Projetos } from '../../src/projetos/projetos.js';
 import { ROTAS_DA_ADMINISTRACAO } from '../../src/rotas/administracao.js';
 import type { Sala } from '../../src/salas/gerente.js';
@@ -94,7 +95,7 @@ async function subir(gerente = new GerenteFalso(), outras: Partial<DependenciasD
   const pastaDeDados = mkdtempSync(join(raiz, 'dados-'));
   const salas = new Salas({ banco, projetos, gerente, limites: { ativas: 3, total: 8 }, pastaDeDados });
   const servidor = criarServidor({
-    salas, projetos, usuarios, conhecimento: new Conhecimento(banco, projetos), preparos: preparosParados(banco, projetos), sessoes, usou: () => {}, porQueNaoGuardou: () => undefined, verificarProntidao: async () => 200,
+    salas, projetos, pontos: new Pontos(banco, projetos), buscarPontos: async () => false, pastaDeDados, usuarios, conhecimento: new Conhecimento(banco, projetos), preparos: preparosParados(banco, projetos), sessoes, usou: () => {}, porQueNaoGuardou: () => undefined, verificarProntidao: async () => 200,
     conferirPermissao: async () => undefined, conferirCadastro: async () => ({ problemas: [] }),
     lerDemonstracao: () => { throw new Error('sem demonstração'); }, pastaPublica: join(raiz, 'public'),
     chat: new Chat({ pastaDeDados, contas: new ContasFalsas(), conectar: () => { throw new Error('sem agente'); } }), ...outras,

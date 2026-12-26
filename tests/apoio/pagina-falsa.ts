@@ -35,6 +35,11 @@ export class NoFalso {
       this.filhos.push(no);
     }
   }
+  insertBefore(no: NoFalso, antes: NoFalso | null) {
+    if (no.pai) no.remove();
+    no.pai = this;
+    this.filhos.splice(antes ? this.filhos.indexOf(antes) : this.filhos.length, 0, no);
+  }
   get children() { return this.filhos; }
   get isConnected(): boolean { return this.pai ? this.pai.isConnected : 'id' in this || this.nome === 'body'; }
   remove() {

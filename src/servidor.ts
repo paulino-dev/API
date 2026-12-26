@@ -11,10 +11,12 @@ import type { Demonstracao } from './demonstracao.js';
 import { LimiteDeTentativas } from './limite-de-tentativas.js';
 import type { AcessoConferido } from './github/acesso.js';
 import type { conferirCadastro } from './projetos/conferencia.js';
+import type { Pontos } from './pontos/pontos.js';
 import type { Projetos } from './projetos/projetos.js';
 import { aceitaHtml, criarProxy } from './proxy/proxy.js';
 import { responderJson } from './resposta-json.js';
 import { rotasDaAdministracao } from './rotas/administracao.js';
+import { rotasDosPontos, type DependenciasDosPontos } from './rotas/pontos.js';
 import { recusaDaSala, rotasDasSalas, type Saude } from './rotas/salas.js';
 import { rotasDaSessao, tokensDe, type Acesso } from './rotas/sessao.js';
 import type { Preparos } from './preparo/preparos.js';
@@ -32,6 +34,9 @@ export interface DependenciasDoServidor {
   conhecimento: Conhecimento;
   preparos: Preparos;
   sessoes: Sessoes;
+  pontos: Pontos;
+  buscarPontos: DependenciasDosPontos['buscarPontos'];
+  pastaDeDados: string;
   verificarProntidao: (endereco: Endereco, caminho: string) => Promise<number | undefined>; // status HTTP
   lerDemonstracao: (caminho: string) => Demonstracao;
   usou: (salaId: string) => void; // alguém, e não uma consulta automática
@@ -184,12 +189,13 @@ export function criarServidor(d: DependenciasDoServidor): Server {
   }
 
   function rotasDaApi(recurso: string, req: IncomingMessage, res: ServerResponse, acesso: Acesso): Record<string, Metodos> {
-    const { chat, projetos, usuarios, conhecimento, preparos, sessoes, usou, porQueNaoGuardou, intervaloDoComentarioMs } = d;
-    const { conferirPermissao, conferirCadastro } = d;
-    const daAdministracao = { salas, projetos, usuarios, conhecimento, preparos, chat, limite, acesso, porQueNaoGuardou, conferirPermissao, conferirCadastro };
+    const { chat, projetos, usuarios, conhecimento, preparos, sessoes, usou, porQueNaoGuardou, intervaloDoComentarioMs, pontos } = d;
+    const { conferirPermissao, conferirCadastro, buscarPontos, pastaDeDados } = d;
+    const daAdministracao = { salas, projetos, usuarios, conhecimento, preparos, pontos, chat, limite, acesso, porQueNaoGuardou, conferirPermissao, conferirCadastro };
     return {
       ...rotasDoChat({ chat, salas, acesso, usou, intervaloDoComentarioMs, lerDemonstracao }, req, res),
-      ...rotasDasSalas({ salas, projetos, sessoes, conexoes, acesso, aplicacaoPronta, usou }, recurso, req, res),
+      ...rotasDasSalas({ salas, projetos, pontos, sessoes, conexoes, acesso, aplicacaoPronta, usou }, recurso, req, res),
+      ...rotasDosPontos({ pontos, salas, chat, buscarPontos, pastaDeDados, acesso, usou }, req, res),
       ...rotasDaAdministracao(daAdministracao, recurso, req, res),
     };
   }

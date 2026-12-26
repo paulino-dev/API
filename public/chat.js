@@ -1,5 +1,5 @@
 import {
-  aoClicarNoBotao, botaoDoEnvio, conexaoMorreu, estadoInicial, mostrarExemplos, podeEnviar, reduzir, ROTULOS,
+  aoClicarNoBotao, botaoDoEnvio, conexaoMorreu, estadoInicial, mostrarExemplos, podeEnviar, reduzir, ROTULOS, trabalhando,
 } from './chat-estado.js';
 import { criarMensagem, formatar } from './chat-mensagens.js';
 import { escrever } from './escrever.js';
@@ -24,9 +24,10 @@ const PARAR_SEM_RESPOSTA = 'Não foi possível parar. Confira a conexão e tente
 /**
  * A conversa da sala. `agora` é a hora do servidor; `conferirSala` a consulta de novo, porque ela pode ter
  * mudado; `aoPublicar` avisa de cada mudança que chega ao vivo, `aoTerminar`, do fim de cada pedido, e `aoEntrar`, de
- * que o agente pediu o login na aplicação com um perfil.
+ * que o agente pediu o login na aplicação com um perfil. `aoMudarPontos` diz que a lista de pontos pode ser outra, e
+ * `aoMudarAndamento`, que o agente começou ou parou de trabalhar.
  */
-export function criarChat({ agora, conferirSala, aoPublicar, aoTerminar, aoEntrar }) {
+export function criarChat({ agora, conferirSala, aoPublicar, aoTerminar, aoEntrar, aoMudarPontos, aoMudarAndamento }) {
   const porId = (id) => document.getElementById(id);
   const rolagem = porId('rolagem');
   const mensagens = porId('mensagens');
@@ -115,6 +116,7 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminar, aoEntra
       conectada = true;
       caiu = false;
       espera = ESPERA_INICIAL_MS;
+      aoMudarPontos(); // o aviso não se repete, e pode ter saído sem conexão
       prazos.reposicao = setTimeout(() => {
         carregada = true;
         mensagens.setAttribute('aria-live', 'polite');
@@ -126,6 +128,7 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminar, aoEntra
       ultimoSinalEm = Date.now();
       const evento = JSON.parse(data);
       if (evento.tipo === 'entrar') aoEntrar(evento.perfil);
+      else if (evento.tipo === 'pontos') aoMudarPontos();
       else aplicar(evento);
     };
     esta.addEventListener('vivo', () => (ultimoSinalEm = Date.now()));
@@ -176,6 +179,7 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminar, aoEntra
     // As da reposição inicial já estão no preview, que carrega ao mesmo tempo.
     if (carregada && ['publicada', 'desfeita'].includes(evento.tipo)) aoPublicar();
     if (evento.tipo === 'fim') aoTerminar();
+    if (trabalhando(estado) !== trabalhando(antes)) aoMudarAndamento();
     // O campo não espera: uma tecla antes do desenho traria de volta o texto que acabou de sair.
     if (estado.campo !== campo.value) desenhar();
     else marcarDesenho();
@@ -302,7 +306,7 @@ export function criarChat({ agora, conferirSala, aoPublicar, aoTerminar, aoEntra
     campo.addEventListener('blur', ajustar);
   }
 
-  return { acompanhar, desenhar, aviso: () => estado.aviso };
+  return { acompanhar, desenhar, aviso: () => estado.aviso, trabalhando: () => trabalhando(estado) };
 }
 
 /** O toque é o que importa: um computador com a janela estreita continua com teclado. */

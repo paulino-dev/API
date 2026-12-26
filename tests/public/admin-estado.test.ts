@@ -190,6 +190,11 @@ describe('salas', () => {
     expect(perguntaDoEncerramento({ ...sala, naoGuardou: 'x' }).texto).toContain('podem se perder');
   });
 
+  it('a pergunta do encerramento diz quantos pontos não foram enviados', () => {
+    expect(perguntaDoEncerramento({ ...sala, pontosPendentes: 2 }).texto).toMatch(/ Há 2 pontos não enviados\.$/);
+    expect(perguntaDoEncerramento(sala).texto).not.toContain('ponto');
+  });
+
   it('a primeira parte das encerradas se renova sem perder as outras já abertas', () => {
     const de = (...ids: string[]) => ids.map((id) => ({ id }));
     const tela = { encerradas: de('5', '4', '3', '2'), haMais: false };

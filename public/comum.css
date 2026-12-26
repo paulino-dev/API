@@ -86,6 +86,8 @@ dialog {
 dialog::backdrop { background: rgb(0 0 0 / 50%); }
 dialog h2 { font-size: 1.125rem; }
 dialog p { margin: 0.5rem 0 1.5rem; }
+.pendencias { font-weight: 600; }
+dialog p:has(+ .pendencias:not([hidden])) { margin-bottom: 0; }
 dialog form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.75rem; }
 
 /* As da conversa com o agente, na sala e na administração. */

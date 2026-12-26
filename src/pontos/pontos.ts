@@ -23,9 +23,9 @@ export interface PontoNaTela {
 export interface ImagemDaTela { mudanca: number; tela: number } // `tela`: a posição dela na mudança, como na VM
 export interface ListaDePontos { revisao: number; pontos: PontoNaTela[]; foraDaLista: { mudanca: number; resumo: string }[] }
 
-/** A mensagem pode ir para a tela. */
+/** A mensagem pode ir para a tela. `campo`: ao lado de qual. */
 export class ErroDePonto extends Error {
-  constructor(mensagem: string, readonly status: 400 | 404 | 409) {
+  constructor(mensagem: string, readonly status: 400 | 404 | 409, readonly campo?: 'titulo' | 'descricao') {
     super(mensagem);
   }
 }
@@ -141,9 +141,13 @@ export class Pontos {
       const titulo = typeof dados.titulo === 'string' ? emUmaLinha(dados.titulo) : dados.titulo;
       const { descricao } = dados;
       if (titulo === undefined && descricao === undefined) throw new ErroDePonto('Informe o que muda no ponto.', 400);
-      const problema = (titulo === undefined ? undefined : problemaDoTitulo(titulo, segredos))
-        ?? (descricao === undefined ? undefined : problemaDaDescricao(descricao, segredos));
-      if (problema) throw new ErroDePonto(problema, 400);
+      const problemas = {
+        titulo: titulo === undefined ? undefined : problemaDoTitulo(titulo, segredos),
+        descricao: descricao === undefined ? undefined : problemaDaDescricao(descricao, segredos),
+      };
+      for (const campo of ['titulo', 'descricao'] as const) {
+        if (problemas[campo]) throw new ErroDePonto(problemas[campo], 400, campo);
+      }
       await mudarRascunho(banco, salaId, numero, {
         ...(titulo !== undefined && { titulo }), ...(descricao !== undefined && { descricao: emLinhas(descricao) }),
       });

@@ -148,6 +148,9 @@ h1 { font-size: 0.875rem; font-weight: 600; color: var(--texto-suave); }
 .formulario > :is(.erro, .conexao) { grid-column: 1 / -1; font-size: 0.875rem; }
 .formulario > :is(.erro, .conexao):not(:empty) { padding-bottom: 0.5rem; }
 .formulario > .erro:empty { position: absolute; }
+.linha-dos-pontos { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.5rem 1rem; border-top: 1px solid var(--linha); }
+.linha-dos-pontos p { min-width: 0; font-size: 0.875rem; font-weight: 600; }
+.linha-dos-pontos button { flex: none; padding: 0.375rem 0.75rem; font-size: 0.875rem; }
 textarea {
   display: block;
   width: 100%;
@@ -208,6 +211,58 @@ textarea::placeholder { color: var(--texto-suave); opacity: 1; }
 /* A página da aplicação pode não definir o próprio fundo, contando com o branco do navegador. */
 iframe { width: 100%; height: 100%; border: 0; color-scheme: light; background: #fff; }
 
+/* A revisão: só a lista rola; o título, o aviso e os botões ficam à vista. */
+.suave { color: var(--texto-suave); }
+.revisao { width: min(46rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); max-height: calc(100dvh - 2rem); padding: 0; }
+.revisao[open] { display: flex; flex-direction: column; }
+.revisao h2 { padding: 1rem 1.25rem 0.75rem; }
+.revisao h2:focus-visible { outline-offset: -3px; }
+.revisao p { margin: 0; }
+.revisao .conteudo { position: relative; flex: 1; min-height: 0; padding: 0 1.25rem 1rem; overflow-y: auto; overscroll-behavior: contain; border-block: 1px solid var(--linha); }
+.revisao .conteudo:focus-visible { outline-offset: -3px; }
+.revisao #sem-pontos { padding-top: 1rem; }
+.revisao ul { padding: 0; list-style: none; }
+.revisao h3 { margin: 0; font-size: 1rem; overflow-wrap: anywhere; }
+.pontos > li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 0.75rem; padding: 1rem 0; }
+.pontos > li + li, .revisao section { border-top: 1px solid var(--linha); }
+.pontos .dados { grid-column: 2; display: grid; gap: 0.5rem; min-width: 0; }
+.pontos .so-leitura { grid-column: 1 / -1; }
+.pontos input[type='checkbox'] { width: 1.375rem; height: 1.375rem; margin: 0.0625rem 0 0; accent-color: var(--destaque); }
+.pontos label.escolha { cursor: pointer; }
+.pontos :is(.frase, .descricao, .simulado) { white-space: pre-line; overflow-wrap: anywhere; }
+.pontos :is(.tela, .simulado, .situacao) { font-size: 0.875rem; color: var(--texto-suave); overflow-wrap: anywhere; }
+.pontos .situacao { font-weight: 600; }
+.pontos .imagens { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
+.pontos figure { margin: 0; }
+.pontos figcaption { margin-bottom: 0.25rem; font-size: 0.875rem; font-weight: 600; }
+.pontos figure button { display: block; width: 100%; min-height: 0; padding: 0; overflow: hidden; border-color: var(--linha); cursor: zoom-in; }
+.pontos img { display: block; width: 100%; height: 12rem; object-fit: contain; background: var(--fundo-do-preview); }
+.pontos .acoes, .botoes { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.pontos form { display: grid; justify-content: stretch; gap: 0.25rem; }
+.pontos form label { font-size: 0.875rem; font-weight: 600; }
+.pontos form input { width: 100%; min-height: 2.75rem; padding: 0.5rem 0.75rem; font: inherit; color: var(--texto); background: var(--fundo); border: 1px solid var(--borda-do-botao); border-radius: 4px; }
+.pontos form textarea { min-height: 9rem; max-height: 50vh; resize: vertical; }
+.pontos form [aria-invalid] { border-color: var(--ruim); }
+.pontos form p { font-size: 0.875rem; }
+.pontos form p:empty { display: none; }
+.pontos form .acoes { margin-top: 0.5rem; }
+.revisao section { padding-top: 1rem; }
+.revisao section + section { margin-top: 1rem; }
+.curtos li { display: flex; align-items: center; justify-content: space-between; gap: 0.25rem 0.75rem; min-height: 2.75rem; padding: 0.25rem 0; }
+.curtos p { min-width: 0; overflow-wrap: anywhere; }
+.curtos button { flex: none; }
+.rodape { padding: 0.75rem 1.25rem 1rem; }
+.rodape p { font-size: 0.875rem; }
+.rodape p:not(:empty) { padding-bottom: 0.5rem; }
+.botoes { justify-content: flex-end; }
+.ampliada { width: fit-content; max-width: calc(100vw - 1rem); max-height: calc(100vh - 1rem); max-height: calc(100dvh - 1rem); padding: 0; }
+.ampliada[open] { display: flex; flex-direction: column; }
+.topo-da-ampliada { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.5rem 0.5rem 0.5rem 1rem; }
+.topo-da-ampliada h2 { min-width: 0; font-size: 1rem; overflow-wrap: anywhere; }
+.imagem-inteira { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.imagem-inteira:focus-visible { outline-offset: -3px; }
+.imagem-inteira img { display: block; }
+
 [data-estado='pronta'] h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 @media (max-width: 760px) {
@@ -232,6 +287,15 @@ iframe { width: 100%; height: 100%; border: 0; color-scheme: light; background: 
   [data-estado='pronta'][data-vista='conversa'] .preview { visibility: hidden; }
   [data-estado='pronta'] .preview { grid-area: 2 / 1; border-top: 1px solid var(--linha); }
   [data-estado='pronta'][data-vista='aplicacao'] .chat { display: none; }
+  .revisao { width: 100%; max-width: none; height: 100vh; height: 100dvh; max-height: none; border: 0; border-radius: 0; }
+  .revisao :is(h2, .conteudo, .rodape) { padding-inline: 1rem; }
+  .pontos .imagens { grid-template-columns: minmax(0, 1fr); }
+  .rodape .botoes button { flex: 1 1 auto; }
+}
+/* Com o teclado do celular aberto, sobra pouco: o diálogo inteiro rola. */
+@media (max-height: 480px) {
+  .revisao { overflow-y: auto; }
+  .revisao .conteudo { flex: none; overflow-y: visible; }
 }
 </style>
 </head>
@@ -274,6 +338,11 @@ iframe { width: 100%; height: 100%; border: 0; color-scheme: light; background: 
       <div class="mensagem agente" id="parcial" hidden></div>
       <p class="andamento" id="andamento" hidden><span class="atividade" id="atividade" role="status"></span> <span class="tempo" id="tempo"></span></p>
     </div>
+    <div class="linha-dos-pontos" id="linha-dos-pontos" hidden>
+      <p id="texto-dos-pontos"></p>
+      <button type="button" id="revisar"></button>
+    </div>
+    <p class="so-leitor" id="novidades-dos-pontos" role="status"></p>
     <form class="formulario" id="formulario">
       <p class="conexao" id="conexao-do-chat" role="status"></p>
       <p class="erro" id="erro-do-chat" role="alert"></p>
@@ -312,13 +381,55 @@ iframe { width: 100%; height: 100%; border: 0; color-scheme: light; background: 
   <p id="sem-preview"></p>
 </section>
 </div>
-<dialog id="confirmacao" aria-labelledby="titulo-da-confirmacao" aria-describedby="texto-da-confirmacao">
+<dialog id="confirmacao" aria-labelledby="titulo-da-confirmacao" aria-describedby="texto-da-confirmacao pendencias">
   <h2 id="titulo-da-confirmacao">Encerrar a sala?</h2>
   <p id="texto-da-confirmacao">A aplicação sai do ar e tudo o que foi feito nesta sala se perde. Não é possível desfazer.</p>
+  <p class="pendencias" id="pendencias" hidden></p>
   <form method="dialog">
     <button value="cancelar" autofocus>Cancelar</button>
+    <button value="revisar" id="revisar-antes" hidden>Revisar e enviar</button>
     <button value="encerrar" class="principal">Encerrar sala</button>
   </form>
+</dialog>
+<dialog class="revisao" id="revisao" aria-labelledby="titulo-da-revisao">
+  <h2 id="titulo-da-revisao" tabindex="-1" autofocus>Revisar e enviar</h2>
+  <div class="conteudo" id="conteudo-da-revisao" tabindex="0" role="region" aria-label="Lista de pontos">
+    <p class="suave" id="sem-pontos" hidden></p>
+    <ul class="pontos" id="rascunhos" role="list" aria-label="Pontos definidos" hidden></ul>
+    <section id="fora" hidden>
+      <h3>Ainda fora da lista</h3>
+      <ul class="curtos" id="lista-de-fora" role="list"></ul>
+    </section>
+    <section id="enviados" hidden>
+      <h3>Enviados</h3>
+      <ul class="curtos" id="lista-de-enviados" role="list"></ul>
+    </section>
+  </div>
+  <div class="rodape">
+    <p class="suave" id="aviso-da-equipe"></p>
+    <p class="erro" id="erro-da-revisao" role="alert"></p>
+    <p id="dica-da-revisao" role="status"></p>
+    <div class="botoes">
+      <button type="button" id="fechar-revisao">Voltar</button>
+      <button type="button" class="principal" id="enviar-pontos" aria-describedby="dica-da-revisao"></button>
+    </div>
+  </div>
+  <p class="so-leitor" id="novidades-da-revisao" role="status"></p>
+</dialog>
+<dialog id="pergunta-dos-pontos" aria-labelledby="titulo-da-pergunta" aria-describedby="texto-da-pergunta">
+  <h2 id="titulo-da-pergunta"></h2>
+  <p id="texto-da-pergunta"></p>
+  <form method="dialog">
+    <button value="voltar" autofocus>Voltar</button>
+    <button value="confirmar" class="principal" id="confirmar-pergunta"></button>
+  </form>
+</dialog>
+<dialog class="ampliada" id="ampliada" aria-labelledby="titulo-da-ampliada">
+  <div class="topo-da-ampliada">
+    <h2 id="titulo-da-ampliada"></h2>
+    <button type="button" id="fechar-ampliada" autofocus>Fechar</button>
+  </div>
+  <div class="imagem-inteira" tabindex="0" role="region" aria-label="Imagem em tamanho real"><img id="imagem-ampliada" alt=""></div>
 </dialog>
 <script type="module" src="/_plataforma/sala.js"></script>
 </body>

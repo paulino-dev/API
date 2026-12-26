@@ -148,6 +148,8 @@ async function tentarDeNovo({ id, projetoId }) {
 function confirmarEncerramento(sala) {
   if (sala.estado === 'falhou') return agir('Encerrando a sala…', () => encerrarSala(sala.id)); // nada foi feito nela
   salaAEncerrar = sala;
+  escrever(elementos.pendencias, sala.pendencias);
+  elementos.pendencias.hidden = !sala.pendencias;
   elementos.confirmacao.returnValue = '';
   elementos.confirmacao.showModal();
 }

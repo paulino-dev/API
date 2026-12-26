@@ -4,6 +4,8 @@ import { criarChat } from './chat.js';
 import { enderecoAtual, lerEndereco, paginaDeAbertura } from './endereco.js';
 import { entrarNaAplicacao } from './entrar.js';
 import { escrever } from './escrever.js';
+import { avisoDePendencias } from './pontos-estado.js';
+import { criarPontos } from './pontos.js';
 import { lerResposta } from './resposta.js';
 import { avisoDaConsulta, enderecoDaSala, etapaAparece, idDaSala, INICIO, INICIO_SEM_COPIA, nomeDaTela } from './sala-estado.js';
 import { formatarTempo, tempoDaEtapaCorrente } from './sala-tempo.js';
@@ -45,6 +47,8 @@ const TELAS = {
   },
 };
 
+const COM_PONTOS = ['pronta', 'pausada', 'desligada'];
+
 const elementos = Object.fromEntries([...document.querySelectorAll('[id]')].map((elemento) => [elemento.id, elemento]));
 const linhasDasEtapas = ETAPAS.map(([etapa, nome]) => criarLinhaDaEtapa(etapa, nome));
 
@@ -59,6 +63,7 @@ let consultaCorrente = 0;
 let consultaPendente = false;
 let proximaConsulta;
 let chat;
+let pontos;
 let demonstracaoDaSala; // como entrar e com quem
 let salaDaDemonstracao; // o id da sala cujos usuários estão na tela, ou sendo buscados
 let mudou = false; // houve publicação ao vivo que o preview pode não ter
@@ -76,12 +81,14 @@ if (window.parent !== window) {
   elementos.abrir.addEventListener('click', aoClicarEmAbrir);
   elementos.encerrar.addEventListener('click', () => {
     elementos.confirmacao.returnValue = '';
+    pontos.carregar();
     elementos.confirmacao.showModal();
   });
   elementos.confirmacao.addEventListener('close', () => {
     if (elementos.confirmacao.returnValue === 'encerrar') {
       agir('Encerrando a sala…', encerrar);
     }
+    if (elementos.confirmacao.returnValue === 'revisar') pontos.abrir();
   });
   elementos['ver-conversa'].addEventListener('click', () => mostrarVista('conversa'));
   elementos['ver-aplicacao'].addEventListener('click', () => mostrarVista('aplicacao'));
@@ -103,7 +110,11 @@ if (window.parent !== window) {
   window.addEventListener('blur', () => {
     if (document.activeElement?.tagName === 'IFRAME') elementos.demonstracao.open = false;
   });
-  chat = criarChat({ agora, conferirSala: acompanharVisibilidade, aoPublicar: anotarMudanca, aoTerminar: atualizarPreview, aoEntrar: entrarComo });
+  chat = criarChat({
+    agora, conferirSala: acompanharVisibilidade, aoPublicar: anotarMudanca, aoTerminar: atualizarPreview, aoEntrar: entrarComo,
+    aoMudarPontos: () => pontos.carregar(), aoMudarAndamento: () => pontos.desenhar(),
+  });
+  pontos = criarPontos({ trabalhando: () => chat.trabalhando(), aoMudar: desenharPendencias });
   setInterval(desenharEtapas, 1000);
   elementos.barra.addEventListener('submit', irParaPagina);
   elementos.endereco.addEventListener('focus', () => elementos.endereco.select());
@@ -225,6 +236,7 @@ function desenhar() {
   const pronta = estaPronta();
   elementos.vistas.hidden = elementos.chat.hidden = !pronta;
   chat.acompanhar(pronta ? sala.id : undefined);
+  pontos.acompanhar(!trocada && COM_PONTOS.includes(sala?.estado) ? sala.id : undefined);
 
   elementos.identificacao.hidden = !sala;
   escrever(elementos.projeto, sala?.projetoNome);
@@ -252,6 +264,14 @@ function desenhar() {
   desenharPreview(tela);
   desenharDemonstracao();
   escrever(elementos.anuncio, textoDoAnuncio(tela));
+}
+
+/** Na confirmação de encerrar. */
+function desenharPendencias() {
+  const { quantos, podeEnviar } = pontos.pendencias();
+  escrever(elementos.pendencias, avisoDePendencias(quantos));
+  elementos.pendencias.hidden = !quantos;
+  elementos['revisar-antes'].hidden = !podeEnviar;
 }
 
 function estaPronta() {

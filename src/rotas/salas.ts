@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { lerConsulta, OUTRA_SALA } from '../chat/rotas.js';
 import { lerCorpo } from '../corpo-do-pedido.js';
 import { eObjeto } from '../json.js';
+import type { Pontos } from '../pontos/pontos.js';
 import type { Projetos } from '../projetos/projetos.js';
 import { responderJson } from '../resposta-json.js';
 import type { Conexoes } from '../salas/conexoes.js';
@@ -21,6 +22,7 @@ export interface Saude { pronta: boolean; pausada?: true; desligada?: true }
 export interface DependenciasDasSalas {
   salas: Salas;
   projetos: Pick<Projetos, 'doUsuario' | 'imagemEmUso'>;
+  pontos: Pick<Pontos, 'pendentes'>;
   sessoes: Sessoes;
   conexoes: Conexoes;
   acesso: Acesso;
@@ -44,10 +46,11 @@ export function rotasDasSalas(d: DependenciasDasSalas, recurso: string, req: Inc
         const [{ salas, semVaga }, projetos, prontas] = await Promise.all([
           d.salas.inicio(usuario), d.projetos.doUsuario(usuario), d.salas.imagensProntas(),
         ]);
+        const pendentes = await d.pontos.pendentes(salas.map(({ id }) => id));
         // No meio de uma troca, a imagem falta por um instante: o que já teve uma aprovada continua podendo abrir.
         const semPreparo = async (id: string) => Boolean(prontas && !prontas.includes(id)) && (await d.projetos.imagemEmUso(id)) === null;
         responderJson(res, 200, {
-          salas: salas.map((sala) => paraTela(sala, usuario)),
+          salas: salas.map((sala) => ({ ...paraTela(sala, usuario), ...pendencias(pendentes, sala.id) })),
           projetos: await Promise.all(projetos.map(async ({ id, nome }) => ({ id, nome, ...(await semPreparo(id) && { semPreparo: true }) }))),
           semVaga,
         });
@@ -125,6 +128,10 @@ export function recusaDaSala(erro: unknown): { status: number; erro: string } | 
   }
   return undefined;
 }
+
+/** Quantos pontos e mudanças fora da lista não foram enviados; falta se não há nenhum. */
+export const pendencias = (pendentes: Map<string, number>, id: string) => (
+  pendentes.has(id) ? { pontosPendentes: pendentes.get(id) } : {});
 
 /** Campo a campo, para que nada novo em `SalaDoUsuario` chegue ao cliente sem ser escolhido. */
 function paraTela(sala: SalaDoUsuario, usuario: Usuario) {

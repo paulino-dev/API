@@ -466,6 +466,21 @@ describe('Chat', () => {
       await vi.waitFor(() => expect(chat.ocupada(sala.id)).toBeUndefined());
     });
 
+    it('já é o pedido que está sendo enviado: a lista de pontos foi com ele, e a tela não pode mexer nela', async () => {
+      const { chat } = novoChat();
+      chat.acompanhar(sala, servico.endereco);
+      await vi.waitFor(() => expect(chat.ocupada(sala.id)).toBe(false));
+      conversa.resposta = 'teto';
+      const espera = Promise.withResolvers<void>();
+      const conta = contas.conta;
+      contas.conta = async (id) => { await espera.promise; return conta(id); };
+      const resposta = chat.pedir(sala, servico.endereco, 'oi');
+      await vi.waitFor(() => expect(chat.ocupada(sala.id)).toBe(true));
+      espera.resolve();
+      expect(await resposta).toBe('teto');
+      expect(chat.ocupada(sala.id)).toBe(false);
+    });
+
     it('depois de um reinício, sabe do pedido que já estava guardado', async () => {
       const antes = novoChat().chat;
       antes.acompanhar(sala, servico.endereco);

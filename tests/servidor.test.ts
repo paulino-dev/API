@@ -15,6 +15,7 @@ import { abrirBanco, type Banco } from '../src/banco/banco.js';
 import { LimiteDeTentativas } from '../src/limite-de-tentativas.js';
 import { Conhecimento } from '../src/conhecimento/conhecimento.js';
 import { lerDemonstracao } from '../src/demonstracao.js';
+import { Pontos } from '../src/pontos/pontos.js';
 import { Projetos } from '../src/projetos/projetos.js';
 import type { Endereco, Panorama, Sala } from '../src/salas/gerente.js';
 import { Salas, type Limites } from '../src/salas/salas.js';
@@ -138,6 +139,8 @@ type Verificar = (endereco: Endereco, caminho: string) => Promise<number | undef
 
 const semAgente = () => new Chat({ pastaDeDados: join(raiz, 'dados'), contas: new ContasFalsas(), conectar: () => { throw new Error('sem agente'); } });
 
+const dosPontos = () => ({ pontos: new Pontos(banco, projetos), buscarPontos: async () => false, pastaDeDados: join(raiz, 'dados') });
+
 type Outras = Partial<DependenciasDoServidor> & { limites?: Partial<Limites> };
 
 /** As salas do gerente são da Ana, e a sessão dela está na primeira. */
@@ -149,7 +152,7 @@ async function subir(
   await banco.consultar('UPDATE sessoes SET sala_ativa = $2 WHERE usuario_id = $1', [ana.id, gerente.salas[0]?.id ?? null]);
   const salas = new Salas({ banco, projetos, gerente, prazoDaConsultaMs, limites: { ativas: 3, total: 8, ...limites }, pastaDeDados: join(raiz, 'dados') });
   return escutar(criarServidor({
-    salas, projetos, verificarProntidao, pastaPublica, chat: semAgente(), usuarios, sessoes, conhecimento: new Conhecimento(banco, projetos), preparos: preparosParados(banco, projetos), usou: () => {}, porQueNaoGuardou: () => undefined,
+    salas, projetos, ...dosPontos(), verificarProntidao, pastaPublica, chat: semAgente(), usuarios, sessoes, conhecimento: new Conhecimento(banco, projetos), preparos: preparosParados(banco, projetos), usou: () => {}, porQueNaoGuardou: () => undefined,
     conferirPermissao: async () => undefined, conferirCadastro: async () => ({ problemas: [] }),
     lerDemonstracao: (caminho) => lerDemonstracao(join(raizDosProjetos, caminho)), ...outras,
   }));
@@ -1728,7 +1731,7 @@ describe('pausa', () => {
     const salas = new Salas({ banco, projetos, gerente, limites: { ativas: 3, total: 8, ...limites }, pastaDeDados: raiz });
     const usos: string[] = [];
     const servidor = await escutar(criarServidor({
-      salas, projetos, verificarProntidao: async () => 200, pastaPublica, chat, usuarios, sessoes, conhecimento: new Conhecimento(banco, projetos), preparos: preparosParados(banco, projetos), lerDemonstracao,
+      salas, projetos, ...dosPontos(), verificarProntidao: async () => 200, pastaPublica, chat, usuarios, sessoes, conhecimento: new Conhecimento(banco, projetos), preparos: preparosParados(banco, projetos), lerDemonstracao,
       usou: (id) => usos.push(id), porQueNaoGuardou: () => undefined, conferirPermissao: async () => undefined,
       conferirCadastro: async () => ({ problemas: [] }),
     }));

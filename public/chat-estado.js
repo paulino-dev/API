@@ -41,6 +41,14 @@ export function podeEnviar({ ocupado, enviando, campo }) {
   return !ocupado && !enviando && campo.trim() !== '';
 }
 
+/**
+ * O pedido ainda a caminho também conta: a lista de pontos vai com ele.
+ * @param {Estado} estado
+ */
+export function trabalhando({ ocupado, enviando }) {
+  return ocupado || Boolean(enviando);
+}
+
 /** @param {Estado} estado */
 export function mostrarExemplos({ campo }) {
   return !campo.trim();

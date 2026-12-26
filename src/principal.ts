@@ -163,7 +163,8 @@ try {
     salas, token: (salaId) => tokenDoAgente(segredo, salaId), receber: (socket, salaId) => portao.receber(socket, salaId),
   });
   const servidor = criarServidor({
-    salas, projetos, chat, usuarios, conhecimento, preparos, sessoes, verificarProntidao, lerDemonstracao, pastaPublica: PASTA_PUBLICA,
+    salas, projetos, chat, usuarios, conhecimento, preparos, pontos, sessoes, verificarProntidao, lerDemonstracao, pastaPublica: PASTA_PUBLICA, pastaDeDados,
+    buscarPontos: (salaId, prazoMs) => buscaDePontos.buscarAgora(salaId, prazoMs),
     usou: (salaId) => ciclo.usou(salaId), porQueNaoGuardou: (salaId) => ciclo.porQueNaoGuardou(salaId),
     conferirPermissao: (projetoId, conferido) => espelho.conferirPermissao(projetoId, conferido), conferirCadastro,
   });

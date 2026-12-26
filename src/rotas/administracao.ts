@@ -7,6 +7,7 @@ import { lerCorpo } from '../corpo-do-pedido.js';
 import type { AcessoConferido } from '../github/acesso.js';
 import { eObjeto } from '../json.js';
 import { conferirComLimite, type LimiteDeTentativas } from '../limite-de-tentativas.js';
+import type { Pontos } from '../pontos/pontos.js';
 import { MODELOS } from '../portao/precos.js';
 import { ErroDePreparo, type Preparos } from '../preparo/preparos.js';
 import type { conferirCadastro } from '../projetos/conferencia.js';
@@ -18,6 +19,7 @@ import { ErroDeAcesso, ErroDeTeto, SALA_NAO_ENCONTRADA, type SalaAberta, type Sa
 import { ErroDeProtecao, ErroDeUsuario, ErroDeUsuarioInexistente, type Usuario, type Usuarios } from '../usuarios/usuarios.js';
 import { ROTAS_DO_CONHECIMENTO } from './conhecimento.js';
 import { ROTAS_DO_PREPARO } from './preparo.js';
+import { pendencias } from './salas.js';
 import type { Acesso } from './sessao.js';
 
 export interface DependenciasDaAdministracao {
@@ -26,6 +28,7 @@ export interface DependenciasDaAdministracao {
   usuarios: Usuarios;
   conhecimento: Conhecimento;
   preparos: Pick<Preparos, 'pedir' | 'responder' | 'cancelar' | 'situacoes' | 'gastoPorProjeto' | 'limites'>;
+  pontos: Pick<Pontos, 'pendentes'>;
   chat: Pick<Chat, 'lerGuardada'>;
   limite: LimiteDeTentativas;
   acesso: Acesso;
@@ -135,7 +138,7 @@ export const ROTAS_DA_ADMINISTRACAO: Record<string, Record<string, Tratar>> = {
     },
   },
   salas: {
-    async GET({ salas, acesso: { sessao: { usuario } }, porQueNaoGuardou }, { req }) {
+    async GET({ salas, pontos, acesso: { sessao: { usuario } }, porQueNaoGuardou }, { req }) {
       const antes = lerConsulta(req).get('antes');
       if (antes !== null) {
         if (!eIdDeSala(antes)) return recusa(400, '`antes` deve ser o id de uma sala.');
@@ -144,9 +147,10 @@ export const ROTAS_DA_ADMINISTRACAO: Record<string, Record<string, Tratar>> = {
       }
       const { salas: abertas, semIncus } = await salas.abertas(); // antes: a consulta ao Incus encerra as que sumiram
       const { salas: encerradas, haMais } = await salas.encerradas();
+      const pendentes = await pontos.pendentes(abertas.map(({ id }) => id));
       return {
         dados: {
-          abertas: abertas.map((sala) => paraTela(sala, usuario, porQueNaoGuardou(sala.id))),
+          abertas: abertas.map((sala) => ({ ...paraTela(sala, usuario, porQueNaoGuardou(sala.id)), ...pendencias(pendentes, sala.id) })),
           semIncus,
           encerradas,
           haMais,

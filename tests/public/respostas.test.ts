@@ -99,7 +99,7 @@ it.each([...DO_TUNEL, ['202 da plataforma', { status: 202, texto: '' }] as [stri
     for (const id of ['campo', 'enviar']) Object.assign(elemento(id), { value: '', style: {}, classList: { toggle() {} } });
     const { criarChat } = await import('../../public/chat.js');
     const conferirSala = vi.fn();
-    const chat = criarChat({ agora: Date.now, conferirSala, aoPublicar() {}, aoTerminar() {}, aoEntrar() {} });
+    const chat = criarChat({ agora: Date.now, conferirSala, aoPublicar() {}, aoTerminar() {}, aoEntrar() {}, aoMudarPontos() {}, aoMudarAndamento() {} });
     chat.acompanhar('0a1b2c3d');
     fontes[0]!.onopen();
     await passar(1000);

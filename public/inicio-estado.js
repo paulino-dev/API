@@ -1,3 +1,5 @@
+import { avisoDePendencias } from './pontos-estado.js';
+
 // O que a página de início mostra, sem tocar na página.
 
 /** `acoes`: a primeira é a principal. */
@@ -22,7 +24,7 @@ export function montarInicio({ salas, projetos, semVaga }) {
     id: sala.id, projetoId: sala.projetoId, projeto: sala.projetoNome, estado: sala.estado, usadaEm: sala.usadaEm,
     ...SITUACOES[sala.estado],
     abertura: aberturaParaDistinguir(sala, daPessoa),
-    paraEquipe: paraEquipe(sala), motivo: sala.motivoDaFalha ?? '',
+    pendencias: avisoDePendencias(sala.pontosPendentes), paraEquipe: paraEquipe(sala), motivo: sala.motivoDaFalha ?? '',
   }));
   const prontos = projetos.filter(({ semPreparo }) => !semPreparo);
   const semProjeto = projetos.length === 0 ? SEM_PROJETO : prontos.length === 0 ? NENHUM_PRONTO : '';

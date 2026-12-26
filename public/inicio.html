@@ -56,9 +56,10 @@ main > p:not(:empty) { margin-top: 0.75rem; }
   </form>
   <p class="so-leitor" id="anuncio" role="status"></p>
 </main>
-<dialog id="confirmacao" aria-labelledby="titulo-da-confirmacao" aria-describedby="texto-da-confirmacao">
+<dialog id="confirmacao" aria-labelledby="titulo-da-confirmacao" aria-describedby="texto-da-confirmacao pendencias">
   <h2 id="titulo-da-confirmacao">Encerrar a sala?</h2>
   <p id="texto-da-confirmacao">Tudo o que foi feito nesta sala se perde. Não é possível desfazer.</p>
+  <p class="pendencias" id="pendencias" hidden></p>
   <form method="dialog">
     <button value="cancelar" autofocus>Cancelar</button>
     <button value="encerrar" class="principal">Encerrar sala</button>
