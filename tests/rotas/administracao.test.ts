@@ -663,7 +663,7 @@ describe('conhecimento', () => {
     expect(await listar()).toEqual({
       produto: [expect.objectContaining({ projetoId: 'demo', projetoNome: 'Demonstração', assunto: 'Pedidos', texto: '<b>texto</b>', commit: 'c1', salaId: A, revisao: 1 })],
       tecnico: [expect.objectContaining({ assunto: 'Recarga', tipo: 'dica', nosOutros: 'nada' })],
-      haMais: { produto: false, tecnico: false }, tecnologias: ['Node'], projetos: [{ id: 'demo', nome: 'Demonstração' }, { id: 'outro', nome: 'Outro' }],
+      haMais: { produto: false, tecnico: false }, noLimite: { produto: [], tecnico: [] }, maximo: 200, tecnologias: ['Node'], projetos: [{ id: 'demo', nome: 'Demonstração' }, { id: 'outro', nome: 'Outro' }],
     });
     expect(await listar('?projeto=outro')).toMatchObject({ produto: [], tecnico: [], tecnologias: ['Node'] });
     expect(await listar('?tecnologia=vue&projeto=')).toMatchObject({ produto: [{}], tecnico: [] });

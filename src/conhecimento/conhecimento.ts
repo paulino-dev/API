@@ -2,7 +2,7 @@ import type { Banco } from '../banco/banco.js';
 import { eObjeto } from '../json.js';
 import type { Projetos } from '../projetos/projetos.js';
 import { emNfc, eNumero, motivoDaRecusa } from './filtro.js';
-import { criarCitador, type Identidade } from './nomes.js';
+import { criarCitador } from './nomes.js';
 import { lerTecnologia, medidorDe, type Proximidade } from './proximidade.js';
 
 export interface Tecnologia { nome: string; versao?: string }
@@ -44,11 +44,14 @@ interface ParaAdmin<C> extends Omit<Origem, 'projetoId'> {
   revisao: number;
   proposta?: Proposta<C>;
 }
+/** O que faz uma retida voltar aos outros projetos. */
+export type Saida = 'apagar' | 'corrigir' | 'liberar' | 'corrigir-e-liberar';
 export type DeProdutoParaAdmin = ParaAdmin<ConteudoDeProduto> & ConteudoDeProduto;
 export type TecnicaParaAdmin = ParaAdmin<ConteudoTecnico> & ConteudoTecnico & {
   tipo: AnotacaoTecnica['tipo'];
   nosOutros: 'nada' | 'atual' | 'anterior' | 'retida'; // retida: a liberada cita o projeto, que mudou de nome, e não vai a ninguém
   liberada?: ConteudoTecnico;         // só quando não é a atual
+  saida?: Saida;                      // só na retida
 };
 /** A tecnologia só filtra a lista técnica. `produtos` e `tecnicas`: quantas de cada trazer, do começo. */
 export interface Filtro { projetoId?: string; tecnologia?: string; produtos?: number; tecnicas?: number }
@@ -56,6 +59,8 @@ export interface ListaDoConhecimento {
   produto: DeProdutoParaAdmin[];
   tecnico: TecnicaParaAdmin[];
   haMais: { produto: boolean; tecnico: boolean };
+  noLimite: { produto: string[]; tecnico: string[] }; // os nomes dos projetos em que não cabe mais nenhuma
+  maximo: number;
   tecnologias: string[];              // de todas, para escolher o filtro
 }
 
@@ -144,9 +149,9 @@ export class Conhecimento {
        WHERE projeto_id = $1 OR liberada IS NOT NULL ORDER BY atualizada_em DESC, guardada.id`, [projetoId],
     );
     const medir = medidorDe(tecnologias);
-    const estaRetida = conferenteDeRetidas();
+    const citadorDa = guardarCitadores();
     return linhas
-      .filter((linha) => linha.projeto_id === projetoId || !estaRetida(linha))
+      .filter((linha) => linha.projeto_id === projetoId || !citaOProjeto(linha, linha.liberada!.conteudo, citadorDa(linha)))
       .map((linha) => {
         const { tipo, assunto, branch, commit } = linha;
         const propria = linha.projeto_id === projetoId;
@@ -168,9 +173,15 @@ export class Conhecimento {
     );
     const ORDEM = 'ORDER BY lower(projetos.nome), projeto_id, lower(assunto), guardada.id';
     const TUDO = `guardada.*, ${DO_PROJETO}`;
-    const [produto, resumos] = await Promise.all([
+    const cheios = (sobre: Sobre) => ler(
+      sobre, 'projetos.nome AS projeto_nome',
+      'WHERE $1::text IS NULL OR projeto_id = $1 GROUP BY projetos.id HAVING count(*) >= $2 ORDER BY lower(projetos.nome), projetos.id',
+      [projetoId ?? null, MAXIMO_POR_PROJETO],
+    );
+    const [produto, resumos, cheiosDeProduto, cheiosDeTecnico] = await Promise.all([
       ler('produto', TUDO, `WHERE $1::text IS NULL OR projeto_id = $1 ${ORDEM} LIMIT $2`, [projetoId ?? null, produtos + 1]),
       ler('tecnico', 'guardada.id, projeto_id, tecnologias', ORDEM), // sem os textos, para comparar as tecnologias aqui
+      cheios('produto'), cheios('tecnico'),
     ]);
     const nomes = new Map<string, string>(); // um para cada tecnologia, como a primeira anotação a escreveu
     for (const { nome } of resumos.flatMap(({ tecnologias }) => tecnologias)) {
@@ -181,17 +192,21 @@ export class Conhecimento {
     const escolhidas = resumos.filter((linha) => (!projetoId || linha.projeto_id === projetoId)
       && (!procurada || linha.tecnologias.some(({ nome }) => lerTecnologia({ nome }).chave === procurada)));
     const tecnico = await ler('tecnico', TUDO, `WHERE guardada.id = ANY($1) ${ORDEM}`, [escolhidas.slice(0, tecnicas).map(({ id }) => id)]);
-    const estaRetida = conferenteDeRetidas();
+    const citadorDa = guardarCitadores();
+    const nomesDos = (linhas: Linha[]) => linhas.map(({ projeto_nome: nome }) => nome);
     return {
       produto: produto.slice(0, produtos).map((linha) => ({ ...paraAdmin<ConteudoDeProduto>(linha), texto: linha.texto })),
       tecnico: tecnico.map((linha) => {
-        const nosOutros = !linha.liberada ? 'nada' : estaRetida(linha) ? 'retida' : estaLiberada(linha) ? 'atual' : 'anterior';
+        const saida = saidaDa(linha, citadorDa(linha));
+        const nosOutros = !linha.liberada ? 'nada' : saida ? 'retida' : estaLiberada(linha) ? 'atual' : 'anterior';
         return {
-          ...paraAdmin<ConteudoTecnico>(linha), tipo: linha.tipo, ...conteudoTecnico(linha), nosOutros,
+          ...paraAdmin<ConteudoTecnico>(linha), tipo: linha.tipo, ...conteudoTecnico(linha), nosOutros, ...(saida && { saida }),
           ...(linha.liberada && !estaLiberada(linha) && { liberada: linha.liberada.conteudo }),
         };
       }),
       haMais: { produto: produto.length > produtos, tecnico: escolhidas.length > tecnicas },
+      noLimite: { produto: nomesDos(cheiosDeProduto), tecnico: nomesDos(cheiosDeTecnico) },
+      maximo: MAXIMO_POR_PROJETO,
       tecnologias: [...nomes.values()].sort((a, b) => a.localeCompare(b, 'pt-BR')),
     };
   }
@@ -376,15 +391,27 @@ function estaLiberada(linha: Linha): boolean {
   return Boolean(linha.liberada) && mesmoConteudo(linha.liberada!.conteudo, conteudoTecnico(linha));
 }
 
-/** Confere muitas de uma vez, de vários projetos: se a versão liberada cita o projeto dela, como ele se chama agora. */
-function conferenteDeRetidas(): (linha: Linha) => boolean {
-  const citadores = new Map<string, (texto: string) => boolean>();
-  return ({ projeto_id: id, projeto_nome: nome, projeto_repositorio: repositorio, assunto, liberada }) => {
-    if (!liberada) return false;
-    if (!citadores.has(id)) citadores.set(id, criarCitador({ id, nome, repositorio } satisfies Identidade));
-    const { tecnologias, funcionou, naoFuncionou = '' } = liberada.conteudo;
-    return [assunto, funcionou, naoFuncionou, ...tecnologias.map(({ nome: qual, versao = '' }) => `${qual} ${versao}`)].some(citadores.get(id)!);
+type Citador = (texto: string) => boolean;
+
+/** Um para cada projeto, com o nome que ele tem agora: montá-lo a cada anotação custaria mais. */
+function guardarCitadores(): (linha: Linha) => Citador {
+  const citadores = new Map<string, Citador>();
+  return ({ projeto_id: id, projeto_nome: nome, projeto_repositorio: repositorio }) => {
+    if (!citadores.has(id)) citadores.set(id, criarCitador({ id, nome, repositorio }));
+    return citadores.get(id)!;
   };
+}
+
+function citaOProjeto({ assunto }: Linha, { tecnologias, funcionou, naoFuncionou = '' }: ConteudoTecnico, cita: Citador): boolean {
+  return [assunto, funcionou, naoFuncionou, ...tecnologias.map(({ nome, versao = '' }) => `${nome} ${versao}`)].some(cita);
+}
+
+/** `undefined` se ela não foi liberada, ou se a versão liberada não cita o projeto e, por isso, não está retida. */
+function saidaDa(linha: Linha, cita: Citador): Saida | undefined {
+  if (!linha.liberada || !citaOProjeto(linha, linha.liberada.conteudo, cita)) return undefined;
+  if (cita(linha.assunto)) return 'apagar'; // o assunto não muda
+  if (estaLiberada(linha)) return 'corrigir';
+  return citaOProjeto(linha, conteudoTecnico(linha), cita) ? 'corrigir-e-liberar' : 'liberar';
 }
 
 function paraAdmin<C>(linha: Linha): ParaAdmin<C> {

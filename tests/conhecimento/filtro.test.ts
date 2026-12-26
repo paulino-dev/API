@@ -21,7 +21,7 @@ describe('o que passa', () => {
     ['versão ausente', tecnico({ tecnologias: [{ nome: 'Nginx' }] })], ['no limite', produto({ assunto: 'a'.repeat(120), texto: 'b'.repeat(4000) })],
     ['nome do projeto no produto', produto({ texto: 'O Pomar Azul fica em quitanda-web.' })],
     ['palavras que só contêm parte do nome', tecnico({ funcionou: 'O pomar é azulado.' })],
-    ['emojis', tecnico({ funcionou: 'Pronto ✔️ 👩‍💻 👩🏽‍💻 🏳️‍🌈 1️⃣' })],
+    ['texto todo acentuado', produto({ texto: 'ã'.repeat(4000) })], ['emojis', tecnico({ funcionou: 'Pronto ✔️ 👩‍💻 👩🏽‍💻 🏳️‍🌈 1️⃣' })],
     ['o que lembra uma chave', tecnico({ funcionou: 'A variável API_KEY recebe a chave pública, e GHA_TOKEN, o AKI.' })],
   ])('%s', (_caso, anotacao) => expect(recusa(anotacao)).toBeUndefined());
 });
@@ -38,6 +38,7 @@ describe('formato', () => {
     ['espaço coreano invisível', tecnico({ funcionou: 'Pomar\u3164Azul' })], ['braille vazio', produto({ texto: 'a\u2800b' })],
     ['texto escondido em variações', produto({ texto: `a${String.fromCodePoint(0xe0100, 0xe0141)}` })],
     ['emenda de emoji entre letras', produto({ texto: 'gh\u200dp_' })],
+    ['que cresce ao ser conferido', tecnico({ funcionou: '\ufdfa'.repeat(4000) })], ['assunto que cresce', produto({ assunto: '\ufdfa'.repeat(20) })],
     ['longo só depois de normalizado', produto({ texto: '\u0344'.repeat(4000) })], ['texto invertido', produto({ texto: 'a\u202eb' })], ['meio caractere', produto({ texto: 'a\ud800' })],
     ['outro tipo de técnica', tecnico({ tipo: 'receita' })], ['tipo do protótipo', tecnico({ tipo: 'constructor' })],
     ['sem tecnologias', tecnico({ tecnologias: [] })], ['tecnologias em texto', tecnico({ tecnologias: '.NET' })],
@@ -132,8 +133,48 @@ describe('nome do projeto, só na técnica', () => {
     for (const texto of recusadas) expect(citar(texto, outros), texto).toMatch(/projeto/);
   });
 
+  it('sem as palavras genéricas das pontas, o que distingue o projeto também conta', () => {
+    for (const texto of ['Quitanda.Api', 'QuitandaDbContext', 'quitanda_db', 'a quitanda']) expect(citar(texto), texto).toMatch(/projeto/);
+    for (const nome of ['Sistema Pomar', 'Sistema de Pomar', 'Pomar - Front End', 'pomar-web-app', 'WebPomarApi']) {
+      for (const texto of ['Pomar', 'PomarContext']) expect(citar(texto, { id: 'x9', nome }), `${nome}: ${texto}`).toMatch(/projeto/);
+      expect(citar('os pomares e o sistema web', { id: 'x9', nome }), nome).toBeUndefined();
+    }
+    // O que sobra é curto demais, ou só um número.
+    expect(citar('ir ao banco em 2025', { id: 'x9', nome: 'App Ao' })).toBeUndefined();
+    expect(citar('ir ao banco em 2025', { id: 'x9', nome: 'App 2025' })).toBeUndefined();
+  });
+
+  it('um nome de uma palavra não é montado com pedaços de várias', () => {
+    expect(citar('leia a nota antes', { nome: 'Anota' })).toBeUndefined();
+    expect(citar('foi do na', { nome: 'Dona' })).toBeUndefined();
+    for (const texto of ['Anota', 'AnotaContext', 'o ANOTA_URL']) expect(citar(texto, { nome: 'Anota' }), texto).toMatch(/projeto/);
+  });
+
+  it('o nome ou o id com menos de 3 caracteres só conta nas formas que identificam', () => {
+    const curto = { id: 'x9', nome: 'Oi', ...repositorio('exemplo/go') };
+    for (const texto of ['diga oi', 'go build', 'x9']) expect(citar(texto, curto), texto).toBeUndefined();
+    for (const texto of ['exemplo/go', 'api-base-x9']) expect(citar(texto, curto), texto).toMatch(/projeto/);
+  });
+
+  it('um número depois do nome é um limite', () => {
+    for (const texto of ['pomar2', 'Pomar2Controller', 'pomar-2', 'POMAR2_URL']) expect(citar(texto, { id: 'x9', nome: 'Pomar' }), texto).toMatch(/projeto/);
+  });
+
+  it.each([
+    'ghcr.io/exemplo/x', 'github.com/orgs/exemplo', 'https://raw.githubusercontent.com/exemplo/x/main/a', 'exemplo.github.io', 'https://api.github.com/repos/exemplo/x',
+    'https%3A%2F%2Fgithub.com%2Fexemplo', '%2Fpomar-id', '\\npomar-id', '\\tQuitandaWeb', 'C:\\quitanda',
+  ])('o dono do repositório e o texto com escapes: %s', (texto) => expect(citar(texto)).toMatch(/projeto/));
+
+  it.each(['ghcr.io/outro/x', 'outro-exemplo.github.io', 'github.com/orgs/exemplo-b', '100% de uso', 'um exemplo'])('o que é de outro dono passa: %s', (texto) => {
+    expect(citar(texto)).toBeUndefined();
+  });
+
+  it('o escape não esconde um nome que começa pela letra dele', () => {
+    expect(citar('C:\\nectar', { nome: 'Nectar' })).toMatch(/projeto/);
+  });
+
   it('uma palavra a mais já deixa de ser genérico', () => {
-    expect(citar('a api de pomares', repositorio('exemplo/api-pomares'))).toBeUndefined();
+    expect(citar('a api de pomos', repositorio('exemplo/api-pomares'))).toBeUndefined();
     expect(citar('api pomares', repositorio('exemplo/api-pomares'))).toMatch(/projeto/);
   });
 });

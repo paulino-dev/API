@@ -8,7 +8,14 @@ import { dataEHora } from './inicio-estado.js';
 const TIPOS = { 'como-rodar': 'Como rodar', problema: 'Problema e solução', dica: 'Dica' };
 const NOS_OUTROS = {
   nada: 'Só este projeto usa', atual: 'Em uso em outros projetos', anterior: 'Em uso em outros projetos, numa versão anterior',
-  retida: 'Não vai aos outros projetos: a versão liberada cita este projeto pelo nome, pelo repositório ou pelo identificador. Corrija-a',
+  retida: 'Não vai aos outros projetos',
+};
+/** O que faz a retida voltar aos outros projetos. */
+const SAIDAS = {
+  apagar: 'O assunto cita este projeto e não pode ser mudado. Apague-a: o agente pode anotar de novo com outro assunto.',
+  corrigir: 'Ela cita este projeto. Corrija-a, e ela volta aos outros.',
+  liberar: 'A versão liberada cita este projeto; a versão atual, não. Leia-a e toque em "Usar em outros projetos".',
+  'corrigir-e-liberar': 'Tanto a versão liberada como a atual citam este projeto. Corrija-a e depois toque em "Usar em outros projetos".',
 };
 const POR_VEZ = 50; // o mesmo da plataforma
 const CORRIGIDA = 'Corrigida pelo administrador';
@@ -32,7 +39,9 @@ export function montarProduto(anotacoes) {
 
 export function montarTecnico(anotacoes) {
   return anotacoes.map((anotacao) => {
-    const { id, projetoNome, assunto, tipo, tecnologias, corrigida, proposta, nosOutros, liberada } = anotacao;
+    const { id, projetoNome, assunto, tipo, tecnologias, corrigida, proposta, nosOutros, liberada, saida } = anotacao;
+    const podeLiberar = ['nada', 'anterior'].includes(nosOutros) || saida === 'liberar';
+    const daAnotacao = acoesDa(anotacao).filter((acao) => saida !== 'apagar' || acao === 'apagarAnotacao'); // o filtro recusaria as outras
     return {
       ...ITEM, id, projetoNome, estado: { nada: 'inativo', retida: 'falhou' }[nosOutros] ?? 'ativo', titulo: assunto,
       situacao: juntos([NOS_OUTROS[nosOutros], corrigida && CORRIGIDA]),
@@ -42,7 +51,8 @@ export function montarTecnico(anotacoes) {
         proposta && `O agente propõe outro texto (${origem(proposta)}), para ${nomesDas(proposta.tecnologias)}.\n${passos(proposta)}`,
       ].filter(Boolean),
       linhas: [`${TIPOS[tipo]} · ${nomesDas(tecnologias)}`, ...linhasDa(anotacao)],
-      acoes: [...(nosOutros === 'atual' ? [] : ['liberarAnotacao']), ...acoesDa(anotacao)],
+      avisos: saida ? [SAIDAS[saida]] : [],
+      acoes: [...(podeLiberar ? ['liberarAnotacao'] : []), ...daAnotacao],
     };
   });
 }
@@ -77,6 +87,14 @@ export function criarConhecimento({ elementos, agir, confirmar, abrirFormulario,
     return `admin/conhecimento${escolhidos.length > 0 ? `?${new URLSearchParams(escolhidos)}` : ''}`;
   }
 
+  function desenharLimites({ noLimite, maximo }) {
+    for (const [lista, nomes] of [['conhecimento', noLimite.produto], ['tecnico', noLimite.tecnico]]) {
+      const aviso = elementos[`limite-${lista}`];
+      aviso.hidden = nomes.length === 0;
+      escrever(aviso, nomes.length === 0 ? '' : `Já no máximo de ${maximo} anotações nesta lista: ${nomes.join(', ')}. As que existem continuam sendo atualizadas, mas nenhuma nova entra até você apagar alguma.`);
+    }
+  }
+
   function desenharFiltros({ projetos, tecnologias }) {
     preencher('projeto', 'Todos os projetos', projetos.map(({ id, nome }) => [id, nome]));
     preencher('tecnologia', 'Todas as tecnologias', tecnologias.map((nome) => [nome, nome]));
@@ -100,7 +118,7 @@ export function criarConhecimento({ elementos, agir, confirmar, abrirFormulario,
     const campos = tipo ? ['tecnologias', 'funcionou', 'naoFuncionou'] : ['texto'];
     elementos['anotacao-area-do-produto'].hidden = Boolean(tipo);
     elementos['anotacao-area-tecnica'].hidden = !tipo;
-    const vaiAosOutros = anotacao.nosOutros === 'atual' || (anotacao.nosOutros === 'retida' && !anotacao.liberada);
+    const vaiAosOutros = anotacao.nosOutros === 'atual' || anotacao.saida === 'corrigir';
     escrever(elementos['anotacao-dica'], vaiAosOutros ? 'A correção vale também para os outros projetos.' : '');
     const antes = tipo ? {
       tecnologias: anotacao.tecnologias.map(emLinha).join('\n'), funcionou: anotacao.funcionou, naoFuncionou: anotacao.naoFuncionou ?? '',
@@ -151,6 +169,7 @@ export function criarConhecimento({ elementos, agir, confirmar, abrirFormulario,
       quantas = { ...quantas, [lista]: (quantas[lista] ?? POR_VEZ) + POR_VEZ };
     },
     desenharFiltros,
+    desenharLimites,
     /** O que dizer de cada lista vazia. */
     seVazia: () => {
       const texto = (filtrada) => (filtrada ? 'Nenhuma anotação com este filtro.' : 'Nenhuma anotação ainda.');

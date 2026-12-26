@@ -142,6 +142,7 @@ function desenhar() {
   } else if (aba === 'conhecimento') {
     const { produto, tecnico } = conhecimento.seVazia();
     conhecimento.desenharFiltros(atual);
+    conhecimento.desenharLimites(atual);
     desenharLista('conhecimento', montarProduto(atual.produto), atual.produto, produto);
     desenharLista('tecnico', montarTecnico(atual.tecnico), atual.tecnico, tecnico);
     elementos['mais-conhecimento'].hidden = !atual.haMais.produto;

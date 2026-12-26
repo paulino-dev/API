@@ -144,6 +144,8 @@ describe('receber', () => {
     expect(recusadas).toEqual([{ n: 2, motivo: expect.stringMatching(/200 anotações/) }]);
     expect((await conhecimento.doProduto('pomar')).find(({ assunto }) => assunto === 'assunto 7')!.texto).toBe('novo');
     expect(await receber(daSala('horta'), produto(1, 'a'))).toEqual([]);
+    expect(await tudo()).toMatchObject({ noLimite: { produto: ['Pomar Azul'], tecnico: [] }, maximo: 200 });
+    expect((await conhecimento.listar({ projetoId: 'horta' })).noLimite.produto).toEqual([]);
   });
 
   it('se a gravação falha no meio, o cursor não anda', async () => {
@@ -210,6 +212,24 @@ describe('entre projetos', () => {
     expect(guardada).not.toHaveProperty('liberada');
     await conhecimento.corrigir(guardada.id, { funcionou: 'Rode.' });
     expect([await paraOutro(), (await unico() as { nosOutros?: string }).nosOutros]).toEqual([['Rode.'], 'atual']);
+  });
+
+  it('a retida diz o que a solta: apagar, corrigir, liberar a atual, ou corrigir e liberar', async () => {
+    const VELHA = 'Abra a Vitrine.';
+    await receber(doPreparo(), tecnico(1, 'Vitrine', 'x'), tecnico(2, 'b', VELHA), tecnico(3, 'c', VELHA), tecnico(4, 'd', VELHA), tecnico(5, 'e', 'x'));
+    await receber(daSala(), tecnico(1, 'c', 'limpa'), tecnico(2, 'd', 'a outra Vitrine'));
+    await projetos.alterar('pomar', { nome: 'Vitrine' });
+    const ler = async () => Object.fromEntries((await tudo()).tecnico.map((linha) => [linha.assunto, linha]));
+    const lidas = await ler();
+    expect(Object.values(lidas).map(({ assunto, nosOutros, saida }) => [assunto, nosOutros, saida])).toEqual([
+      ['b', 'retida', 'corrigir'], ['c', 'retida', 'liberar'], ['d', 'retida', 'corrigir-e-liberar'], ['e', 'atual', undefined], ['Vitrine', 'retida', 'apagar'],
+    ]);
+    await expect(conhecimento.corrigir(lidas.Vitrine!.id, { funcionou: 'y' })).rejects.toMatchObject({ status: 400 });
+    await conhecimento.corrigir(lidas.b!.id, { funcionou: 'y' });
+    await conhecimento.liberar(lidas.c!.id);
+    await conhecimento.corrigir(lidas.d!.id, { funcionou: 'z' });
+    expect((await ler()).d).toMatchObject({ nosOutros: 'retida', saida: 'liberar' });
+    expect((await paraOutro()).sort()).toEqual(['limpa', 'x', 'y']);
   });
 
   it('a entrega também acha o nome novo dentro de um identificador', async () => {

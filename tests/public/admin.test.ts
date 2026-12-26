@@ -43,7 +43,7 @@ async function abrir(aba: string, mudar: Record<string, any> = {}, respostas: Re
     'GET admin/usuarios': () => ({ dados: { usuarios: dados.usuarios, projetos: dados.projetos } }),
     'GET admin/salas': () => ({ dados: { abertas: dados.abertas, encerradas: dados.encerradas, haMais: dados.haMais, semIncus: dados.semIncus } }),
   };
-  const conhecimento = () => ({ dados: { produto: dados.produto, tecnico: dados.tecnico, tecnologias: dados.tecnologias, projetos: dados.projetos, haMais: dados.maisConhecimento ?? { produto: false, tecnico: false } } });
+  const conhecimento = () => ({ dados: { produto: dados.produto, tecnico: dados.tecnico, tecnologias: dados.tecnologias, projetos: dados.projetos, haMais: dados.maisConhecimento ?? { produto: false, tecnico: false }, noLimite: dados.noLimite ?? { produto: [], tecnico: [] }, maximo: 200 } });
   const pagina = montarPagina(lerPublico('admin.html'), (caminho, metodo) => {
     const pedido = `${metodo} ${caminho}`;
     return respostas[pedido] ?? fixas[pedido]?.() ?? (/^GET admin\/conhecimento(\?|$)/.test(pedido) ? conhecimento() : undefined) ?? { status: 204 };
@@ -421,11 +421,28 @@ describe('conhecimento', () => {
     expect(mudancas()[0]![1].tecnologias).toEqual([...tecnologias.slice(0, 2), { nome: 'Node', versao: '24' }]);
   });
 
-  it('a liberada que cita o nome novo do projeto é marcada como retida', async () => {
-    const { linhas, texto, botao, clicar, elemento } = await abrir('conhecimento', { tecnico: [{ ...TECNICA, nosOutros: 'retida' }] });
-    expect(texto(linhas('tecnico')[0]!)).toContain('Não vai aos outros projetos: a versão liberada cita este projeto');
+  it.each([
+    ['apagar', /assunto.*Apague-a/, false, ''], ['corrigir', /Corrija-a/, false, 'A correção vale também para os outros projetos.'],
+    ['liberar', /versão atual.*"Usar em outros projetos"/, true, ''], ['corrigir-e-liberar', /Corrija-a e depois toque em "Usar em outros projetos"/, false, ''],
+  ])('a retida diz como voltar aos outros projetos: %s', async (saida, frase, podeLiberar, dica) => {
+    const liberada = saida.endsWith('liberar') ? { liberada: { tecnologias: [], funcionou: 'velha' } } : {};
+    const { elemento, linhas, texto, botao, clicar } = await abrir('conhecimento', { tecnico: [{ ...TECNICA, nosOutros: 'retida', saida, ...liberada }] });
+    expect(texto(linhas('tecnico')[0]!)).toMatch(/Não vai aos outros projetos/);
+    expect(texto(linhas('tecnico')[0]!)).toMatch(frase);
+    expect(botao('Usar em outros projetos', 0, 'tecnico') !== undefined).toBe(podeLiberar);
+    expect(botao('Corrigir', 0, 'tecnico') !== undefined).toBe(saida !== 'apagar');
+    if (saida === 'apagar') return;
     await clicar(botao('Corrigir', 0, 'tecnico'));
-    expect(elemento('anotacao-dica').textContent).toContain('outros projetos');
+    expect(elemento('anotacao-dica').textContent).toBe(dica);
+  });
+
+  it('diz que projetos chegaram ao máximo de anotações, em cada lista', async () => {
+    const { elemento, dados } = await abrir('conhecimento', { noLimite: { produto: [], tecnico: ['Loja', 'Horta'] } });
+    expect([elemento('limite-conhecimento').hidden, elemento('limite-tecnico').hidden]).toEqual([true, false]);
+    expect(elemento('limite-tecnico').textContent).toMatch(/200 anotações.*Loja, Horta/);
+    dados.noLimite = { produto: [], tecnico: [] };
+    await passar(ATUALIZACAO);
+    expect(elemento('limite-tecnico').hidden).toBe(true);
   });
 
   it('as listas vêm em partes: "Mostrar mais" pede outra, a atualização a mantém, e o filtro recomeça', async () => {

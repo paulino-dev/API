@@ -71,6 +71,8 @@ function problemaDoTexto(qual: string, valor: unknown, limite: number, comLinhas
   if (typeof valor !== 'string' || !valor.trim()) return `${qual} precisa ser um texto, e não pode ficar vazio.`;
   const guardado = emNfc(valor);
   if (guardado.length > limite) return `${qual} passa de ${limite} caracteres.`;
+  // Um só caractere pode virar dezoito, e conferir o texto inteiro travaria a plataforma. Um texto só de letras acentuadas dobra.
+  if (['NFKC', 'NFKD'].some((forma) => valor.normalize(forma).length > 2 * limite)) return `${qual} tem caracteres especiais demais.`;
   const semEmoji = guardado.replace(DE_EMOJI, '');
   if (INVISIVEL.test(comLinhas ? semEmoji.replace(/[\r\n\t]/g, '') : semEmoji)) return `${qual} tem caracteres de controle ou invisíveis.`;
   return undefined;
