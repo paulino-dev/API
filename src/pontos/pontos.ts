@@ -31,13 +31,19 @@ export interface PontoNaAdministracao extends Omit<PontoNaTela, 'situacao'> {
   issue?: { numero: number; endereco?: string };
   atraso?: string;                       // por que a issue ainda não existe
   motivoDasImagens?: string;             // por que elas não estão na issue
-  commits: { commit: string; endereco?: string; desfeito?: true }[]; // sem endereço, o commit não está na branch do GitHub
+  commits: { commit: string; endereco?: string; desfeito?: true; foraDoGithub?: true }[]; // sem nada: não se sabe se ele está lá
   podeDevolver?: true;                   // é certo que não há issue
 }
 export interface ListaNaAdministracao extends Pick<ListaDePontos, 'foraDaLista'> { encerrada: boolean; pontos: PontoNaAdministracao[] }
 
 /** O que não foi enviado: rascunhos e mudanças fora da lista. */
 export interface Pendentes { pontos: number; mudancas: number }
+
+/** Para a administração. `pendentes`: não enviados. `atrasados`: enviados, e ainda sem issue por algum motivo. */
+export interface ContagemDePontos { total: number; pendentes: number; atrasados: number; foraDaLista: number }
+
+/** Até onde a branch da sala foi levada ao GitHub. Sem `commit`, ela ainda não existe lá. */
+export interface NaBranch { commit?: string; pendente: boolean }
 
 /** A mensagem pode ir para a tela. `campo`: ao lado de qual. */
 export class ErroDePonto extends Error {
@@ -140,8 +146,8 @@ export class Pontos {
 
   /** De sala aberta ou encerrada, com o andamento de cada issue. */
   async paraAdministracao(salaId: string): Promise<ListaNaAdministracao> {
-    const [sala] = await this.banco.consultar<{ encerrada: boolean; repositorio: string | null; ponta: string | null; pendente: boolean }>(
-      `SELECT encerrada_em IS NOT NULL AS encerrada, repositorio, branch_commit AS ponta, branch_pendente AS pendente FROM salas WHERE id = $1`, [salaId],
+    const [sala] = await this.banco.consultar<{ encerrada: boolean; repositorio: string | null; commit: string | null; pendente: boolean }>(
+      `SELECT encerrada_em IS NOT NULL AS encerrada, repositorio, branch_commit AS commit, branch_pendente AS pendente FROM salas WHERE id = $1`, [salaId],
     );
     if (!sala) throw salaNaoEncontrada();
     const pontos = await this.banco.consultar<LinhaNaAdministracao>(
@@ -150,9 +156,9 @@ export class Pontos {
     );
     const mudancas = await this.lerMudancas(salaId);
     const endereco = sala.repositorio === null ? undefined : enderecoSePuder(sala.repositorio);
-    const ate = ultimaNaBranch(mudancas, sala);
+    const naBranch = { commit: sala.commit ?? undefined, pendente: sala.pendente };
     return {
-      encerrada: sala.encerrada, pontos: pontos.map((linha) => paraAdministracao(linha, mudancas, ate, endereco)), foraDaLista: await this.lerForaDaLista(salaId),
+      encerrada: sala.encerrada, pontos: pontos.map((linha) => paraAdministracao(linha, mudancas, naBranch, endereco)), foraDaLista: await this.lerForaDaLista(salaId),
     };
   }
 
@@ -238,6 +244,21 @@ export class Pontos {
        ) AS pendentes GROUP BY sala_id`, [salaIds],
     );
     return new Map(linhas.map(({ salaId, ...pendentes }) => [salaId, pendentes]));
+  }
+
+  /** De cada sala, aberta ou encerrada; falta a que não tem ponto nem mudança fora da lista. */
+  async contar(salaIds: string[]): Promise<Map<string, ContagemDePontos>> {
+    if (salaIds.length === 0) return new Map();
+    const linhas = await this.banco.consultar<ContagemDePontos & { salaId: string }>(
+      `SELECT sala_id AS "salaId", count(estado)::int AS total, (count(*) FILTER (WHERE estado = 'rascunho'))::int AS pendentes,
+         (count(*) FILTER (WHERE estado IN ('na-fila', 'criando', 'impossivel') AND atraso IS NOT NULL))::int AS atrasados,
+         (count(*) FILTER (WHERE estado IS NULL))::int AS "foraDaLista"
+       FROM (
+         SELECT sala_id, estado, atraso FROM pontos WHERE sala_id = ANY($1) AND estado <> 'removido'
+         UNION ALL SELECT sala_id, NULL, NULL FROM mudancas AS mudanca WHERE sala_id = ANY($1) AND ${FORA_DA_LISTA}
+       ) AS contados GROUP BY sala_id`, [salaIds],
+    );
+    return new Map(linhas.map(({ salaId, ...contagem }) => [salaId, contagem]));
   }
 
   /** De onde a busca continua, e as mudanças que já se tem; `undefined` se a sala não existe. */
@@ -426,11 +447,16 @@ function paraTela(linha: Linha, mudancas: Mudanca[]): PontoNaTela {
   };
 }
 
-function paraAdministracao(linha: LinhaNaAdministracao, mudancas: Mudanca[], ate: number, repositorio?: string): PontoNaAdministracao {
+function paraAdministracao(linha: LinhaNaAdministracao, mudancas: Mudanca[], naBranch: NaBranch, repositorio?: string): PontoNaAdministracao {
   const { estado, enviadoPor, issue, atraso, motivo_das_imagens: motivoDasImagens, podeDevolver } = linha;
-  const commits = mudancas.filter(({ numero }) => linha.mudancas.includes(numero)).map(({ numero, commit, desfeita }) => ({
-    commit, ...(desfeita ? { desfeito: true as const } : repositorio && numero <= ate && { endereco: `${repositorio}/commit/${commit}` }),
-  }));
+  const ate = ultimaNaBranch(mudancas, naBranch);
+  const pontaConhecida = !naBranch.commit || mudancas.some(({ commit }) => commit === naBranch.commit);
+  const commits = mudancas.filter(({ numero }) => linha.mudancas.includes(numero)).map(({ numero, commit, desfeita }) => {
+    if (desfeita) return { commit, desfeito: true as const };
+    if (!repositorio) return { commit };
+    if (numero <= ate) return { commit, endereco: `${repositorio}/commit/${commit}` };
+    return { commit, ...(pontaConhecida && { foraDoGithub: true as const }) };
+  });
   return {
     ...paraTela(linha, mudancas), situacao: estado, commits,
     ...(enviadoPor !== null && { enviadoPor }), ...(atraso !== null && { atraso }), ...(motivoDasImagens !== null && { motivoDasImagens }),
@@ -439,9 +465,12 @@ function paraAdministracao(linha: LinhaNaAdministracao, mudancas: Mudanca[], ate
   };
 }
 
-/** O histórico da sala é uma linha só: até esta mudança, todas as que valem estão na branch do GitHub, como no texto da issue. */
-function ultimaNaBranch(mudancas: Mudanca[], { ponta, pendente }: { ponta: string | null; pendente: boolean }): number {
-  if (ponta === null) return 0;
+/**
+ * O histórico da sala é uma linha só: até esta mudança, todas as que valem estão na branch do GitHub. Se a ponta dela não é uma
+ * mudança conhecida, nenhuma é certa enquanto houver envio pendente.
+ */
+export function ultimaNaBranch(mudancas: Pick<Mudanca, 'numero' | 'commit'>[], { commit: ponta, pendente }: NaBranch): number {
+  if (!ponta) return 0;
   return mudancas.find(({ commit }) => commit === ponta)?.numero ?? (pendente ? 0 : Infinity);
 }
 

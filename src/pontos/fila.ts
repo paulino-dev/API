@@ -7,7 +7,7 @@ import { resumirFalha } from '../salas/configuracao-da-sala.js';
 import type { Espelho } from '../salas/espelho.js';
 import { problemaDosTextos, type TelaGuardada } from './filtro.js';
 import { arquivoDaImagem, type QualImagem } from './imagens.js';
-import { imagensDe, VOLTAR_A_RASCUNHO } from './pontos.js';
+import { imagensDe, ultimaNaBranch, VOLTAR_A_RASCUNHO, type NaBranch } from './pontos.js';
 import { marcaDoPonto, montarIssue, type PontoParaIssue } from './texto-da-issue.js';
 
 export interface DependenciasDaFila {
@@ -61,7 +61,6 @@ interface Ponto {
 }
 type ImagemDaIssue = Pick<QualImagem, 'mudanca' | 'tela'> & { nome: NomeDaImagem };
 interface Acesso { repositorio: string; chave: string; segredos: string[] }
-interface NaBranch { commit?: string; pendente: boolean }
 interface Conteudo extends Pick<PontoParaIssue, 'titulo' | 'descricao' | 'frase' | 'quemAbriu'> {
   fraseDe: string | null;
   tela: string | null;
@@ -269,7 +268,13 @@ export class FilaDeIssues {
       if (conhecida !== undefined) return await this.concluir(ponto, conhecida);
       const acesso = await this.acessoDo(ponto);
       // `tentado_em` fica: é o que diz que a issue pode existir.
-      if (!acesso) return void await this.mudar(ponto, `estado = 'impossivel', atraso = $3`, [talvezExista ? TALVEZ_NO_ANTERIOR : OUTRO_REPOSITORIO]);
+      if (!acesso) {
+        const motivo = talvezExista ? TALVEZ_NO_ANTERIOR : OUTRO_REPOSITORIO;
+        if (await this.mudar(ponto, `estado = 'impossivel', atraso = $3`, [motivo])) {
+          console.error('O ponto %d da sala %s não pôde ser enviado: %s', ponto.numero, ponto.salaId, motivo);
+        }
+        return;
+      }
       const { repositorio, chave } = acesso;
       if (talvezExista) {
         const achada = await this.d.github.procurar(repositorio, chave, marcaDoPonto(ponto.id), ponto.enviadoEm);
@@ -490,13 +495,12 @@ export class FilaDeIssues {
   }
 }
 
-/** O histórico da sala é uma linha só: até a mudança que está na ponta da branch, todas as que valem já foram enviadas. */
-function codigoDe(ligadas: number[], mudancas: Mudanca[], { commit, pendente }: NaBranch, salaId: string, permissao: Permissao | null): PontoParaIssue['codigo'] {
+function codigoDe(ligadas: number[], mudancas: Mudanca[], naBranch: NaBranch, salaId: string, permissao: Permissao | null): PontoParaIssue['codigo'] {
   if (ligadas.length === 0) return 'sem-mudanca';
   const conhecidas = mudancas.filter(({ numero }) => ligadas.includes(numero));
   // A que não se conhece pode valer: sem saber, não se diz que tudo foi desfeito.
   if (conhecidas.length === ligadas.length && conhecidas.every(({ desfeita }) => desfeita)) return 'desfeito';
-  if (!commit) return permissao === 'so-le' ? 'so-le' : { commits: [] };
-  const ponta = mudancas.find((mudanca) => mudanca.commit === commit)?.numero ?? (pendente ? 0 : Infinity);
-  return { commits: conhecidas.filter(({ numero, desfeita }) => !desfeita && numero <= ponta).map((mudanca) => mudanca.commit), branch: `sala/${salaId}` };
+  if (!naBranch.commit) return permissao === 'so-le' ? 'so-le' : { commits: [] };
+  const ate = ultimaNaBranch(mudancas, naBranch);
+  return { commits: conhecidas.filter(({ numero, desfeita }) => !desfeita && numero <= ate).map((mudanca) => mudanca.commit), branch: `sala/${salaId}` };
 }

@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buffer } from 'node:stream/consumers';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { abrirBanco, type Banco } from '../../src/banco/banco.js';
 import { Chat } from '../../src/chat/chat.js';
 import { ClienteDoAgente } from '../../src/chat/cliente-do-agente.js';
@@ -857,7 +857,7 @@ describe('pontos', () => {
       numero: 1, titulo: 'Ponto 1', descricao: 'O que muda.', frase: 'preciso disso', tela: '/clientes', simulado: 'o envio',
       situacao: 'enviado', desfeito: 'parte', enviadoEm: '2026-12-26T12:00:00.000Z', enviadoPor: 'Bia',
       antes: { mudanca: 1, tela: 0 }, depois: { mudanca: 1, tela: 0 }, issue: { numero: 12, endereco: `${GITHUB}/issues/12` }, motivoDasImagens: 'O GitHub não aceitou.',
-      commits: [{ commit: commit(1), endereco: `${GITHUB}/commit/${commit(1)}` }, { commit: commit(2), desfeito: true }, { commit: commit(3) }],
+      commits: [{ commit: commit(1), endereco: `${GITHUB}/commit/${commit(1)}` }, { commit: commit(2), desfeito: true }, { commit: commit(3), foraDoGithub: true }],
     });
     const resumo = lista.pontos.slice(1).map(({ situacao, atraso, podeDevolver }: Record<string, unknown>) => [situacao, atraso, podeDevolver]);
     expect(resumo).toEqual([
@@ -876,6 +876,17 @@ describe('pontos', () => {
       const { pontos: [primeiro] } = await listar();
       expect([primeiro.issue, primeiro.commits[0]]).toEqual([{ numero: 12 }, { commit: commit(1) }]);
     }
+  });
+
+  it('só diz que o commit está fora do GitHub quando sabe até onde a branch vai', async () => {
+    const { listar } = await comPontos();
+    const terceiro = async (ponta: string | null, pendente: boolean) => {
+      await banco.consultar('UPDATE salas SET branch_commit = $1, branch_pendente = $2', [ponta, pendente]);
+      return (await listar()).pontos[0].commits[2];
+    };
+    expect(await terceiro(null, true)).toEqual({ commit: commit(3), foraDoGithub: true });
+    expect(await terceiro('f'.repeat(40), true)).toEqual({ commit: commit(3) });
+    expect(await terceiro('f'.repeat(40), false)).toEqual({ commit: commit(3), endereco: `${GITHUB}/commit/${commit(3)}` });
   });
 
   it('retirar devolve a rascunho e avisa quem está na sala, também o que é certo que não tem issue e na encerrada', async () => {
@@ -916,7 +927,7 @@ describe('pontos', () => {
     await pontos.remover(A, 5, (await pontos.daSala(A)).revisao);
     await mudar(1, `estado = 'rascunho'`);
     await mudar(2, `atraso = 'A chave não pode criar issues.'`);
-    const contagem = { total: 4, pendentes: 1, atrasados: 1 };
+    const contagem = { total: 4, pendentes: 1, atrasados: 1, foraDaLista: 1 };
     const { abertas } = (await pedir('GET', 'salas')).dados;
     const de = (salas: { id: string }[], id: string) => salas.find((sala) => sala.id === id);
     expect(de(abertas, A)).toMatchObject({ pontos: contagem });
@@ -927,8 +938,26 @@ describe('pontos', () => {
     expect(de(encerradas, B)).not.toHaveProperty('pontos');
   });
 
-  it('o cliente não recebe a contagem na lista dele', async () => {
+  it('a sala só com mudanças fora da lista também é contada, aberta ou encerrada, nas duas partes da lista', async () => {
+    const { pedir, pontos } = await comPontos();
+    await pontos.receber(B, [mudanca(1, 1), mudanca(2, 2), desfeita(3, 2)]);
+    const contagem = { total: 0, pendentes: 0, atrasados: 0, foraDaLista: 1 };
+    const de = (salas: { id: string }[]) => salas.find(({ id }) => id === B);
+    expect(de((await pedir('GET', 'salas')).dados.abertas)).toMatchObject({ pontos: contagem });
+    await banco.consultar(`UPDATE salas SET encerrada_em = now() - CASE WHEN id = $1 THEN interval '1 hour' ELSE interval '0' END`, [B]);
+    expect(de((await pedir('GET', 'salas')).dados.encerradas)).toMatchObject({ pontos: contagem });
+    expect(de((await pedir('GET', `salas?antes=${A}`)).dados.encerradas)).toMatchObject({ pontos: contagem });
+  });
+
+  it('o cliente não recebe a contagem na lista dele, nem ela é feita', async () => {
     const { pedir } = await comPontos();
+    const consultar = vi.spyOn(banco, 'consultar');
+    onTestFinished(() => consultar.mockRestore());
+    const contagens = () => consultar.mock.calls.filter(([sql]) => sql.includes('atrasados')).length;
+    await pedir('GET', '/_plataforma/api/salas', undefined, { cookie: cookieDaBia });
+    expect(contagens()).toBe(0);
+    await pedir('GET', 'salas');
+    expect(contagens()).toBeGreaterThan(0);
     const { salas } = (await pedir('GET', '/_plataforma/api/salas', undefined, { cookie: cookieDaBia })).dados;
     expect(salas).toHaveLength(2);
     for (const sala of salas) expect(sala).not.toHaveProperty('pontos');

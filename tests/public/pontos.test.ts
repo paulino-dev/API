@@ -143,6 +143,11 @@ it('o que mudou sem deixar marca na lista é dito no próprio aviso, e se acumul
   await mudar({ foraDaLista: [fora(7), fora(8)] });
   expect(aviso()).toBe(`${PEDIDO} Saiu da lista: Ponto 2. Fora da lista: Mudança 8.`);
   elemento('ja-conferi').emitir('click');
+  await mudar({ pontos: [ponto(1), ponto(3)], foraDaLista: [fora(7), fora(8), fora(9)] });
+  expect(aviso()).toBe(`${PEDIDO} Fora da lista: Mudança 9.`); // a marca do ponto não diz isso
+  await mudar({ pontos: [ponto(1, { titulo: 'Outro' }), ponto(3)], foraDaLista: [fora(7), fora(8)] });
+  expect(aviso()).toBe(`${PEDIDO} Fora da lista: Mudança 9. Saiu das mudanças fora da lista: Mudança 9.`);
+  elemento('ja-conferi').emitir('click');
   await mudar({ foraDaLista: [fora(8)] });
   expect(aviso()).toBe(`${PEDIDO} Saiu das mudanças fora da lista: Mudança 7.`);
   expect(elemento('novidades-da-revisao').textContent).toBe(aviso());

@@ -108,12 +108,12 @@ export function criarPontos({ trabalhando, aoMudar }) {
   function receberMudanca(antes) {
     if (!antes) return;
     const deOutro = aConferir(antes, lista, minha);
-    const daPessoa = Boolean(minha);
+    const daPessoa = minha;
     minha = undefined;
     const pedeConferencia = Boolean(deOutro) && revisao.open && podeMexer();
     if (pedeConferencia) {
       conferencia = new Map([...(conferencia ?? []), ...[...deOutro].filter(([numero]) => conferencia?.get(numero) !== 'novo')]);
-      semMarcas = [...new Set([...semMarcas, semMarca(antes, lista, deOutro)])].filter(Boolean);
+      semMarcas = [...new Set([...semMarcas, semMarca(antes, lista, deOutro, daPessoa)])].filter(Boolean);
       pergunta.close(''); // era sobre a lista de antes
     }
     const novidade = daPessoa && !deOutro ? '' : novidades(antes, lista); // do que a própria pessoa fez, a tela já diz

@@ -19,7 +19,6 @@ import { ErroDeAcesso, ErroDeTeto, SALA_NAO_ENCONTRADA, type SalaAberta, type Sa
 import { ErroDeProtecao, ErroDeUsuario, ErroDeUsuarioInexistente, type Usuario, type Usuarios } from '../usuarios/usuarios.js';
 import { ROTAS_DO_CONHECIMENTO } from './conhecimento.js';
 import { ROTAS_DO_PREPARO } from './preparo.js';
-import { pendencias } from './salas.js';
 import type { Acesso } from './sessao.js';
 
 export interface DependenciasDaAdministracao {
@@ -28,7 +27,7 @@ export interface DependenciasDaAdministracao {
   usuarios: Usuarios;
   conhecimento: Conhecimento;
   preparos: Pick<Preparos, 'pedir' | 'responder' | 'cancelar' | 'situacoes' | 'gastoPorProjeto' | 'limites'>;
-  pontos: Pick<Pontos, 'pendentes' | 'paraAdministracao' | 'cancelar'>;
+  pontos: Pick<Pontos, 'contar' | 'paraAdministracao' | 'cancelar'>;
   chat: Pick<Chat, 'lerGuardada' | 'avisarPontos'>;
   limite: LimiteDeTentativas;
   acesso: Acesso;
@@ -143,16 +142,15 @@ export const ROTAS_DA_ADMINISTRACAO: Record<string, Record<string, Tratar>> = {
       if (antes !== null) {
         if (!eIdDeSala(antes)) return recusa(400, '`antes` deve ser o id de uma sala.');
         const { salas: encerradas, haMais } = await salas.encerradas(antes);
-        return { dados: { encerradas, haMais } };
+        return { dados: { encerradas: await comPontos(encerradas, pontos), haMais } };
       }
       const { salas: abertas, semIncus } = await salas.abertas(); // antes: a consulta ao Incus encerra as que sumiram
       const { salas: encerradas, haMais } = await salas.encerradas();
-      const pendentes = await pontos.pendentes(abertas.map(({ id }) => id));
       return {
         dados: {
-          abertas: abertas.map((sala) => ({ ...paraTela(sala, usuario, porQueNaoGuardou(sala.id)), ...pendencias(pendentes, sala.id) })),
+          abertas: await comPontos(abertas.map((sala) => paraTela(sala, usuario, porQueNaoGuardou(sala.id))), pontos),
           semIncus,
-          encerradas,
+          encerradas: await comPontos(encerradas, pontos),
           haMais,
         },
       };
@@ -285,14 +283,20 @@ async function conferirSenhaAtual({ usuarios, limite, acesso }: DependenciasDaAd
   return tentativa.resultado ? undefined : naoConfere;
 }
 
+/** Junta a cada sala a contagem dela; falta na que não tem ponto nem mudança fora da lista. */
+async function comPontos<T extends { id: string }>(salas: T[], pontos: Pick<Pontos, 'contar'>) {
+  const contagens = await pontos.contar(salas.map(({ id }) => id));
+  return salas.map((sala) => ({ ...sala, ...(contagens.has(sala.id) && { pontos: contagens.get(sala.id) }) }));
+}
+
 /** Campo a campo, como na lista do cliente. O que for `undefined` não vai na resposta. */
 function paraTela(sala: SalaAberta, usuario: Usuario, naoGuardou: string | undefined) {
   const { id, projetoId, projetoNome, donoId, donoNome, estado, branch, commit, motivoDaFalha, criadaEm, usadaEm, tetoUsd, gastoUsd } = sala;
-  const { branchNoGithub, atrasoDaBranch, pontos } = sala;
+  const { branchNoGithub, atrasoDaBranch } = sala;
   return {
     id, projetoId, projetoNome, donoNome, minha: donoId === usuario.id, estado, branch, commit, motivoDaFalha, criadaEm, usadaEm, tetoUsd, gastoUsd,
     ...(donoId === undefined && { semDono: true }),
-    naoGuardou, branchNoGithub, atrasoDaBranch, pontos,
+    naoGuardou, branchNoGithub, atrasoDaBranch,
   };
 }
 

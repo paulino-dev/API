@@ -49,7 +49,7 @@ const ACOES = {
   entrar: { rotulo: 'Entrar', endereco: ({ id }) => enderecoDaSala(id) },
   aumentarTeto: { rotulo: 'Aumentar teto', agir: abrirTeto },
   conversa: { rotulo: 'Conversa', agir: abrirConversa },
-  pontos: { rotulo: ({ pontos }) => `Pontos (${pontos.total})`, agir: pontosDaSala.abrir },
+  pontos: { rotulo: ({ pontos: { total, foraDaLista } }) => (total > 0 ? `Pontos (${total})` : `Mudanças fora da lista (${foraDaLista})`), agir: pontosDaSala.abrir },
   verBranch: { rotulo: 'Branch no GitHub', endereco: ({ branchNoGithub }) => branchNoGithub, outraAba: true },
   encerrar: { rotulo: 'Encerrar', agir: confirmarEncerramento },
 };

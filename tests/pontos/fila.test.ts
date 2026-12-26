@@ -1,4 +1,5 @@
 import { rmSync } from 'node:fs';
+import { format } from 'node:util';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OperacaoDePonto } from '../../agente/src/protocolo.ts';
 import { abrirBanco, type Banco } from '../../src/banco/banco.js';
@@ -699,6 +700,7 @@ describe('o repositório', () => {
     await fila.iniciar();
     await quieto();
     expect(await situacao()).toMatchObject({ estado: 'impossivel', atraso: expect.stringContaining('repositório') });
+    expect(registro.mock.calls.map((partes: unknown[]) => format(...partes))).toContainEqual(expect.stringMatching(`^O ponto 1 da sala ${SALA} não pôde ser enviado: O repositório do projeto mudou`));
     expect(avisar).toHaveBeenCalledWith(SALA);
     expect(github.criar).not.toHaveBeenCalled();
   });

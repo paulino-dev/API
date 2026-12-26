@@ -271,10 +271,13 @@ describe('a imagem', () => {
 
 it('a lista de salas diz quantos pontos não foram enviados, na tela inicial e na administração', async () => {
   const { pedir, agir } = await subir();
-  const quantos = async () => [(await pedir('GET', 'salas')).dados.salas[0], (await pedir('GET', 'admin/salas', undefined, 'equipe')).dados.abertas[0]]
-    .map(({ pontosPendentes, mudancasForaDaLista }) => [pontosPendentes, mudancasForaDaLista]);
+  const quantos = async () => {
+    const [daBia] = (await pedir('GET', 'salas')).dados.salas;
+    const { pendentes, foraDaLista } = (await pedir('GET', 'admin/salas', undefined, 'equipe')).dados.abertas[0].pontos;
+    return [[daBia.pontosPendentes, daBia.mudancasForaDaLista], [pendentes, foraDaLista]];
+  };
   expect(await quantos()).toEqual([[2, 1], [2, 1]]);
   await agir('incluir', { mudanca: 2, revisao: await daVez() });
   await agir('enviar', { numeros: [1, 2, 3], revisao: await daVez() });
-  expect(await quantos()).toEqual([[undefined, undefined], [undefined, undefined]]);
+  expect(await quantos()).toEqual([[undefined, undefined], [0, 0]]);
 });

@@ -3,11 +3,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type { OperacaoDePonto } from '../../agente/src/protocolo.ts';
 import { lerPontosDoPedido } from '../../agente/src/pontos.ts';
 import { abrirBanco, type Banco } from '../../src/banco/banco.js';
-import { ErroDePonto, Pontos } from '../../src/pontos/pontos.js';
+import { ErroDePonto, Pontos, ultimaNaBranch } from '../../src/pontos/pontos.js';
 import { criarEsquemaDeTeste, type EsquemaDeTeste } from '../apoio/banco-de-teste.js';
 import { CHAVES_INVENTADAS } from '../apoio/chaves-inventadas.js';
 import { criarRaizDeTeste } from '../apoio/projeto-de-teste.js';
-import { criarSala, desfeita, mudanca, registrar, SALA, tela } from '../apoio/sala-com-pontos.js';
+import { commit, criarSala, desfeita, mudanca, registrar, SALA, tela } from '../apoio/sala-com-pontos.js';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
@@ -412,4 +412,13 @@ it('`pendentes` conta os rascunhos e as mudanças fora da lista', async () => {
   await enviar(2);
   expect(await pontos.pendentes([SALA, 'ffffffff'])).toEqual(new Map([[SALA, { pontos: 1, mudancas: 1 }]]));
   expect(await pontos.pendentes([])).toEqual(new Map());
+});
+
+it('até onde a branch do GitHub vai: sem conhecer a ponta, nada se ela está atrasada, e tudo se está em dia', () => {
+  const mudancas = [1, 2, 3].map((numero) => ({ numero, commit: commit(numero) }));
+  const [conhecida, outra] = [commit(2), 'f'.repeat(40)];
+  const ate = (ponta: string | undefined, pendente: boolean) => ultimaNaBranch(mudancas, { commit: ponta, pendente });
+  expect([ate(conhecida, true), ate(conhecida, false)]).toEqual([2, 2]);
+  expect([ate(outra, true), ate(outra, false)]).toEqual([0, Infinity]);
+  expect([ate(undefined, true), ate(undefined, false)]).toEqual([0, 0]); // ainda não há branch
 });

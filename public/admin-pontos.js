@@ -64,7 +64,7 @@ export function criarPontosDaSala({ elementos, pedir, confirmar, consultar }) {
     try {
       await pedir('POST', `admin/salas/${esta.sala.id}/pontos/${numero}/retirada`, {});
     } catch (erro) {
-      falha = motivoDaFalha(erro);
+      falha = `Não foi possível devolver “${titulo}”: ${motivoDaFalha(erro)}`;
     }
     const semLista = await buscar(esta); // também depois da recusa: a situação pode ser outra
     esta.devolvendo = false;
@@ -135,9 +135,9 @@ export function criarPontosDaSala({ elementos, pedir, confirmar, consultar }) {
 const efeito = ({ encerrada }) => (encerrada ? `${EFEITO} ${NA_ENCERRADA}` : EFEITO);
 const legenda = ({ length }) => Object.assign(criar('span'), { textContent: length === 1 ? 'Commit:' : 'Commits:' });
 
-function criarCommit({ commit, endereco, desfeito }) {
+function criarCommit({ commit, endereco, desfeito, foraDoGithub }) {
   const curto = commit.slice(0, 7);
-  return criarLink(desfeito ? `${curto} (desfeito)` : endereco ? curto : `${curto} (fora do GitHub)`, endereco);
+  return criarLink(`${curto}${desfeito ? ' (desfeito)' : foraDoGithub ? ' (fora do GitHub)' : ''}`, endereco);
 }
 
 /** Sem um endereço do GitHub, só o texto. */

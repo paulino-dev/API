@@ -165,7 +165,7 @@ export function nomeDaSala({ projetoNome, donoNome, minha, semDono }) {
 }
 
 const dosPontos = ({ pontos }) => (pontos ? ['pontos'] : []);
-const naoEnviados = ({ pontos }) => avisoDePendencias({ pontos: pontos?.pendentes });
+const naoEnviados = ({ pontos }) => avisoDePendencias({ pontos: pontos?.pendentes, mudancas: pontos?.foraDaLista });
 const semIssue = ({ pontos }) => pontos?.atrasados > 0
   && `${contarPontos(pontos.atrasados)} ${pontos.atrasados === 1 ? 'enviado ainda não virou' : 'enviados ainda não viraram'} issue. O motivo está em "Pontos".`;
 const daBranch = ({ branchNoGithub }) => (branchNoGithub ? ['verBranch'] : []);
@@ -175,13 +175,13 @@ const gastoETeto = ({ gastoUsd, tetoUsd }) => `${emDolares(gastoUsd)} de ${emDol
 const versao = ({ id, branch, commit }) => juntos([branch && `branch ${branch}`, commit?.slice(0, 7), `sala ${id}`]);
 
 export function perguntaDoEncerramento(sala) {
-  const { projetoNome, donoNome, minha, semDono, naoGuardou, pontosPendentes: pontos, mudancasForaDaLista: mudancas } = sala;
+  const { projetoNome, donoNome, minha, semDono, naoGuardou } = sala;
   const alteracoes = naoGuardou
     ? 'As alterações do código não puderam ser guardadas da última vez, e podem se perder.'
     : 'A plataforma tenta guardar as alterações do código antes.';
   return {
     titulo: `Encerrar a ${semDono ? 'sala sem dono' : minha ? 'sua sala' : `sala de ${donoNome}`}?`,
-    texto: `É a sala ${sala.id}, do projeto ${projetoNome}. Ela sai do ar para quem a usa, e não é possível desfazer. ${[alteracoes, avisoDePendencias({ pontos, mudancas })].filter(Boolean).join(' ')}`,
+    texto: `É a sala ${sala.id}, do projeto ${projetoNome}. Ela sai do ar para quem a usa, e não é possível desfazer. ${[alteracoes, naoEnviados(sala)].filter(Boolean).join(' ')}`,
   };
 }
 

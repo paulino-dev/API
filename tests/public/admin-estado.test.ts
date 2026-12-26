@@ -205,12 +205,14 @@ describe('salas', () => {
     const encerrada = (campos: object) => montarEncerradas([{ ...sala, encerradaEm: '2026-12-25T11:30:00Z', ...campos }])[0]!;
     for (const montarUma of [montar, encerrada]) {
       expect(montarUma({}).acoes).not.toContain('pontos');
-      const emDia = montarUma({ pontos: { total: 3, pendentes: 0, atrasados: 0 } });
+      const emDia = montarUma({ pontos: { total: 3, pendentes: 0, atrasados: 0, foraDaLista: 0 } });
       expect([emDia.acoes.includes('pontos'), emDia.avisos, emDia.linhas.length]).toEqual([true, [], montarUma({}).linhas.length]);
-      const item = montarUma({ pontos: { total: 3, pendentes: 1, atrasados: 2 } });
-      expect(item.linhas).toContain('Há 1 ponto não enviado.');
+      const item = montarUma({ pontos: { total: 3, pendentes: 1, atrasados: 2, foraDaLista: 2 } });
+      expect(item.linhas).toContain('Há 1 ponto não enviado e 2 mudanças fora da lista.');
+      const semPontos = montarUma({ pontos: { total: 0, pendentes: 0, atrasados: 0, foraDaLista: 1 } });
+      expect([semPontos.acoes.includes('pontos'), semPontos.linhas.at(-1), semPontos.avisos]).toEqual([true, 'Há 1 mudança fora da lista.', []]);
       expect(item.avisos).toEqual(['2 pontos enviados ainda não viraram issue. O motivo está em "Pontos".']);
-      expect(montarUma({ pontos: { total: 3, pendentes: 0, atrasados: 1 } }).avisos).toEqual(['1 ponto enviado ainda não virou issue. O motivo está em "Pontos".']);
+      expect(montarUma({ pontos: { total: 3, pendentes: 0, atrasados: 1, foraDaLista: 0 } }).avisos).toEqual(['1 ponto enviado ainda não virou issue. O motivo está em "Pontos".']);
     }
   });
 
@@ -223,7 +225,7 @@ describe('salas', () => {
   });
 
   it('a pergunta do encerramento diz quantos pontos não foram enviados', () => {
-    expect(perguntaDoEncerramento({ ...sala, pontosPendentes: 2, mudancasForaDaLista: 1 }).texto).toMatch(/ Há 2 pontos não enviados e 1 mudança fora da lista\.$/);
+    expect(perguntaDoEncerramento({ ...sala, pontos: { total: 3, pendentes: 2, atrasados: 0, foraDaLista: 1 } }).texto).toMatch(/ Há 2 pontos não enviados e 1 mudança fora da lista\.$/);
     expect(perguntaDoEncerramento(sala).texto).not.toContain('ponto');
   });
 

@@ -710,14 +710,24 @@ describe('os pontos de uma sala', () => {
     expect(botao('Pontos (3)')).toBe(este);
   });
 
+  it.each([false, true])('a sala só com mudanças fora da lista abre o diálogo com elas (encerrada: %s)', async (encerrada) => {
+    const so = { ...SALA, encerradaEm: '2026-12-26T13:00:00Z', pontos: { total: 0, pendentes: 0, atrasados: 0, foraDaLista: 2 } };
+    const { botao, clicar, elemento } = await abrir('salas', encerrada ? { abertas: [], encerradas: [so] } : { abertas: [so] }, {
+      [LISTA]: { dados: { encerrada, pontos: [], foraDaLista: [{ mudanca: 1, resumo: 'Menu azul' }, { mudanca: 2, resumo: 'Rodapé' }] } },
+    });
+    await clicar(botao('Mudanças fora da lista (2)', 0, encerrada ? 'encerradas' : 'salas'));
+    expect([elemento('pontos-da-sala').open, elemento('pontos-conteudo').hidden, elemento('pontos-lista').hidden, elemento('pontos-fora').hidden]).toEqual([true, false, true, false]);
+    expect(elemento('pontos-lista-de-fora').children.map(({ textContent }) => textContent)).toEqual(['Menu azul', 'Rodapé']);
+  });
+
   it('mostra a situação, a issue e os commits, com links seguros, e o texto de fora entra como texto', async () => {
     const { elemento, textos, links, itens, visivel, devolver } = await abrirPontos([
       ponto(1, {
         situacao: 'enviado', titulo: '<img src=x>', enviadoPor: 'Bia', enviadoEm: '2026-12-26T12:00:00Z', tela: '/clientes', simulado: 'o envio', desfeito: 'parte',
         issue: { numero: 12, endereco: `${GITHUB}/issues/12` }, motivoDasImagens: 'O GitHub não aceitou.', depois: { mudanca: 1, tela: 0 },
-        commits: [{ commit: C1, endereco: `${GITHUB}/commit/${C1}` }, { commit: C2, desfeito: true }, { commit: C3 }],
+        commits: [{ commit: C1, endereco: `${GITHUB}/commit/${C1}` }, { commit: C2, desfeito: true }, { commit: C3, foraDoGithub: true }],
       }),
-      naFila, ponto(3, { situacao: 'criando' }), ponto(4, { situacao: 'impossivel', atraso: 'O repositório mudou.' }), ponto(5, { fraseDe: 'Ana', desfeito: 'tudo' }),
+      naFila, ponto(3, { situacao: 'criando' }), ponto(4, { situacao: 'impossivel', atraso: 'O repositório mudou.', commits: [{ commit: C1 }] }), ponto(5, { fraseDe: 'Ana', desfeito: 'tudo' }),
     ], { foraDaLista: [{ mudanca: 9, resumo: 'Menu azul' }] });
     expect([elemento('pontos-da-sala').open, elemento('pontos-titulo').textContent]).toEqual([true, 'Pontos: Loja, de Bia']);
     expect(textos(0)).toEqual(expect.arrayContaining([
@@ -730,7 +740,7 @@ describe('os pontos de uma sala', () => {
     ]);
     expect([1, 2, 3, 4].map((i) => textos(i)[1])).toEqual(['Na fila', 'Criando a issue', 'Não foi possível enviar', 'Ainda não enviado']);
     expect(textos(1)).toContain('Atraso: A chave não pode criar issues.');
-    expect(textos(3)).toContain('Motivo: O repositório mudou.');
+    expect(textos(3)).toEqual(expect.arrayContaining(['Motivo: O repositório mudou.', '1111111'])); // sem saber se o commit está no GitHub, não diz nada
     expect(textos(4)).toEqual(expect.arrayContaining(['Todas as mudanças foram desfeitas na sala.', 'Ana disse: “preciso disso”']));
     expect(itens().map((_, i) => visivel(devolver(i)))).toEqual([false, true, false, false, false]);
     expect([elemento('pontos-fora').hidden, elemento('pontos-lista-de-fora').children.map(({ textContent }) => textContent)]).toEqual([false, ['Menu azul']]);
@@ -773,7 +783,7 @@ describe('os pontos de uma sala', () => {
     lista.pontos = [ponto(1), ponto(2, { situacao: 'criando' })];
     await clicar(devolver(1));
     await confirmar();
-    expect([elemento('pontos-erro').textContent, elemento('pontos-recado').textContent, textos(1)[1]]).toEqual(['Este ponto não está mais na fila.', '', 'Criando a issue']);
+    expect([elemento('pontos-erro').textContent, elemento('pontos-recado').textContent, textos(1)[1]]).toEqual(['Não foi possível devolver “Ponto 2”: Este ponto não está mais na fila.', '', 'Criando a issue']);
   });
 
   it('sem conseguir atualizar depois de devolver, diz as duas coisas e mantém a lista', async () => {
