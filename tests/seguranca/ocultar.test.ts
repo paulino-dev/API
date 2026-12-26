@@ -1,5 +1,29 @@
 import { describe, expect, it } from 'vitest';
+import { criarFiltro } from '../../agente/src/segredos.ts';
 import { ocultarSegredos } from '../../src/seguranca/ocultar.js';
+
+// O filtro da sala e o da plataforma precisam achar os mesmos.
+describe.each([
+  ['da plataforma', (texto: string, valor: string) => ocultarSegredos(texto, [valor])],
+  ['da sala', (texto: string, valor: string) => criarFiltro([valor])(texto).replaceAll('[removido]', '***')],
+])('o filtro %s', (_qual, limpar) => {
+  it.each(['  senha com pontas\t', 'se"nha\\ in/ventada', 'ação & ção=1'])('acha %j sem as pontas, num endereço e num JSON', (valor) => {
+    const [limpo, noJson] = [valor.trim(), JSON.stringify(valor)];
+    expect(limpar(`a ${limpo}; ${encodeURIComponent(limpo)}; ${noJson}; b`, valor)).toMatch(/^a \*\*\*; \*\*\*; "\s*\*\*\*(\\t)?"; b$/);
+    expect(limpar(`a ${valor} b`, valor)).not.toContain(limpo);
+  });
+});
+
+describe('criarFiltro, no fim de um texto que ainda está chegando', () => {
+  it.each(['senha-inventada-123', 'curta-1234', '  "aspas" no valor  '])('nunca mostra mais da metade de %j, em nenhuma forma', (valor) => {
+    const limpar = criarFiltro([valor]);
+    for (const forma of [valor.trim(), encodeURIComponent(valor.trim()), JSON.stringify(valor.trim()).slice(1, -1)]) {
+      for (let tamanho = Math.ceil(forma.length / 2); tamanho <= forma.length; tamanho++) {
+        expect(limpar(`é ${forma.slice(0, tamanho)}`), String(tamanho)).toBe('é [removido]');
+      }
+    }
+  });
+});
 
 describe('ocultarSegredos', () => {
   it('tira os valores dados, também como aparecem num endereço e num JSON, e o resto do texto fica', () => {

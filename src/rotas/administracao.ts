@@ -4,10 +4,12 @@ import { lerConsulta, SEM_SESSAO } from '../chat/rotas.js';
 import { comLimite } from '../com-limite.js';
 import { ErroDeConhecimento, type Conhecimento } from '../conhecimento/conhecimento.js';
 import { lerCorpo } from '../corpo-do-pedido.js';
+import type { AcessoConferido } from '../github/acesso.js';
 import { eObjeto } from '../json.js';
 import { conferirComLimite, type LimiteDeTentativas } from '../limite-de-tentativas.js';
 import { MODELOS } from '../portao/precos.js';
 import type { conferirCadastro } from '../projetos/conferencia.js';
+import { ErroDeSegredoIlegivel } from '../projetos/erro.js';
 import { ErroDeProjeto, type DadosDoProjeto, type Projetos } from '../projetos/projetos.js';
 import { responderJson } from '../resposta-json.js';
 import { eIdDeSala } from '../salas/configuracao-da-sala.js';
@@ -25,9 +27,9 @@ export interface DependenciasDaAdministracao {
   limite: LimiteDeTentativas;
   acesso: Acesso;
   porQueNaoGuardou: (salaId: string) => string | undefined; // da sala vencida que por isso não foi encerrada
-  conferirPermissao: (projetoId: string) => Promise<unknown>; // o que a chave do GitHub pode fazer; nunca rejeita
+  /** O que a chave do GitHub pode fazer; `conferido`, se ele já respondeu. Nunca rejeita. */
+  conferirPermissao: (projetoId: string, conferido?: AcessoConferido) => Promise<unknown>;
   conferirCadastro: typeof conferirCadastro; // antes de salvar um projeto
-  tentarEnviosDeNovo: (projetoId: string) => Promise<void>; // os que pararam por causa do cadastro; nunca rejeita
 }
 
 interface Pedido {
@@ -62,20 +64,20 @@ export const ROTAS_DA_ADMINISTRACAO: Record<string, Record<string, Tratar>> = {
     },
     async POST(d, { dados }) {
       const { projetos, conferirPermissao } = d;
-      const { recusado, avisos } = await conferirAntesDeSalvar(d, dados);
+      const { recusado, avisos, acesso } = await conferirAntesDeSalvar(d, dados);
       if (recusado) return recusado;
       const { id } = await projetos.criar(dados as unknown as DadosDoProjeto);
-      await comLimite(LIMITE_DA_PERMISSAO_MS, () => conferirPermissao(id), () => {});
+      await comLimite(LIMITE_DA_PERMISSAO_MS, () => conferirPermissao(id, acesso), () => {});
       return { status: 201, dados: { id, ...(avisos.length > 0 && { avisos }) } };
     },
   },
   'projetos/:projeto': {
     async PATCH(d, { ids: [id], dados }) {
-      const { recusado, avisos } = await conferirAntesDeSalvar(d, dados, id);
+      const { recusado, avisos: daConferencia, acesso } = await conferirAntesDeSalvar(d, dados, id);
       if (recusado) return recusado;
-      await d.projetos.alterar(id!, dados);
-      if (dados.segredosDeTeste !== undefined) void d.tentarEnviosDeNovo(id!);
-      await comLimite(LIMITE_DA_PERMISSAO_MS, () => d.conferirPermissao(id!), () => {});
+      const { avisos: dosSegredos = [] } = await d.projetos.alterar(id!, dados);
+      const avisos = [...dosSegredos, ...daConferencia];
+      await comLimite(LIMITE_DA_PERMISSAO_MS, () => d.conferirPermissao(id!, acesso), () => {});
       if (avisos.length > 0) return { dados: { avisos } };
     },
   },
@@ -188,17 +190,21 @@ async function atender(
 /** `avisos`: o que não impede salvar, para quem salvou saber. `id`: o do projeto que vai ser alterado. */
 async function conferirAntesDeSalvar(
   { projetos, conferirCadastro, acesso }: DependenciasDaAdministracao, dados: Record<string, unknown>, id?: string,
-): Promise<{ recusado?: Resposta; avisos: string[] }> {
-  const problemas = await conferirCadastro(...await projetos.aConferir(dados as Partial<DadosDoProjeto>, id));
+): Promise<{ recusado?: Resposta; avisos: string[]; acesso?: AcessoConferido }> {
+  const { problemas, acesso: conferido } = await conferirCadastro(...await projetos.aConferir(dados as Partial<DadosDoProjeto>, id));
   if (acesso.queda.aborted) return { recusado: recusa(401, SEM_SESSAO), avisos: [] }; // a conferência também demora
   const impedem = problemas.filter(({ impede }) => impede).map(({ campo, erro }) => ({ campo, erro }));
   const [primeiro] = impedem;
   if (primeiro) return { recusado: { status: 400, dados: { ...primeiro, problemas: impedem } }, avisos: [] };
-  return { avisos: problemas.map(({ erro }) => erro) };
+  return { avisos: problemas.map(({ erro }) => erro), acesso: conferido };
 }
 
 /** Os que são para quem administra corrigir; os outros seguem para o servidor. */
 function recusaDoErro(erro: unknown): Resposta {
+  if (erro instanceof ErroDeSegredoIlegivel) return recusa(409, erro.message);
+  if (erro instanceof ErroDeProjeto && erro.campo && (erro.problemas?.length ?? 0) > 1) {
+    return { status: 400, dados: { erro: erro.message, campo: erro.campo, problemas: erro.problemas } };
+  }
   if (erro instanceof ErroDeProjeto) return recusa(erro.campo ? 400 : 404, erro.message, erro.campo);
   if (erro instanceof ErroDeUsuarioInexistente) return recusa(404, erro.message);
   if (erro instanceof ErroDeProtecao) return recusa(409, erro.message, erro.campo);

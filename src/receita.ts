@@ -3,12 +3,13 @@ import type { Tecnologia } from '../agente/src/protocolo.ts';
 import { eObjeto, lerObjetoJson } from './json.js';
 
 const MAXIMO_DE_TECNOLOGIAS = 20;
+const FORMATO_DA_VARIAVEL = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export interface Receita {
   tecnologias?: Tecnologia[];         // as do projeto: dizem que conhecimento de outros projetos serve a ele
   imagemBase: string;                 // imagem Incus de partida
   preparo: string[];                  // comandos como root, na construção da imagem base
-  variaveis: Record<string, string>;  // ambiente da aplicação
+  variaveis: Record<string, string>;  // ambiente da aplicação, e também de `servicos`, `aplicarDados` e `aquecimento`
   servicos: string[];                 // comandos do usuário sala, na pasta do projeto, antes da aplicação
   comando: string;                    // sobe a aplicação em modo desenvolvimento
   porta: number;
@@ -74,10 +75,10 @@ export function lerReceita(caminho: string): Receita {
     return valor;
   }
 
-  // Uma variável pode ser definida como texto vazio.
+  // Uma variável pode ser definida como texto vazio. O nome precisa servir ao shell, que também as lê.
   function variaveis(valor: unknown): Record<string, string> {
     const pares = Object.entries(objeto(valor, 'variaveis')).map(([nome, conteudo]) => {
-      if (typeof conteudo !== 'string') throw invalido(`variaveis.${nome}`);
+      if (typeof conteudo !== 'string' || !FORMATO_DA_VARIAVEL.test(nome)) throw invalido(`variaveis.${nome}`);
       return [nome, conteudo] as const;
     });
     return Object.fromEntries(pares);

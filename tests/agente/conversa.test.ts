@@ -703,6 +703,26 @@ describe('textos parciais', () => {
     for (let i = 1; i < parciais.length; i++) expect(parciais[i]!.em - parciais[i - 1]!.em).toBeGreaterThan(95);
   });
 
+  it('tira também o segredo de teste com espaços nas pontas ou escapado num JSON, partido em qualquer lugar', async () => {
+    const segredo = ' se"nha inventada\\1 ';
+    const escapado = JSON.stringify({ segredo });
+    for (const corte of [1, 4, 7, 10, 14]) {
+      const onde = escapado.indexOf('se\\"nha') + corte;
+      roteiros.push(async function* () {
+        yield inicio();
+        yield comecarTexto;
+        for (const parte of [escapado.slice(0, onde), escapado.slice(onde), ` e ${segredo}`]) { yield pedaco(parte); await esperar(110); }
+        yield sucesso(0.1, `${escapado} e ${segredo}.`);
+      });
+      const conversa = await abrir({ segredos: [segredo], pastaDeEstado: mkdtempSync(join(pasta, 'c-')) });
+      const { eventos } = acompanhar(conversa);
+      await pedir(conversa, 'x');
+      const textos = [...doTipo(eventos, 'parcial'), ...doTipo(eventos, 'resposta')].map(({ texto }) => texto);
+      expect(textos).toHaveLength(4);
+      expect(textos.join('\n'), String(corte)).not.toMatch(/inventada|se\\"nha |se"nha i/);
+    }
+  });
+
   it('tira a chave e o token de tudo, mesmo em pedaços', async () => {
     roteiros = [async function* () {
       yield inicio();

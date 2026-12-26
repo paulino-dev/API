@@ -1,6 +1,8 @@
 import { autorizacao } from './git.js';
 
 export type Permissao = 'grava' | 'so-le' | 'recusada' | 'desconhecida';
+/** O que o GitHub respondeu, e de que chave e repositório. */
+export interface AcessoConferido { repositorio: string; chave: string; permissao: Permissao }
 
 const LIMITE_MS = 10_000;
 // O GitHub responde 404 a quem não pode ver o repositório.
@@ -20,13 +22,18 @@ export async function conferirAcesso(repositorio: string, chave: string): Promis
   }
 }
 
+/** O 403 de quem pediu demais, que o GitHub usa como o 429, não diz nada da chave. */
+function statusDe({ status, headers }: Response): number {
+  return status === 403 && (headers.has('retry-after') || headers.get('x-ratelimit-remaining') === '0') ? 429 : status;
+}
+
 async function perguntar(repositorio: string, chave: string, servico: string): Promise<number> {
   const resposta = await fetch(`${repositorio}/info/refs?service=${servico}`, {
     headers: chave ? { authorization: autorizacao(chave) } : {},
     signal: AbortSignal.timeout(LIMITE_MS),
   });
   await resposta.body?.cancel();
-  return resposta.status;
+  return statusDe(resposta);
 }
 
 export type SituacaoDaBranch = 'existe' | 'nao-existe' | 'chave-recusada' | 'sem-acesso' | 'desconhecida';
@@ -47,10 +54,11 @@ export async function conferirBranch(repositorio: string, branch: string, chave:
       redirect: 'manual', // seguido, o pedido chegaria sem o corpo
       signal: AbortSignal.timeout(LIMITE_MS),
     });
-    if (resposta.status !== 200) {
+    const status = statusDe(resposta);
+    if (status !== 200) {
       await resposta.body?.cancel();
-      if (resposta.status === 401) return 'chave-recusada';
-      return RECUSAS.includes(resposta.status) ? 'sem-acesso' : 'desconhecida';
+      if (status === 401) return 'chave-recusada';
+      return RECUSAS.includes(status) ? 'sem-acesso' : 'desconhecida';
     }
     const linhas = lerLinhas(Buffer.from(await resposta.arrayBuffer()));
     if (!linhas) return 'desconhecida';

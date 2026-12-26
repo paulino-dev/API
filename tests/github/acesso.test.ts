@@ -13,15 +13,17 @@ const CHAVE = 'ghp_chaveinventada123';
 const REPOSITORIO = 'https://github.com/exemplo/loja.git';
 
 let status: { gravar: number; ler: number };
+let cabecalhos: Record<string, string>;
 let pedidos: { caminho?: string; autorizacao?: string }[];
 let servidor: Awaited<ReturnType<typeof escutar>>;
 
 beforeEach(async () => {
   pedidos = [];
+  cabecalhos = {};
   status = { gravar: 200, ler: 200 };
   servidor = await escutar(createServer((pedido, resposta) => {
     pedidos.push({ caminho: pedido.url, autorizacao: pedido.headers.authorization });
-    resposta.writeHead(pedido.url!.endsWith('git-receive-pack') ? status.gravar : status.ler).end('resposta');
+    resposta.writeHead(pedido.url!.endsWith('git-receive-pack') ? status.gravar : status.ler, cabecalhos).end('resposta');
   }));
   const { host, porta } = servidor.endereco;
   const buscar = fetch;
@@ -58,6 +60,16 @@ describe('conferirAcesso', () => {
       { caminho: '/exemplo/loja.git/info/refs?service=git-receive-pack', autorizacao },
       { caminho: '/exemplo/loja.git/info/refs?service=git-upload-pack', autorizacao },
     ]);
+  });
+
+  it.each<Record<string, string>>([{ 'retry-after': '60' }, { 'x-ratelimit-remaining': '0' }])('403 por excesso de pedidos não é recusa: %j', async (deLimite) => {
+    status = { gravar: 403, ler: 403 };
+    cabecalhos = deLimite;
+    expect(await conferirAcesso(REPOSITORIO, CHAVE)).toBe('desconhecida');
+    expect(await conferirBranch(REPOSITORIO, 'main', CHAVE)).toBe('desconhecida');
+    cabecalhos = { 'x-ratelimit-remaining': '10' };
+    expect(await conferirAcesso(REPOSITORIO, CHAVE)).toBe('recusada');
+    expect(await conferirBranch(REPOSITORIO, 'main', CHAVE)).toBe('sem-acesso');
   });
 
   it('se a conexão cai, a permissão é desconhecida', async () => {

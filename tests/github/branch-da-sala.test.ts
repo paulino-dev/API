@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { executarProcesso, type Executor } from '../../src/comando.js';
 import { branchExiste, BUNDLE, enviarBranch, ErroDeEnvio, limparEnvios, type Envio } from '../../src/github/branch-da-sala.js';
@@ -375,11 +374,18 @@ describe('enviarBranch', () => {
       it('sem parar o resto da plataforma enquanto procura', async () => {
         await publicar('a.bin', Buffer.alloc(49 * 1024 * 1024, 'texto\0qualquer\r\n'));
         const bundle = await tirarBundle();
-        const espera = monitorEventLoopDelay({ resolution: 5 });
-        espera.enable();
+        // O que esta thread gasta entre duas voltas do laço de eventos: ao contrário do relógio, não conta o que a máquina faz com os outros.
+        let [maiorMs, terminou, antes] = [0, false, process.threadCpuUsage()];
+        const medir = () => {
+          const { user, system } = process.threadCpuUsage(antes);
+          maiorMs = Math.max(maiorMs, (user + system) / 1000);
+          antes = process.threadCpuUsage();
+          if (!terminou) setImmediate(medir);
+        };
+        setImmediate(medir);
         await enviar({ bundle, segredos: Array.from({ length: 20 }, (_, i) => `${SEGREDO}-${i}`) });
-        espera.disable();
-        expect(espera.max / 1e6).toBeLessThan(400);
+        terminou = true;
+        expect(maiorMs).toBeLessThan(500);
       }, 30_000);
     });
 

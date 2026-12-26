@@ -93,7 +93,7 @@ async function subir(gerente = new GerenteFalso(), outras: Partial<DependenciasD
   const salas = new Salas({ banco, projetos, gerente, limites: { ativas: 3, total: 8 }, pastaDeDados });
   const servidor = criarServidor({
     salas, projetos, usuarios, conhecimento: new Conhecimento(banco, projetos), sessoes, usou: () => {}, porQueNaoGuardou: () => undefined, verificarProntidao: async () => 200,
-    conferirPermissao: async () => undefined, conferirCadastro: async () => [], tentarEnviosDeNovo: async () => {},
+    conferirPermissao: async () => undefined, conferirCadastro: async () => ({ problemas: [] }),
     lerDemonstracao: () => { throw new Error('sem demonstração'); }, pastaPublica: join(raiz, 'public'),
     chat: new Chat({ pastaDeDados, contas: new ContasFalsas(), conectar: () => { throw new Error('sem agente'); } }), ...outras,
   });
@@ -239,7 +239,7 @@ describe('projetos', () => {
     const { pedir } = await subir(undefined, { conferirPermissao });
     await pedir('POST', 'projetos', NOVO);
     await pedir('PATCH', 'projetos/demo', { github: 'ghp_outra' });
-    expect(conferirPermissao.mock.calls).toEqual([['novo'], ['demo']]);
+    expect(conferirPermissao.mock.calls).toEqual([['novo', undefined], ['demo', undefined]]);
     const { dados } = await pedir('GET', 'projetos');
     expect(dados.projetos.map((projeto: { permissaoDoGithub: string }) => projeto.permissaoDoGithub)).toEqual(['so-le', 'so-le']);
     expect((await pedir('PATCH', 'projetos/demo', { modelo: 'inventado' })).status).toBe(400);
@@ -251,7 +251,7 @@ describe('projetos', () => {
       { campo: 'github', erro: 'O GitHub não aceitou esta chave.', impede: true }, { campo: 'anthropic', erro: 'Recusada.', impede: true },
       { campo: 'branch', erro: 'Não foi possível conferir a branch agora.', impede: false },
     ] as const;
-    const conferirCadastro = vi.fn(async () => [...problemas]);
+    const conferirCadastro = vi.fn(async () => ({ problemas: [...problemas] }));
     const conferirPermissao = vi.fn(async () => undefined);
     const { pedir } = await subir(undefined, { conferirCadastro, conferirPermissao });
     const recusado = { status: 400, dados: {
@@ -271,37 +271,55 @@ describe('projetos', () => {
 
   it('o que não pôde ser conferido não impede, e volta como aviso', async () => {
     const erro = 'Não foi possível conferir a branch agora.';
-    const { pedir } = await subir(undefined, { conferirCadastro: async () => [{ campo: 'branch', erro, impede: false }] });
+    const { pedir } = await subir(undefined, { conferirCadastro: async () => ({ problemas: [{ campo: 'branch', erro, impede: false }] }) });
     expect(semCabecalhos(await pedir('POST', 'projetos', NOVO))).toEqual({ status: 201, dados: { id: 'novo', avisos: [erro] } });
     expect(semCabecalhos(await pedir('PATCH', 'projetos/demo', { branch: 'outra' }))).toEqual({ status: 200, dados: { avisos: [erro] } });
     expect((await projetos.obter('demo'))!.branch).toBe('outra');
   });
 
   it('a chave no campo da outra é recusada sem nenhuma conferência, ao criar e ao editar', async () => {
-    const conferirCadastro = vi.fn(async () => []);
+    const conferirCadastro = vi.fn(async () => ({ problemas: [] }));
     const { pedir } = await subir(undefined, { conferirCadastro });
     const trocada = comErro(400, 'Esta é uma chave da Anthropic. Cole aqui a do GitHub.', 'github');
     expect(semCabecalhos(await pedir('POST', 'projetos', { ...NOVO, github: CHAVES.anthropic }))).toEqual(trocada);
     expect(semCabecalhos(await pedir('PATCH', 'projetos/demo', { github: CHAVES.anthropic }))).toEqual(trocada);
+    const asDuas = { github: CHAVES.anthropic, anthropic: CHAVES.github };
+    for (const [metodo, caminho, dados] of [['POST', 'projetos', { ...NOVO, ...asDuas }], ['PATCH', 'projetos/demo', asDuas]] as const) {
+      const { status, dados: { problemas } } = await pedir(metodo, caminho, dados);
+      expect([status, problemas.map(({ campo }: { campo: string }) => campo)]).toEqual([400, ['github', 'anthropic']]);
+    }
+    expect((await pedir('PATCH', 'projetos/demo', { segredosDeTeste: { minusculo: 'x' } })).status).toBe(400);
     expect(conferirCadastro).not.toHaveBeenCalled();
   });
 
-  it('dos segredos de teste, só os nomes voltam; 20 de 4 KB cabem no pedido, e mudá-los retoma os envios parados', async () => {
-    const tentarEnviosDeNovo = vi.fn(async () => {});
-    const { pedir } = await subir(undefined, { tentarEnviosDeNovo });
+  it('o que o GitHub já respondeu ao conferir não é perguntado de novo depois de salvar', async () => {
+    const acesso = { repositorio: DADOS.repositorio, chave: 'ghp_outra', permissao: 'grava' as const };
+    const conferirPermissao = vi.fn(async () => undefined);
+    const { pedir } = await subir(undefined, { conferirCadastro: async () => ({ problemas: [], acesso }), conferirPermissao });
+    await pedir('PATCH', 'projetos/demo', { github: 'ghp_outra' });
+    await pedir('POST', 'projetos', NOVO);
+    expect(conferirPermissao.mock.calls).toEqual([['demo', acesso], ['novo', acesso]]);
+  });
+
+  it('dos segredos de teste, só os nomes voltam; 20 de 4 KB cabem no pedido', async () => {
+    const { pedir } = await subir();
     const segredosDeTeste = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`A${i}`, '"inventado'.repeat(409)]));
     const criado = await pedir('POST', 'projetos', { ...NOVO, segredosDeTeste });
     expect(criado.status).toBe(201);
-    expect(tentarEnviosDeNovo).not.toHaveBeenCalled();
-    await pedir('PATCH', 'projetos/novo', { nome: 'Outro' });
-    expect(tentarEnviosDeNovo).not.toHaveBeenCalled();
     expect((await pedir('PATCH', 'projetos/novo', { segredosDeTeste: { A0: null, A1: '' } })).status).toBe(204);
-    expect(tentarEnviosDeNovo.mock.calls).toEqual([['novo']]);
     const recusado = await pedir('PATCH', 'projetos/novo', { segredosDeTeste: { minusculo: 'inventado' } });
     expect(semCabecalhos(recusado)).toEqual(comErro(400, expect.any(String), 'segredosDeTeste'));
     const lista = await pedir('GET', 'projetos');
     expect(lista.dados.projetos.find(({ id }: { id: string }) => id === 'novo').segredosDeTeste).toHaveLength(19);
     expect(JSON.stringify([criado, recusado, lista])).not.toContain('inventado');
+  });
+
+  it('trocar o segredo que não podia ser lido volta com o aviso de que o antigo não é procurado', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { pedir } = await subir();
+    await banco.consultar(`UPDATE projetos SET segredos_de_teste = '{"A": "estragado"}' WHERE id = 'demo'`);
+    const { status, dados } = await pedir('PATCH', 'projetos/demo', { segredosDeTeste: { A: 'valor-novo-123' } });
+    expect([status, dados]).toEqual([200, { avisos: [expect.stringContaining('O valor antigo de A')] }]);
   });
 
   it('o GitHub que demora não segura quem salvou', async () => {
@@ -728,6 +746,15 @@ describe('conhecimento', () => {
     expect(await listar('?tecnicas=0')).toMatchObject({ erro: expect.any(String) });
     for (const valor of ['0', '-1', 'x', '1e9', '99999999999']) expect((await pedir('GET', `conhecimento?produtos=${valor}`)).status, valor).toBe(400);
     expect(await listar('?projeto=%00&tecnologia=%00')).toMatchObject({ produto: [], tecnico: [] });
+  });
+
+  it('com um segredo de teste ilegível, corrigir uma anotação responde 409, e não que ela não existe', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { pedir, listar } = await comAnotacoes();
+    const { id } = (await listar()).tecnico[0];
+    await banco.consultar(`UPDATE projetos SET segredos_de_teste = '{"A": "estragado"}'`);
+    const { status, dados } = await pedir('PATCH', `conhecimento/${id}`, { funcionou: 'corrigido', revisao: 1 });
+    expect([status, dados.erro]).toEqual([409, expect.stringContaining('não pôde ser lido')]);
   });
 
   it('corrige, libera, responde à proposta e apaga', async () => {

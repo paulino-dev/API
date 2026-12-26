@@ -3,7 +3,7 @@ import { link, open, readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Banco } from '../banco/banco.js';
 import { comLimite } from '../com-limite.js';
-import type { Permissao } from '../github/acesso.js';
+import type { AcessoConferido, Permissao } from '../github/acesso.js';
 import { ErroDeEnvio, limparEnvios, type Envio } from '../github/branch-da-sala.js';
 import { ErroDeProjeto, mesmoRepositorio, type Projeto, type Projetos } from '../projetos/projetos.js';
 import { resumirFalha } from './configuracao-da-sala.js';
@@ -137,24 +137,21 @@ export class Espelho {
     };
   }
 
-  /** Pergunta ao GitHub o que a chave do projeto pode fazer. Se ela passou a gravar, o que estava pendente vai. Nunca rejeita. */
-  async conferirPermissao(projetoId: string): Promise<Permissao | undefined> {
+  /**
+   * Pergunta ao GitHub o que a chave do projeto pode fazer, a não ser que ele já tenha respondido, em `conferido`. Se ela
+   * passou a gravar, o que estava pendente vai. Nunca rejeita.
+   */
+  async conferirPermissao(projetoId: string, conferido?: AcessoConferido): Promise<Permissao | undefined> {
+    const perguntar = async (repositorio: string, chave: string) => ( // nesse meio-tempo, podem ter salvado outra chave
+      conferido?.chave === chave && conferido.repositorio === repositorio ? conferido.permissao : this.d.github.conferirAcesso(repositorio, chave)
+    );
     try {
-      const { antes, agora } = await this.d.projetos.conferirPermissao(projetoId, this.d.github.conferirAcesso);
+      const { antes, agora } = await this.d.projetos.conferirPermissao(projetoId, perguntar);
       if (agora === 'grava' && antes !== 'grava') await this.retomar(projetoId);
       return agora;
     } catch (erro) {
       console.error('A chave do GitHub do projeto %s não pôde ser conferida: %s', projetoId, resumirFalha(erro));
       return undefined;
-    }
-  }
-
-  /** Os envios do projeto que pararam por algo do cadastro que foi corrigido. Nunca rejeita. */
-  async tentarDeNovo(projetoId: string): Promise<void> {
-    try {
-      await this.retomar(projetoId);
-    } catch (erro) {
-      console.error('Os envios pendentes do projeto %s não puderam ser retomados: %s', projetoId, resumirFalha(erro));
     }
   }
 

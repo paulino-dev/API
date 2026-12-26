@@ -64,6 +64,12 @@ async function presas(quantas: number) {
 const paraOutro = async (projeto = 'horta') => (await conhecimento.tecnicoPara(projeto, [])).map(({ funcionou }) => funcionou);
 
 describe('receber', () => {
+  it.each([['trocado', 'outra-senha-456'], ['removido', null]])('a sala aberta antes não anota o segredo de teste que foi %s depois', async (_como, novo) => {
+    await projetos.alterar('pomar', { segredosDeTeste: { SENHA_DO_PACOTE: 'senha-inventada-123' } });
+    await projetos.alterar('pomar', { segredosDeTeste: { SENHA_DO_PACOTE: novo } });
+    expect(await receber(daSala(), produto(1, 'Pacotes', 'usa senha-inventada-123'), produto(2, 'Outra'))).toEqual([{ n: 1, motivo: expect.stringContaining('segredo') }]);
+  });
+
   it('o mesmo assunto, sem diferenciar maiúsculas nem acento composto, atualiza com o commit novo', async () => {
     await receber(daSala(), produto(1, 'Área  de Pedidos', 'antes'), tecnico(2, 'Migração', 'antes'));
     await receber(daSala('pomar', 2, 'c2'), produto(1, 'área de pedidos'.normalize('NFD'), 'depois'), tecnico(2, 'MIGRAÇÃO', 'depois'));

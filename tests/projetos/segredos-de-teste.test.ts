@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -66,6 +67,9 @@ describe('segredos de teste', () => {
     ['nome vazio', { '': 'valor-inventado' }, /letras maiúsculas/],
     ['nome do sistema', { PATH: 'valor-inventado' }, /PATH.*sistema/],
     ['nome que o sistema interpreta', { LD_PRELOAD: 'valor-inventado' }, /LD_PRELOAD.*sistema/],
+    ['nome que muda o shell', { SHELLOPTS: 'valor-inventado' }, /SHELLOPTS.*sistema/],
+    ['nome que muda todo programa em Node', { NODE_OPTIONS: 'valor-inventado' }, /NODE_OPTIONS.*sistema/],
+    ['nome que o desfazer usa', { COMMIT_ANTERIOR: 'valor-inventado' }, /COMMIT_ANTERIOR.*sistema/],
     ['quebra de linha', { A: 'valor-\ninventado' }, /^A: .*quebra de linha/],
     ['caractere nulo', { A: 'valor-\0inventado' }, /^A: .*controle/],
     ['metade de um caractere', { A: 'valor-\ud800inventado' }, /^A: /],
@@ -79,6 +83,13 @@ describe('segredos de teste', () => {
     expect(erro).toMatchObject({ campo: 'segredosDeTeste', message: expect.stringMatching(motivo) });
     expect(erro.message).not.toContain('inventado');
     expect(await projetos.listar()).toEqual([]);
+  });
+
+  it('recusa todo nome que o bash não deixa mudar', async () => {
+    const saida = execFileSync('bash', ['-c', 'readonly -p'], { encoding: 'utf8' });
+    const nomes = [...saida.matchAll(/^declare -\w+ (\w+)/gm)].map(([, nome]) => nome!);
+    expect(nomes).toContain('SHELLOPTS');
+    for (const nome of nomes) expect((await erroDe(projetos.criar({ ...DADOS, segredosDeTeste: { [nome]: 'valor-inventado' } }))).message, nome).toMatch(/sistema/);
   });
 
   it('aceita 20 de 4 KB, e o limite conta os que já estavam', async () => {
@@ -111,6 +122,68 @@ describe('segredos de teste', () => {
     expect(await nomes()).toEqual(['CHAVE_DE_PAGAMENTO', 'SENHA_DO_PACOTE']); // a lista abre, para cadastrar de novo
     await projetos.alterar('loja', { segredosDeTeste: { SENHA_DO_PACOTE: 'outra-senha-456' } });
     expect((await projetos.acessoAoGithub('loja')).segredos).toEqual([VALOR, 'outra-senha-456']);
+  });
+
+  it('um segredo igual a uma chave do projeto é recusado, ao salvar qualquer um dos dois', async () => {
+    const igual = /chave do projeto/;
+    expect(await erroDe(projetos.criar({ ...DADOS, ...CHAVES, segredosDeTeste: { A: ` ${CHAVES.anthropic}` } }))).toMatchObject({ campo: 'segredosDeTeste', message: expect.stringMatching(igual) });
+    await projetos.criar({ ...DADOS, ...CHAVES, segredosDeTeste: { A: 'ghp_de_pacotes' } });
+    const comSegredo = await erroDe(projetos.alterar('loja', { segredosDeTeste: { B: CHAVES.github } }));
+    expect(comSegredo).toMatchObject({ campo: 'segredosDeTeste', message: expect.stringMatching(/^B: .*chave do projeto/) });
+    const comChave = await erroDe(projetos.alterar('loja', { github: 'ghp_de_pacotes' }));
+    expect(comChave).toMatchObject({ campo: 'github', message: expect.stringMatching(/segredo de teste A/) });
+    expect(comSegredo.message + comChave.message).not.toMatch(/ghp_|sk-ant/);
+    await projetos.alterar('loja', { github: 'ghp_de_pacotes', segredosDeTeste: { A: null } });
+  });
+});
+
+describe('os valores trocados ou removidos', () => {
+  const procurados = async () => (await projetos.acessoAoGithub('loja')).segredos;
+  const guardados = async () => (await banco.consultar<{ antigos: string[] }>('SELECT segredos_antigos AS antigos FROM projetos'))[0]!.antigos;
+
+  it('continuam sendo procurados no que sai, também depois de mudar o repositório, e não vão às salas nem à tela', async () => {
+    await projetos.criar({ ...DADOS, ...CHAVES, segredosDeTeste: DOIS });
+    await projetos.alterar('loja', { segredosDeTeste: { SENHA_DO_PACOTE: 'outra-senha-456', CHAVE_DE_PAGAMENTO: null } });
+    await projetos.alterar('loja', { repositorio: 'https://github.com/exemplo/outra', github: 'ghp_outra' });
+    expect(await procurados()).toEqual(['outra-senha-456', DOIS.SENHA_DO_PACOTE, VALOR]);
+    expect((await projetos.comSegredos('loja')).segredos).toEqual(expect.arrayContaining([DOIS.SENHA_DO_PACOTE, VALOR]));
+    expect(await projetos.segredosDeTeste('loja')).toEqual({ SENHA_DO_PACOTE: 'outra-senha-456' });
+    const visivel = JSON.stringify([await projetos.listar(), await projetos.obter('loja'), await guardados()]);
+    expect(visivel).not.toMatch(/antigos|senha-inventada/);
+  });
+
+  it('ficam os 50 últimos, sem repetir, e sem os que são curtos demais para procurar', async () => {
+    await projetos.criar({ ...DADOS, ...CHAVES, segredosDeTeste: { A: 'valor-numero-0' } });
+    for (let i = 1; i <= 52; i++) await projetos.alterar('loja', { segredosDeTeste: { A: `valor-numero-${i}` } });
+    expect(await procurados()).toEqual(['valor-numero-52', ...Array.from({ length: 50 }, (_, i) => `valor-numero-${i + 2}`)]);
+    for (const A of ['valor-numero-10', 'curto', 'valor-numero-10', 'valor-numero-10']) await projetos.alterar('loja', { segredosDeTeste: { A } });
+    expect((await procurados()).filter((valor) => valor === 'valor-numero-10')).toHaveLength(1);
+    expect(await procurados()).not.toContain('curto');
+    await projetos.alterar('loja', { segredosDeTeste: { A: null } });
+    expect((await procurados()).at(-1)).toBe('valor-numero-10');
+    expect(await guardados()).toHaveLength(50);
+  });
+
+  it('o que não podia ser lido não pode ser procurado: quem o troca ou remove fica sabendo', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await projetos.criar({ ...DADOS, ...CHAVES, segredosDeTeste: DOIS });
+    await banco.consultar(`UPDATE projetos SET segredos_de_teste = '{"A": "estragado", "B": "estragado"}'`);
+    for (const [mudanca, nome] of [[{ A: 'valor-novo-123' }, 'A'], [{ B: null }, 'B']] as const) {
+      const { avisos } = await projetos.alterar('loja', { segredosDeTeste: mudanca });
+      expect(avisos).toEqual([expect.stringMatching(new RegExp(`valor antigo de ${nome} .*não .*lido`))]);
+    }
+    expect(await procurados()).toEqual(['valor-novo-123']);
+    expect((await projetos.alterar('loja', { segredosDeTeste: { A: null } })).avisos).toBeUndefined();
+  });
+
+  it('se um dos já removidos não puder ser lido, nada sai até alguém mudar os segredos, e isso é dito', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await projetos.criar({ ...DADOS, ...CHAVES });
+    await banco.consultar(`UPDATE projetos SET segredos_antigos = '["estragado"]'`);
+    expect((await erroDe(procurados())).message).toMatch(/já removido/);
+    expect(await projetos.segredosDeTeste('loja')).toEqual({}); // a sala nova não depende dele
+    expect((await projetos.alterar('loja', { segredosDeTeste: { A: 'valor-novo-123' } })).avisos).toEqual([expect.stringMatching(/já removido/)]);
+    expect(await procurados()).toEqual(['valor-novo-123']);
   });
 });
 
@@ -147,6 +220,18 @@ describe('aConferir', () => {
     ];
     for (const [dados, id, campo] of recusas) expect((await erroDe(projetos.aConferir(dados as typeof DADOS, id))).campo).toBe(campo);
     expect((await erroDe(projetos.aConferir({ nome: 'X' }, 'nenhum'))).campo).toBeUndefined();
+  });
+
+  it('os segredos de teste errados também são ditos antes, e as duas chaves trocadas, de uma vez', async () => {
+    await projetos.criar({ ...DADOS, ...CHAVES });
+    for (const segredosDeTeste of [{ minusculo: 'x' }, { A: CHAVES.github }] as Record<string, string>[]) {
+      expect((await erroDe(projetos.aConferir({ segredosDeTeste }, 'loja'))).campo).toBe('segredosDeTeste');
+      expect((await erroDe(projetos.aConferir({ ...DADOS, ...CHAVES, segredosDeTeste }))).campo).toBe('segredosDeTeste');
+    }
+    const trocadas = { github: CHAVES.anthropic, anthropic: CHAVES.github };
+    for (const erro of [await erroDe(projetos.aConferir({ ...DADOS, ...trocadas })), await erroDe(projetos.aConferir(trocadas, 'loja'))]) {
+      expect(erro.problemas?.map(({ campo }) => campo)).toEqual(['github', 'anthropic']);
+    }
   });
 
   it('a chave trocada também não é gravada por quem não conferiu', async () => {

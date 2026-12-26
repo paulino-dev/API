@@ -244,11 +244,38 @@ describe('a cada mudança', () => {
     await passar(3_600_000);
     expect([commits(m), (await linha()).erro]).toEqual([[UM], expect.stringContaining('SENHA_DO_PACOTE')]);
 
+    // O valor antigo não pode mais ser procurado: cadastrar outro não solta, por si só, o que estava parado.
     await projetos.alterar('loja', { segredosDeTeste: { SENHA_DO_PACOTE: 'outra-senha-456' } });
-    await m.espelho.tentarDeNovo('loja');
+    await m.espelho.conferirPermissao('loja');
+    await passar(3_600_000);
+    expect(commits(m)).toEqual([UM]);
+    m.espelho.mudou(A);
     await ate(() => m.envios.length === 2);
     await quieto();
     expect([commits(m), m.envios[1]!.segredos, await linha()]).toEqual([[UM, DOIS], ['outra-senha-456'], EM_DIA(DOIS)]);
+  });
+
+  it.each([['trocar', 'outra-senha-456'], ['remover', null]])('o envio barrado por um segredo continua barrado depois de %s esse segredo', async (_como, novo) => {
+    const velho = 'senha-inventada-123';
+    await projetos.alterar('loja', { segredosDeTeste: { SENHA_DO_PACOTE: velho } });
+    await inserir(); // a sala é de antes da mudança, e ainda tem o valor
+    const m = montar();
+    m.antesDeEnviar.mockImplementation(async ({ segredos }) => {
+      if (segredos.includes(velho)) throw new ErroDeEnvio('Traz um segredo.', true);
+    });
+    m.heads[A] = UM;
+    m.espelho.mudou(A);
+    await ate(async () => (await linha()).erro);
+    await projetos.alterar('loja', { segredosDeTeste: { SENHA_DO_PACOTE: novo } });
+    await m.espelho.conferirPermissao('loja');
+    m.heads[A] = DOIS;
+    m.espelho.mudou(A);
+    await quieto();
+    const outro = m.subir(); // a plataforma reiniciada
+    await outro.iniciar();
+    await quieto();
+    expect(m.antesDeEnviar.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect([m.envios, (await linha()).erro]).toEqual([[], 'Traz um segredo.']);
   });
 
   it('a mudança entre a cópia e o envio só faz repetir, sem dizer que falhou', async () => {

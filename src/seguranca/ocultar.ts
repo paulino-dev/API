@@ -1,3 +1,5 @@
+import { formasDe } from '../../agente/src/segredos.ts';
+
 const NOMES = /SENHA|TOKEN|KEY|API_BANCO/; // das variáveis cujo valor não pode aparecer
 const FORMAS: [RegExp, string][] = [
   [/\bsk-ant-[\w-]+/g, '***'],
@@ -12,10 +14,4 @@ export function ocultarSegredos(texto: string, segredos: string[] = []): string 
   const valores = [...daPlataforma, ...segredos.flatMap(formasDe)].sort((a, b) => b.length - a.length); // um pode conter outro
   const semValores = valores.reduce((resto, valor) => resto.replaceAll(valor, '***'), texto);
   return FORMAS.reduce((resto, [forma, troca]) => resto.replace(forma, troca), semValores);
-}
-
-/** Como ele aparece num texto, num endereço e num JSON. */
-function formasDe(segredo: string): string[] {
-  const limpo = segredo.trim();
-  return limpo ? [limpo, encodeURIComponent(limpo), JSON.stringify(limpo).slice(1, -1)] : [];
 }

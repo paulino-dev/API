@@ -114,6 +114,10 @@ describe('lerReceita', () => {
     recusa({ ...receita, variaveis: { PORTA: 5133 } }, 'variaveis.PORTA');
   });
 
+  it.each(['A-B', '1A', 'AÇÃO', 'A B', 'A\nB', ''])('recusa variável de nome %j, que o shell não aceitaria', (nome) => {
+    recusa({ ...receita, variaveis: { [nome]: 'x' } }, `variaveis.${nome}`);
+  });
+
   it.each([
     ['caminho', undefined],
     ['caminho', ''],

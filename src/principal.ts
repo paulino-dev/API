@@ -126,8 +126,7 @@ try {
   const servidor = criarServidor({
     salas, projetos, chat, usuarios, conhecimento, sessoes, verificarProntidao, lerDemonstracao, pastaPublica: PASTA_PUBLICA,
     usou: (salaId) => ciclo.usou(salaId), porQueNaoGuardou: (salaId) => ciclo.porQueNaoGuardou(salaId),
-    conferirPermissao: (projetoId) => espelho.conferirPermissao(projetoId), conferirCadastro,
-    tentarEnviosDeNovo: (projetoId) => espelho.tentarDeNovo(projetoId),
+    conferirPermissao: (projetoId, conferido) => espelho.conferirPermissao(projetoId, conferido), conferirCadastro,
   });
 
   let pararPrazos = () => {};

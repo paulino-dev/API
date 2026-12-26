@@ -45,9 +45,11 @@ afterEach(async () => {
 const recusa = (campo: string, erro: string) => ({ campo, erro, impede: true });
 const aviso = (campo: string) => ({ campo, erro: expect.stringMatching(/^Não foi possível conferir .+ agora\.$/), impede: false });
 
+const problemasDe = async (...dados: Parameters<typeof conferirCadastro>) => (await conferirCadastro(...dados)).problemas;
+
 describe('conferirCadastro', () => {
   it('com tudo certo, não tem o que dizer, e as chaves só vão nos cabeçalhos', async () => {
-    expect(await conferirCadastro(TUDO, CHAVES)).toEqual([]);
+    expect(await problemasDe(TUDO, CHAVES)).toEqual([]);
     const daAnthropic = pedidos.filter(({ caminho }) => caminho.startsWith('/v1/'));
     expect(daAnthropic).toEqual([{ caminho: '/v1/models?limit=1', cabecalhos: expect.objectContaining({ 'x-api-key': CHAVES.anthropic, 'anthropic-version': '2023-06-01' }) }]);
     for (const { caminho, cabecalhos } of pedidos) {
@@ -61,47 +63,47 @@ describe('conferirCadastro', () => {
     [{ anthropic: CHAVES.github }, 'anthropic', 'Esta é uma chave do GitHub. Cole aqui a da Anthropic.'],
     [{ anthropic: 'github_pat_inventada' }, 'anthropic', 'Esta é uma chave do GitHub. Cole aqui a da Anthropic.'],
   ])('a chave no campo da outra é vista pelo formato, sem nenhuma chamada: %#', async (trocada, campo, erro) => {
-    expect(await conferirCadastro(TUDO, { ...CHAVES, ...trocada })).toEqual([recusa(campo, erro)]);
+    expect(await problemasDe(TUDO, { ...CHAVES, ...trocada })).toEqual([recusa(campo, erro)]);
     expect(pedidos).toEqual([]);
   });
 
   it('as duas trocadas são ditas de uma vez', async () => {
-    const problemas = await conferirCadastro(TUDO, { github: CHAVES.anthropic, anthropic: CHAVES.github });
+    const problemas = await problemasDe(TUDO, { github: CHAVES.anthropic, anthropic: CHAVES.github });
     expect(problemas.map(({ campo }) => campo)).toEqual(['github', 'anthropic']);
     expect(pedidos).toEqual([]);
   });
 
   it('GitHub 401: a chave não foi aceita, e nada é dito da branch', async () => {
     status.github = 401;
-    expect(await conferirCadastro(TUDO, CHAVES)).toEqual([recusa('github', 'O GitHub não aceitou esta chave.')]);
+    expect(await problemasDe(TUDO, CHAVES)).toEqual([recusa('github', 'O GitHub não aceitou esta chave.')]);
   });
 
   it.each([403, 404])('GitHub %i: a chave não alcança o repositório', async (codigo) => {
     status.github = codigo;
-    expect(await conferirCadastro(TUDO, CHAVES)).toEqual([recusa('github', 'Esta chave não tem acesso ao repositório, ou ele não existe.')]);
+    expect(await problemasDe(TUDO, CHAVES)).toEqual([recusa('github', 'Esta chave não tem acesso ao repositório, ou ele não existe.')]);
   });
 
   it('a branch que não existe, mesmo que outra comece igual', async () => {
     branches = ['main2', 'mai'];
-    expect(await conferirCadastro(TUDO, CHAVES)).toEqual([recusa('branch', 'Esta branch não existe no repositório.')]);
+    expect(await problemasDe(TUDO, CHAVES)).toEqual([recusa('branch', 'Esta branch não existe no repositório.')]);
     branches = [];
-    expect(await conferirCadastro(TUDO, CHAVES)).toEqual([recusa('branch', 'Esta branch não existe no repositório.')]);
+    expect(await problemasDe(TUDO, CHAVES)).toEqual([recusa('branch', 'Esta branch não existe no repositório.')]);
   });
 
   it('Anthropic 401: o erro fica no campo dela', async () => {
     status.anthropic = 401;
-    expect(await conferirCadastro(TUDO, CHAVES)).toEqual([recusa('anthropic', 'A Anthropic não aceitou esta chave.')]);
+    expect(await problemasDe(TUDO, CHAVES)).toEqual([recusa('anthropic', 'A Anthropic não aceitou esta chave.')]);
   });
 
   it.each([500, 429])('serviço com problema (%i) não impede salvar', async (codigo) => {
     status = { github: codigo, anthropic: codigo };
-    expect(await conferirCadastro(TUDO, CHAVES)).toEqual([aviso('github'), aviso('branch'), aviso('anthropic')]);
+    expect(await problemasDe(TUDO, CHAVES)).toEqual([aviso('github'), aviso('branch'), aviso('anthropic')]);
   });
 
   it('serviço fora do ar também não', async () => {
     const queda = await escutar(createServer((pedido) => pedido.socket.destroy()));
     desviar(queda.endereco);
-    expect(await conferirCadastro(TUDO, CHAVES)).toEqual([aviso('github'), aviso('branch'), aviso('anthropic')]);
+    expect(await problemasDe(TUDO, CHAVES)).toEqual([aviso('github'), aviso('branch'), aviso('anthropic')]);
     await queda.parar();
   });
 
@@ -109,7 +111,7 @@ describe('conferirCadastro', () => {
     const mudo = await escutar(createServer(() => {}));
     desviar(mudo.endereco);
     const inicio = performance.now();
-    expect(await conferirCadastro(TUDO, CHAVES)).toEqual([aviso('github'), aviso('branch'), aviso('anthropic')]);
+    expect(await problemasDe(TUDO, CHAVES)).toEqual([aviso('github'), aviso('branch'), aviso('anthropic')]);
     expect(performance.now() - inicio).toBeLessThan(7000);
     await mudo.parar();
   }, 15_000);
@@ -117,7 +119,7 @@ describe('conferirCadastro', () => {
   it('só o que mudou é conferido', async () => {
     const caminhos = async (mudou: ACadastrar['mudou'], chaves: Partial<typeof CHAVES> = CHAVES) => {
       pedidos = [];
-      await conferirCadastro({ ...TUDO, mudou }, chaves);
+      await problemasDe({ ...TUDO, mudou }, chaves);
       return pedidos.map(({ caminho }) => caminho).sort();
     };
     const [acesso, branch, anthropic] = ['/exemplo/loja.git/info/refs?service=git-receive-pack', '/exemplo/loja.git/git-upload-pack', '/v1/models?limit=1'];
@@ -129,7 +131,7 @@ describe('conferirCadastro', () => {
   });
 
   it('sem a chave do GitHub, não há com que perguntar, e quem salvou é avisado', async () => {
-    expect(await conferirCadastro({ ...TUDO, mudou: ['repositorio', 'branch'] }, {})).toEqual([
+    expect(await problemasDe({ ...TUDO, mudou: ['repositorio', 'branch'] }, {})).toEqual([
       { campo: 'branch', erro: 'A branch não foi conferida, porque falta a chave do GitHub.', impede: false },
     ]);
     expect(pedidos).toEqual([]);
@@ -137,10 +139,18 @@ describe('conferirCadastro', () => {
 
   it('o que não mudou não impede: a branch que sumiu, ao trocar a chave; a chave que venceu, ao trocar a branch', async () => {
     branches = [];
-    expect(await conferirCadastro({ ...TUDO, mudou: ['github'] }, CHAVES)).toEqual([
+    expect(await problemasDe({ ...TUDO, mudou: ['github'] }, CHAVES)).toEqual([
       { campo: 'branch', erro: 'Esta branch não existe no repositório.', impede: false },
     ]);
     status.github = 401;
-    expect(await conferirCadastro({ ...TUDO, mudou: ['branch'] }, CHAVES)).toEqual([aviso('branch')]);
+    expect(await problemasDe({ ...TUDO, mudou: ['branch'] }, CHAVES)).toEqual([aviso('branch')]);
+  });
+
+  it('a resposta do GitHub sobre o acesso volta com a chave a que se refere, para não ser pedida de novo; a falta dela, não', async () => {
+    const { github: chave } = CHAVES;
+    expect((await conferirCadastro(TUDO, CHAVES)).acesso).toEqual({ repositorio: REPOSITORIO, chave, permissao: 'grava' });
+    expect((await conferirCadastro({ ...TUDO, mudou: ['branch'] }, CHAVES)).acesso).toBeUndefined();
+    status.github = 500;
+    expect((await conferirCadastro(TUDO, CHAVES)).acesso).toBeUndefined();
   });
 });

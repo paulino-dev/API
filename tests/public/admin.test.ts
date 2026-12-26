@@ -159,6 +159,7 @@ describe('projetos', () => {
     expect(html).toContain('Indique a branch de uma versão de teste ou homologação, nunca a de produção. A plataforma não tem como conferir isso.');
     expect(html).toContain('Só valores de teste. Eles entram na sala, onde um cliente pode conseguir vê-los.');
     expect(html).toMatch(/menos de 10 caracteres/);
+    expect(html).toMatch(/valor trocado ou removido continua/i);
   });
 
   it('vários erros aparecem de uma vez, cada um no seu campo, com o foco no primeiro', async () => {
