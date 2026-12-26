@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="pt-BR">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Acervo — Biblioteca do bairro</title></head>
+<body>
+  <h1>Acervo da biblioteca</h1>
+  <p>Toque em um livro para registrar o empréstimo ou a devolução.</p>
+  <table>
+    <thead><tr><th>Título</th><th>Autoria</th><th>Situação</th><th></th></tr></thead>
+    <tbody>
+    <% for (const livro of livros) { %>
+      <tr>
+        <td><%= livro.titulo %></td><td><%= livro.autoria %></td><td><%= livro.emprestado ? 'Emprestado' : 'Disponível' %></td>
+        <td><form method="post" action="/livros/<%= livro.id %>/trocar"><button><%= livro.emprestado ? 'Devolver' : 'Emprestar' %></button></form></td>
+      </tr>
+    <% } %>
+    </tbody>
+  </table>
+</body>
+</html>

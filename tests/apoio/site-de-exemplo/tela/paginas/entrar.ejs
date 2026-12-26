@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="pt-BR">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Entrar — Biblioteca do bairro</title></head>
+<body>
+  <h1>Entrar na biblioteca</h1>
+  <% if (erro) { %><p role="alert"><%= erro %></p><% } %>
+  <form method="post" action="/entrar">
+    <label>E-mail <input name="email" type="email" required></label>
+    <label>Senha <input name="senha" type="password" required></label>
+    <button>Entrar</button>
+  </form>
+</body>
+</html>
