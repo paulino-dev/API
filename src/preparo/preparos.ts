@@ -5,16 +5,16 @@ import {
   avisoDaAnotacaoRecusada, lembreteDoDesfecho, PEDIDO_DE_ESTUDO, PEDIDO_DE_PREPARO, pedidoComResposta, pedidoDeCorrecao, pedidoDeEstudoAvulso,
 } from '../../agente/src/instrucoes-do-preparo.ts';
 import type { Atividade, Situacao } from '../../agente/src/protocolo.ts';
-import type { Banco } from '../banco/banco.js';
+import { ErroDoBanco, type Banco } from '../banco/banco.js';
 import { RespostaInvalida, type ClienteDoAgente } from '../chat/cliente-do-agente.js';
 import { ateDesistir, comLimite } from '../com-limite.js';
-import type { Conhecimento } from '../conhecimento/conhecimento.js';
+import type { Conhecimento, Recusada } from '../conhecimento/conhecimento.js';
 import { senhasDaDemonstracao } from '../demonstracao.js';
 import type { SaldoDaSala } from '../portao/portao.js';
 import { mesmoRepositorio, type Projeto, type Projetos } from '../projetos/projetos.js';
 import type { Receita } from '../receita.js';
 import { resumirFalha } from '../salas/configuracao-da-sala.js';
-import type { Conta } from '../salas/salas.js';
+import { ErroDeConsulta, type Conta } from '../salas/salas.js';
 import { ocultarSegredos } from '../seguranca/ocultar.js';
 import { ETAPA_DO_ESPACO, type ResultadoDaProva } from './prova.js';
 import { conferirResposta, ErroDePreparo } from './resposta.js';
@@ -68,10 +68,10 @@ export interface DependenciasDosPreparos {
   projetos: Pick<Projetos, 'obter' | 'comSegredos' | 'receita' | 'tecnologias' | 'chaves'>;
   conhecimento: Pick<Conhecimento, 'receber'>;
   vm: Pick<VmDoPreparo, 'criar' | 'criarDaImagem' | 'ligar' | 'desligar' | 'remover' | 'listar'>;
-  trocas: Pick<Trocas, 'naVez' | 'trocar'>;
+  trocas: Pick<Trocas, 'naVez' | 'trocar' | 'emAndamento'>;
   provar: (projeto: Projeto, entrega: Entrega, desistir: AbortSignal, aoAvancar: (mensagem: string) => void) => Promise<ResultadoDaProva>;
-  /** Uma vaga das de sala, com `gravar` sob a trava delas; `false` se não há. */
-  reservarVaga: (projetoId: string, gravar: (banco: Banco) => Promise<boolean>) => Promise<boolean>;
+  /** Uma vaga das de sala, com `gravar` sob a trava delas. Sem vaga, `false` ou o que falta para haver uma. */
+  reservarVaga: (projetoId: string, gravar: (banco: Banco) => Promise<boolean>) => Promise<boolean | string>;
   cliente: (id: string, host: string) => ClienteDoPreparo;
   portao: {
     manter: (id: string, host: string) => void;
@@ -92,6 +92,7 @@ interface Linha {
   repositorio: string;
   branch: string;
   commit: string;
+  modelo: string;
   tetoUsd: string;                    // o `pg` devolve numeric e bigint como texto
   gastoUsd: string;
   trabalhadoMs: string;
@@ -127,7 +128,9 @@ interface Trabalho {
   tentativas: string[];
   anotou: boolean;                    // a plataforma aceitou alguma anotação
   senhas: string[];                   // as de demonstração que o agente inventou
-  recusada?: string;                  // por que a `como-rodar` não foi aceita
+  buscas: Promise<void>;              // a última busca de anotações: é uma de cada vez
+  recusada?: Omit<Recusada, 'n'>;     // por que a `como-rodar` não foi aceita
+  semLugar?: string;                  // o projeto está no máximo de anotações, e alguma não coube
   avisouDaRecusa?: true;
   trocou?: true;                      // a receita nova já vale: nada mais tira o `pronto`
 }
@@ -138,6 +141,7 @@ type Proxima = Fim | { pergunta: string };
 
 const EM_ANDAMENTO = `('explorando', 'provando', 'estudando')`;
 const COM_VM = `('explorando', 'provando', 'estudando', 'aguardando')`;
+const PRECISA_DA_VM = `(estado IN ${COM_VM} OR (estado = 'na-fila' AND pergunta IS NOT NULL))`;
 const ATIVOS = `('na-fila', 'explorando', 'provando', 'estudando', 'aguardando')`;
 const DIAS_DE_ESPERA = 7;
 const MAXIMO_DE_PROVAS = 3;
@@ -145,7 +149,7 @@ const MENOR_SALDO_USD = 0.01; // o mesmo do serviço do agente
 const TENTATIVAS_DE_FALAR = 3;
 const PARTES_POR_BUSCA = 20; // a VM pode inventar anotações sem parar
 // Ao sair de um estado em andamento.
-const FECHAR = `terminado_em = now(), trabalha_desde = NULL,
+const FECHAR = `terminado_em = now(), trabalha_desde = NULL, pergunta = NULL, resposta = NULL, perguntado_em = NULL,
   trabalhado_ms = trabalhado_ms + coalesce(extract(epoch FROM now() - trabalha_desde) * 1000, 0)::bigint`;
 const HORA_MS = 60 * 60_000;
 const DIA_MS = 24 * HORA_MS;
@@ -155,6 +159,7 @@ const MAXIMO_DE_TENTATIVAS = 30;
 
 const CANCELADO = 'O preparo foi cancelado.';
 const PAROU = 'A plataforma parou enquanto o preparo estava em andamento.';
+const FALHOU = 'Uma falha da plataforma interrompeu o preparo.';
 const SEM_RESPOSTA = `Ninguém respondeu à pergunta do agente em ${DIAS_DE_ESPERA} dias.`;
 const ILEGIVEL = 'O texto do agente não pôde ser conferido contra os segredos do projeto, e não é mostrado.';
 
@@ -174,9 +179,13 @@ export class Preparos {
   private laco: Promise<void> = Promise.resolve();
   private acordar = () => {};
   private parou = false;
-  private haSobras = true; // pode haver VM para apagar
+  private readonly parada = new AbortController(); // a da plataforma
+  private haSobras = false; // pode haver VM para apagar
+  private limpeza?: Promise<void>;
   private naSubida = true;
-  private avisouDaLimpeza = false;
+  private fechouAntigos = false;
+  private readonly novos = new Set<string>(); // os pedidos e respostas que chegaram antes de fechar os de antes
+  private readonly falhas = new Map<string, string>(); // a última de cada tipo, para não repetir no registro
 
   constructor(private readonly d: DependenciasDosPreparos) {
     this.prazos = { ...PRAZOS, ...d.prazos };
@@ -190,6 +199,7 @@ export class Preparos {
     await this.d.projetos.chaves(projetoId).catch((erro: unknown) => { throw new ErroDePreparo((erro as Error).message, 409); });
     // Para quem lê o token e a conta, só o id diz de quem é: não pode ser o de uma sala.
     const id = randomBytes(4).toString('hex');
+    this.novos.add(id);
     await this.d.banco.consultar(
       `INSERT INTO preparos (id, projeto_id, tipo, repositorio, branch, modelo, teto_usd)
        SELECT $1, $2, $3, $4, $5, $6, $7 WHERE NOT EXISTS (SELECT 1 FROM salas WHERE id = $1) ON CONFLICT DO NOTHING`,
@@ -209,6 +219,7 @@ export class Preparos {
     if (!linha) throw semPergunta();
     const { segredos } = await this.d.projetos.comSegredos(projetoId);
     const resposta = conferirResposta(texto, segredos);
+    this.novos.add(linha.id);
     const [guardada] = await this.d.banco.consultar(
       `UPDATE preparos SET estado = 'na-fila', na_fila_desde = clock_timestamp(), resposta = $2 WHERE id = $1 AND estado = 'aguardando' RETURNING id`,
       [linha.id, resposta],
@@ -220,11 +231,11 @@ export class Preparos {
   /** O que está em andamento para de gastar já; a VM sai em seguida. */
   async cancelar(projetoId: string): Promise<void> {
     const [parado] = await this.d.banco.consultar(
-      `UPDATE preparos SET estado = 'interrompido', motivo = $2, terminado_em = now(), pergunta = NULL, resposta = NULL
+      `UPDATE preparos SET estado = 'interrompido', motivo = $2, terminado_em = now(), pergunta = NULL, resposta = NULL, perguntado_em = NULL
        WHERE projeto_id = $1 AND estado IN ('na-fila', 'aguardando') RETURNING id`, [projetoId, CANCELADO],
     );
     if (parado) {
-      this.haSobras = true;
+      this.limparEmSegundoPlano();
       this.acordar();
       return;
     }
@@ -278,34 +289,53 @@ export class Preparos {
     if (gravados.length === 0) console.error('Gasto de US$ %s num preparo que o banco não conhece: %s', usd.toFixed(6), id);
   }
 
-  /** Na subida. Volta logo: a limpeza das VMs e a fila seguem em segundo plano, e esperam o Incus. */
+  /**
+   * Na subida, logo depois de ocupar a porta: encerra o que ficou de antes, e não o que já foi pedido a esta plataforma. Se o
+   * banco falhar, a fila tenta de novo antes de começar qualquer um.
+   */
+  async fecharAntigos(): Promise<void> {
+    if (this.fechouAntigos) return;
+    await this.fecharParados(PAROU, true, [...this.novos]);
+    this.fechouAntigos = true;
+    this.novos.clear();
+    this.limparEmSegundoPlano();
+  }
+
+  /** Volta logo: a fila e a limpeza das VMs seguem em segundo plano, e esperam o banco e o Incus. */
   async iniciar(): Promise<void> {
-    await this.encerrarOsInterrompidos();
+    await this.fecharAntigos().catch((erro: unknown) => this.registrarFalha('fila', 'O que ficou dos preparos de antes não pôde ser encerrado, e a plataforma vai insistir', erro));
     this.laco = this.trabalhar();
   }
 
   /** O que está em andamento fica como interrompido, e as VMs saem na próxima subida. */
   async parar(): Promise<void> {
     this.parou = true;
+    this.parada.abort();
     this.atual?.parada.abort(new Desistencia('parada'));
     if (this.atual) this.d.portao.parar(this.atual.id);
     this.acordar();
-    await comLimite(this.prazos.paradaMs, () => this.laco, () => undefined);
-    await this.encerrarOsInterrompidos();
+    await comLimite(this.prazos.paradaMs, async () => void await Promise.all([this.laco, this.limpeza]), () => undefined);
+    await this.fecharParados(PAROU, true);
   }
 
   /**
-   * O que a parada pegou no meio não recomeça sozinho. A resposta que ainda esperava a vez é pedida de novo, e a VM da
-   * conversa fica. Com a troca já feita, só o estudo se perdeu.
+   * Encerra o que consta como em andamento e ninguém leva, e, com `aFila`, o que ainda esperava a vez, menos `novos`: nada
+   * recomeça sozinho. A resposta que esperava a vez é pedida de novo, e a VM da conversa fica. Com a troca já feita, só o
+   * estudo se perdeu.
    */
-  private async encerrarOsInterrompidos(): Promise<void> {
-    await this.d.banco.transacao(async (banco) => {
-      await banco.consultar(`UPDATE preparos SET estado = 'aguardando', resposta = NULL WHERE estado = 'na-fila' AND pergunta IS NOT NULL`);
-      await banco.consultar(
-        `UPDATE preparos SET estado = 'pronto', aviso = $1, ${FECHAR} WHERE tipo = 'completo' AND estado = 'estudando'`,
-        [`O estudo do produto não terminou. ${PAROU}`],
+  private async fecharParados(porque: string, aFila: boolean, novos: string[] = []): Promise<number> {
+    return this.d.banco.transacao(async (banco) => {
+      if (aFila) await banco.consultar(`UPDATE preparos SET estado = 'aguardando', resposta = NULL WHERE estado = 'na-fila' AND pergunta IS NOT NULL AND id <> ALL($1)`, [novos]);
+      const prontos = await banco.consultar(
+        `UPDATE preparos SET estado = 'pronto', aviso = $1, ${FECHAR} WHERE tipo = 'completo' AND (estado = 'estudando'
+           OR (estado = 'provando' AND imagem = (SELECT projetos.imagem FROM projetos WHERE projetos.id = projeto_id))) RETURNING id`,
+        [`O estudo do produto não terminou. ${porque}`],
       );
-      await banco.consultar(`UPDATE preparos SET estado = 'interrompido', motivo = $1, ${FECHAR} WHERE estado = 'na-fila' OR estado IN ${EM_ANDAMENTO}`, [PAROU]);
+      const interrompidos = await banco.consultar(
+        `UPDATE preparos SET estado = 'interrompido', motivo = $1, ${FECHAR} WHERE estado IN ${EM_ANDAMENTO} OR ($2 AND estado = 'na-fila' AND id <> ALL($3)) RETURNING id`,
+        [porque, aFila, novos],
+      );
+      return prontos.length + interrompidos.length;
     });
   }
 
@@ -317,8 +347,9 @@ export class Preparos {
       let esperaMs = this.prazos.filaMs;
       try {
         esperaMs = await this.darUmPasso();
+        this.falhas.delete('fila');
       } catch (erro) {
-        console.error('A fila dos preparos falhou, e vai tentar de novo: %s', resumirFalha(erro));
+        if (!this.parou) this.registrarFalha('fila', 'A fila dos preparos falhou, e vai tentar de novo', erro);
       }
       if (esperaMs > 0 && !this.parou) await comLimite(esperaMs, () => acordado.promise, () => undefined);
     }
@@ -326,44 +357,63 @@ export class Preparos {
 
   /** Devolve quanto esperar até o próximo. */
   private async darUmPasso(): Promise<number> {
+    await this.fecharAntigos();
+    // Aqui ninguém trabalha: o que consta como em andamento ficou de uma falha.
+    if (await this.fecharParados(FALHOU, false) > 0) this.limparEmSegundoPlano();
     await this.encerrarAsVencidas();
-    if (this.haSobras) {
-      await this.limpar().then(() => (this.avisouDaLimpeza = false), (erro: unknown) => {
-        if (!this.avisouDaLimpeza) console.warn('Aviso: não foi possível conferir as VMs dos preparos, e a plataforma vai insistir. %s', resumirFalha(erro));
-        this.avisouDaLimpeza = true;
-      });
-    }
-    const sobrou = this.haSobras ? this.prazos.limpezaMs : Infinity;
     if (this.parou) return 0;
     const [linha] = await this.lerLinhas(`estado = 'na-fila' ORDER BY na_fila_desde, id LIMIT 1`, []);
-    if (!linha) return Math.min(this.prazos.ociosoMs, sobrou);
-    const projeto = await this.d.projetos.obter(linha.projetoId);
-    if (!projeto?.ativo) {
+    if (!linha) return this.prazos.ociosoMs;
+    const lido = await this.d.projetos.obter(linha.projetoId);
+    if (!lido?.ativo) {
       await this.cancelar(linha.projetoId);
       return 0;
     }
+    // O novo é do projeto de agora, que pode ter mudado na fila. A conversa que continua fica com o modelo em que começou.
+    const continua = linha.pergunta !== null;
+    const projeto = continua ? { ...lido, modelo: linha.modelo } : lido;
+    const daVez: Linha = continua ? linha : {
+      ...linha, repositorio: projeto.repositorio, branch: projeto.branch, modelo: projeto.modelo, tetoUsd: String(projeto.tetoDoPreparoUsd ?? this.d.limites.tetoUsd),
+    };
 
     const parada = new AbortController();
     this.atual = { projetoId: linha.projetoId, id: linha.id, parada };
     try {
-      const estado = linha.tipo === 'estudo' ? 'estudando' : 'explorando';
-      const reservou = await this.d.reservarVaga(linha.projetoId, async (banco) => (await banco.consultar(
-        `UPDATE preparos SET estado = $2, trabalha_desde = now() WHERE id = $1 AND estado = 'na-fila' RETURNING id`, [linha.id, estado],
-      )).length > 0);
-      if (!reservou) {
-        this.andamentos.set(linha.id, 'esperando uma vaga entre as salas ativas');
-        return Math.min(this.prazos.filaMs, sobrou);
-      }
+      if (!(await this.reservar(daVez))) return this.prazos.filaMs;
       this.andamentos.set(linha.id, 'começando');
-      await this.levar(linha, projeto, parada);
-      this.andamentos.delete(linha.id);
+      await this.levar(daVez, projeto, parada);
     } finally {
       this.atual = undefined;
     }
+    this.andamentos.delete(linha.id);
+    this.limparEmSegundoPlano(); // a VM que não desligou, ou não saiu
     return 0;
   }
 
-  /** Do começo, ou da resposta, até o próximo estado em que ninguém trabalha. Só o banco fora do ar o faz lançar. */
+  /** Se não der, `andamento` diz o que se espera. */
+  private async reservar({ id, projetoId, tipo, repositorio, branch, modelo, tetoUsd }: Linha): Promise<boolean> {
+    let ocupado: string | undefined;
+    try {
+      const reservou = await this.d.reservarVaga(projetoId, async (banco) => {
+        // Sob a trava das vagas: o comando que pegar a vez do projeto depois disto já encontra este preparo gravado.
+        [ocupado] = await this.d.trocas.emAndamento(banco);
+        if (ocupado !== undefined) return false;
+        return (await banco.consultar(
+          `UPDATE preparos SET estado = $2, trabalha_desde = now(), repositorio = $3, branch = $4, modelo = $5, teto_usd = $6
+           WHERE id = $1 AND estado = 'na-fila' RETURNING id`, [id, tipo === 'estudo' ? 'estudando' : 'explorando', repositorio, branch, modelo, tetoUsd],
+        )).length > 0;
+      });
+      if (reservou === true) return true;
+      this.andamentos.set(id, ocupado !== undefined ? `esperando o \`npm run imagem-base\` de ${ocupado} terminar`
+        : reservou || 'esperando uma vaga entre as salas ativas');
+      return false;
+    } catch (erro) {
+      this.andamentos.set(id, erro instanceof ErroDeConsulta ? 'esperando o Incus responder' : 'a vaga não pôde ser reservada, e a plataforma vai tentar de novo');
+      throw erro;
+    }
+  }
+
+  /** Do começo, ou da resposta, até o próximo estado em que ninguém trabalha. Com o banco fora do ar, espera por ele. */
   private async levar(linha: Linha, projeto: Projeto, parada: AbortController): Promise<void> {
     const restaMs = this.limiteMs - Number(linha.trabalhadoMs);
     const relogio = setTimeout(() => {
@@ -371,7 +421,8 @@ export class Preparos {
       this.d.portao.parar(linha.id);
     }, Math.max(0, restaMs));
     const t: Trabalho = {
-      linha, projeto, parada, sinal: parada.signal, desde: performance.now(), evento: linha.ultimoEvento, provas: linha.provas, tentativas: [...linha.tentativas], anotou: false, senhas: [],
+      linha, projeto, parada, sinal: parada.signal, desde: performance.now(), evento: linha.ultimoEvento, provas: linha.provas,
+      tentativas: [...linha.tentativas], anotou: false, buscas: Promise.resolve(), senhas: [],
     };
     try {
       let proxima: Proxima | undefined;
@@ -467,13 +518,14 @@ export class Preparos {
           sinal.throwIfAborted();
           if (!prova.passou) return prova;
           this.avancar(t, 'trocando a imagem em uso');
+          await this.gravar(t, { imagem: prova.versao }); // se tudo parar logo depois da troca, é o que diz que ela valeu
           await this.d.trocas.trocar(projeto.id, entrega.receita, prova.versao);
           t.trocou = true;
           return prova;
         });
       } catch (erro) {
         if (!(erro instanceof ErroDePreparoEmAndamento)) throw erro;
-        this.andamentos.set(linha.id, 'esperando o `npm run imagem-base` deste projeto terminar');
+        this.andamentos.set(linha.id, 'esperando outra operação na imagem deste projeto terminar');
         await esperar(this.prazos.filaMs, undefined, { signal: sinal });
       }
     }
@@ -500,10 +552,10 @@ export class Preparos {
     await this.gravar(t, { estado: 'estudando' });
     if (!t.cliente) await this.religar(t);
     const turno = await this.fazerTurno(t, this.comORecado(t, pedido));
-    if (turno.situacao === 'concluido' && t.recusada && !t.avisouDaRecusa && !turno.semSaldo) await this.fazerTurno(t, this.comORecado(t));
+    if (turno.situacao === 'concluido' && t.recusada && !t.recusada.semLugar && !t.avisouDaRecusa && !turno.semSaldo) await this.fazerTurno(t, this.comORecado(t));
     if (turno.semSaldo && turno.situacao !== 'concluido') return this.estudoIncompleto(t, `O limite de gasto, de ${emDolares(t.linha.tetoUsd)}, foi atingido.`);
     if (turno.situacao !== 'concluido') return this.estudoIncompleto(t, 'O agente parou antes de terminar.');
-    if (t.linha.tipo === 'estudo' && !t.anotou) return this.estudoIncompleto(t, 'O agente não anotou nada.');
+    if (t.linha.tipo === 'estudo' && !t.anotou) return this.estudoIncompleto(t, t.semLugar ?? 'O agente não anotou nada.');
     return { estado: 'pronto' };
   }
 
@@ -512,11 +564,11 @@ export class Preparos {
     return t.linha.tipo === 'estudo' ? { estado: 'nao-conseguiu', motivo: texto } : { estado: 'pronto', aviso: texto };
   }
 
-  /** Junta ao pedido, uma vez, o aviso de que a `como-rodar` foi recusada. */
+  /** Junta ao pedido, uma vez, o aviso de que a `como-rodar` foi recusada, se escrevê-la de outro jeito resolver. */
   private comORecado(t: Trabalho, pedido?: string): string {
-    if (!t.recusada || t.avisouDaRecusa) return pedido ?? '';
+    if (!t.recusada || t.recusada.semLugar || t.avisouDaRecusa) return pedido ?? '';
     t.avisouDaRecusa = true;
-    return [avisoDaAnotacaoRecusada(t.recusada), pedido].filter(Boolean).join('\n\n');
+    return [avisoDaAnotacaoRecusada(t.recusada.motivo), pedido].filter(Boolean).join('\n\n');
   }
 
   /** Faz um pedido ao agente, espera o fim dele e traz o que ele anotou. */
@@ -545,12 +597,17 @@ export class Preparos {
       },
       aoMudarConexao: (conectado) => (conectado ? clearTimeout(semLigacao) : contarSemLigacao()),
     });
-    const busca = setInterval(() => void this.trazerAnotacoes(t).catch(() => {}), this.prazos.buscaMs);
+    let buscando = false; // uma busca lenta não pode deixar outras à espera, à frente da do fim
+    const busca = setInterval(() => {
+      if (buscando) return;
+      buscando = true;
+      void this.trazerAnotacoes(t).then(() => (buscando = false));
+    }, this.prazos.buscaMs);
     try {
       this.avancar(t, ATIVIDADES.pensando);
       if ((await this.enviar(t, texto, saldoUsd, () => pediu)) === 'teto') return { situacao: 'teto', custoUsd: 0, semSaldo: true };
       const situacao = await ateDesistir(sinal, () => fim.promise);
-      const depois = (await this.d.portao.fecharConta(id)) ?? await this.exigirSaldo(t);
+      const depois = (await this.insistir(() => this.d.portao.fecharConta(id), sinal)) ?? await this.exigirSaldo(t);
       await this.gravar(t, { ultimo_evento: t.evento });
       await this.trazerAnotacoes(t);
       const semSaldo = situacao === 'teto' || depois.tetoUsd - depois.gastoUsd < MENOR_SALDO_USD;
@@ -563,7 +620,7 @@ export class Preparos {
   }
 
   private async exigirSaldo(t: Trabalho): Promise<SaldoDaSala> {
-    const conta = await this.conta(t.linha.id);
+    const conta = await this.insistir(() => this.conta(t.linha.id), t.sinal);
     t.sinal.throwIfAborted();
     if (!conta) throw new Error('O preparo não está mais em andamento.');
     return conta;
@@ -599,26 +656,32 @@ export class Preparos {
     }
   }
 
-  /** Quem diz o que é novo é o cursor do banco, que muda junto com as anotações: duas buscas ao mesmo tempo não as repetem. */
-  private async trazerAnotacoes(t: Trabalho, desistir?: AbortSignal): Promise<void> {
-    const { linha: { id, projetoId, branch }, cliente } = t;
-    if (!cliente) return;
+  /** Quem diz o que é novo é o cursor do banco, que muda junto com as anotações. Nunca lança. */
+  private trazerAnotacoes(t: Trabalho, desistir: AbortSignal = t.sinal): Promise<void> {
+    const { cliente } = t;
+    if (cliente) t.buscas = t.buscas.then(() => this.buscarAnotacoes(t, cliente, desistir));
+    return t.buscas;
+  }
+
+  private async buscarAnotacoes(t: Trabalho, cliente: ClienteDoPreparo, desistir: AbortSignal): Promise<void> {
+    const { linha: { id, projetoId, branch } } = t;
     try {
       for (let parte = 0; parte < PARTES_POR_BUSCA; parte++) {
         const [cursor] = await this.d.banco.consultar<{ ultima: number; commit: string }>('SELECT ultima_anotacao AS ultima, commit FROM preparos WHERE id = $1', [id]);
         const anotacoes = await cliente.anotacoes(cursor!.ultima, desistir);
         if (anotacoes.length === 0) return;
         const { recusadas } = await this.d.conhecimento.receber({ projetoId, preparoId: id, branch, commit: cursor!.commit }, anotacoes);
-        const porque = new Map(recusadas.map(({ n, motivo }) => [n, motivo]));
+        const porque = new Map(recusadas.map(({ n, ...recusada }) => [n, recusada]));
         for (const anotacao of anotacoes) {
-          const motivo = porque.get(anotacao.n);
-          if (!motivo) t.anotou = true;
-          if (anotacao.sobre === 'tecnico' && anotacao.tipo === 'como-rodar') t.recusada = motivo;
+          const recusada = porque.get(anotacao.n);
+          if (!recusada) t.anotou = true;
+          if (recusada?.semLugar) t.semLugar = recusada.motivo;
+          if (anotacao.sobre === 'tecnico' && anotacao.tipo === 'como-rodar') t.recusada = recusada;
         }
-        if (recusadas.length > 0) console.error('Preparo %s: anotações recusadas: %d. %s', id, recusadas.length, [...new Set(porque.values())].join(' '));
+        if (recusadas.length > 0) console.error('Preparo %s: anotações recusadas: %d. %s', id, recusadas.length, [...new Set(recusadas.map(({ motivo }) => motivo))].join(' '));
       }
     } catch (erro) {
-      console.error('As anotações do preparo %s não puderam ser buscadas: %s', id, resumirFalha(erro));
+      if (!desistir.aborted) console.error('As anotações do preparo %s não puderam ser buscadas: %s', id, resumirFalha(erro));
     }
   }
 
@@ -636,6 +699,8 @@ export class Preparos {
 
   private async terminar(t: Trabalho, { estado, motivo, aviso, tentativas }: Fim): Promise<void> {
     const { linha: { id, projetoId } } = t;
+    this.d.portao.parar(id);
+    await this.insistir(() => this.d.banco.consultar('SELECT 1'), this.parada.signal); // sem ele, as últimas anotações se perderiam com a VM
     if (t.cliente) {
       this.andamentos.set(id, 'guardando o que foi anotado');
       if (t.sinal.aborted) await comLimite(this.prazos.tentativaMs, () => t.cliente!.interromper().catch(() => {}), () => undefined);
@@ -645,26 +710,36 @@ export class Preparos {
       });
       desistencia.abort();
     }
-    this.d.portao.parar(id);
     // O que foi aprendido fica, e é de onde um novo preparo parte.
     const todas = tentativas ?? [...t.tentativas, ...(estado === 'pronto' ? [] : await this.lerAnotados(id))];
+    const avisos = [aviso, estado === 'pronto' ? await this.oQueNaoFoiAnotado(t) : undefined].filter(Boolean).join(' ');
     await this.gravar(t, {
-      estado, motivo: motivo ?? null, aviso: aviso ?? null, tentativas: JSON.stringify(todas.slice(0, MAXIMO_DE_TENTATIVAS)),
+      estado, motivo: motivo ?? null, aviso: avisos || null, tentativas: JSON.stringify(todas.slice(0, MAXIMO_DE_TENTATIVAS)),
       pergunta: null, resposta: null, perguntado_em: null, terminado_em: new Date(), ...this.tempo(t),
-    });
+    }, this.parada.signal);
     this.andamentos.set(id, 'apagando a VM');
     await this.d.vm.remover(projetoId, id).catch((erro: unknown) => {
-      this.haSobras = true;
       console.error('A VM do preparo %s não pôde ser apagada, e a plataforma vai tentar de novo: %s', id, resumirFalha(erro));
     });
   }
 
   /** Os assuntos já passaram pelo filtro do conhecimento. */
   private async lerAnotados(id: string): Promise<string[]> {
-    const linhas = await this.d.banco.consultar<{ assunto: string }>(
+    const linhas = await this.insistir(() => this.d.banco.consultar<{ assunto: string }>(
       `SELECT assunto FROM conhecimento_tecnico WHERE preparo_id = $1 UNION ALL SELECT assunto FROM conhecimento_do_produto WHERE preparo_id = $1`, [id],
-    );
+    ), this.parada.signal);
     return linhas.map(({ assunto }) => `Anotou: ${assunto}`);
+  }
+
+  /** O projeto está pronto, mas quem trabalhar nele depois vai sentir falta. */
+  private async oQueNaoFoiAnotado({ linha: { tipo, projetoId }, recusada, semLugar }: Trabalho): Promise<string | undefined> {
+    if (recusada) return `A anotação de como rodar o projeto não foi guardada. ${recusada.motivo}`;
+    if (semLugar) return `Parte das anotações não foi guardada. ${semLugar}`;
+    if (tipo === 'estudo') return undefined;
+    const [anotada] = await this.insistir(() => this.d.banco.consultar(
+      `SELECT 1 FROM conhecimento_tecnico WHERE projeto_id = $1 AND tipo = 'como-rodar' LIMIT 1`, [projetoId],
+    ), this.parada.signal);
+    return anotada ? undefined : 'O agente não anotou como rodar o projeto.';
   }
 
   /** O trecho que termina agora entra na conta. */
@@ -709,46 +784,62 @@ export class Preparos {
     this.ligarAoAgente(t, await this.d.vm.ligar(t.projeto.id, t.linha.id, t.sinal));
   }
 
-  /** A que não desligar continua ocupando a vaga pelo Incus, e a limpeza tenta de novo. Sem ligação com o portão, ela não gasta. */
+  /** A que não desligar continua ocupando a vaga pelo Incus, e a limpeza tenta de novo no fim. Sem ligação com o portão, ela não gasta. */
   private async desligar(t: Trabalho): Promise<void> {
     const { linha: { id, projetoId } } = t;
     this.d.portao.parar(id);
     t.cliente = undefined;
     await this.d.vm.desligar(projetoId, id).catch((erro: unknown) => {
-      this.haSobras = true;
       console.error('A VM do preparo %s não desligou: %s', id, resumirFalha(erro));
     });
   }
 
   private async encerrarAsVencidas(): Promise<void> {
     const vencidas = await this.d.banco.consultar(
-      `UPDATE preparos SET estado = 'nao-conseguiu', motivo = $1, terminado_em = now(), pergunta = NULL
+      `UPDATE preparos SET estado = 'nao-conseguiu', motivo = $1, terminado_em = now(), pergunta = NULL, perguntado_em = NULL
        WHERE estado = 'aguardando' AND perguntado_em < now() - $2 * interval '1 day' RETURNING id`, [SEM_RESPOSTA, DIAS_DE_ESPERA],
     );
-    if (vencidas.length > 0) this.haSobras = true;
+    if (vencidas.length > 0) this.limparEmSegundoPlano();
   }
 
-  /** Apaga as VMs de que ninguém mais precisa. Só ficam as de quem espera uma resposta, desligadas, ou já a recebeu. */
-  private async limpar(): Promise<void> {
-    let falhou = false;
-    const vms = await this.d.vm.listar();
-    const esperando = new Set((await this.lerLinhas(`estado = 'aguardando' OR (estado = 'na-fila' AND pergunta IS NOT NULL)`, [])).map(({ id }) => id));
-    for (const { projetoId, id, ligada, emTransicao } of vms) {
-      if (this.parou) return;
-      try {
-        if (esperando.has(id)) {
-          if (ligada) await this.d.vm.desligar(projetoId, id);
-          continue;
+  /** Fora do caminho da fila: tirar uma VM presa leva minutos. O que falhar é tentado de novo até sair. */
+  private limparEmSegundoPlano(): void {
+    this.haSobras = true;
+    if (this.limpeza || this.parou || !this.fechouAntigos) return; // antes de fechar os de antes, não se sabe quais ficam
+    this.limpeza = (async () => {
+      while (this.haSobras && !this.parou) {
+        this.haSobras = false; // antes de listar: o que sobrar durante a limpeza pede outra
+        try {
+          await this.limpar();
+          this.falhas.delete('limpeza');
+        } catch (erro) {
+          this.haSobras = true;
+          this.registrarFalha('limpeza', 'As VMs dos preparos ainda não puderam ser conferidas ou apagadas, e a plataforma vai insistir', erro);
+          await esperar(this.prazos.limpezaMs, undefined, { signal: this.parada.signal }).catch(() => {});
         }
-        if (this.naSubida && ligada && !emTransicao) await this.recuperarAnotacoes(projetoId, id);
-        await this.d.vm.remover(projetoId, id);
-      } catch (erro) {
-        falhou = true;
-        console.error('A VM do preparo %s ainda não pôde ser apagada: %s', id, resumirFalha(erro));
       }
-    }
+      this.limpeza = undefined;
+    })();
+  }
+
+  /** Apaga as VMs de que ninguém mais precisa. Só ficam a de quem trabalha e as de quem espera uma resposta, desligadas, ou já a recebeu. */
+  private async limpar(): Promise<void> {
+    const vms = await this.d.vm.listar();
+    const linhas = new Map((await this.lerLinhas(PRECISA_DA_VM, [])).map((linha) => [linha.id, linha]));
+    const naSubida = this.naSubida;
+    const feitas = await Promise.allSettled(vms.map(async ({ projetoId, id, ligada, emTransicao }) => {
+      // Sem esperar nada entre conferir e pedir: quem começar a trabalhar depois liga a VM depois de ela desligar.
+      if (this.atual?.id === id || this.parou) return;
+      if (linhas.has(id)) {
+        if (ligada && linhas.get(id)!.estado === 'aguardando') await this.d.vm.desligar(projetoId, id);
+        return;
+      }
+      if (naSubida && ligada && !emTransicao) await this.recuperarAnotacoes(projetoId, id);
+      await this.d.vm.remover(projetoId, id);
+    }));
     this.naSubida = false;
-    this.haSobras = falhou;
+    const falha = feitas.find((feita) => feita.status === 'rejected');
+    if (falha) throw falha.reason;
   }
 
   /** O agente pode ter anotado algo entre a última busca e a queda. */
@@ -759,7 +850,7 @@ export class Preparos {
     const parada = new AbortController();
     const buscar = async () => {
       const cliente = this.d.cliente(id, await this.d.vm.ligar(projetoId, id, parada.signal));
-      const t: Trabalho = { linha, projeto, parada, sinal: parada.signal, cliente, desde: 0, evento: 0, provas: 0, tentativas: [], anotou: false, senhas: [] };
+      const t: Trabalho = { linha, projeto, parada, sinal: parada.signal, cliente, desde: 0, evento: 0, provas: 0, tentativas: [], anotou: false, buscas: Promise.resolve(), senhas: [] };
       await this.trazerAnotacoes(t, parada.signal);
     };
     await comLimite(this.prazos.recuperacaoMs, () => buscar().catch(() => {}), () => undefined);
@@ -767,11 +858,33 @@ export class Preparos {
   }
 
   /** Só enquanto ele está em andamento: o que outra parte já encerrou não muda. */
-  private async gravar({ linha: { id } }: Trabalho, valores: Record<string, unknown>): Promise<void> {
+  private async gravar({ linha: { id }, sinal }: Trabalho, valores: Record<string, unknown>, desistir = sinal): Promise<void> {
     const colunas = Object.keys(valores);
-    await this.d.banco.consultar(
+    await this.insistir(() => this.d.banco.consultar(
       `UPDATE preparos SET ${colunas.map((coluna, i) => `${coluna} = $${i + 2}`).join(', ')} WHERE id = $1 AND estado IN ${COM_VM}`, [id, ...Object.values(valores)],
-    );
+    ), desistir);
+  }
+
+  /** Uma falha curta do banco não pode custar o trabalho de horas, nem deixar um preparo sem fim. */
+  private async insistir<T>(fazer: () => Promise<T>, desistir: AbortSignal): Promise<T> {
+    for (;;) {
+      try {
+        const feito = await fazer();
+        this.falhas.delete('banco');
+        return feito;
+      } catch (erro) {
+        if (!(erro instanceof ErroDoBanco)) throw erro;
+        this.registrarFalha('banco', 'O banco falhou durante um preparo, que espera por ele', erro);
+        await esperar(this.prazos.tentativaMs, undefined, { signal: desistir });
+      }
+    }
+  }
+
+  /** A mesma, seguida, só uma vez. */
+  private registrarFalha(tipo: string, oQue: string, erro: unknown): void {
+    const motivo = resumirFalha(erro);
+    if (this.falhas.get(tipo) !== motivo) console.error('%s: %s', oQue, motivo);
+    this.falhas.set(tipo, motivo);
   }
 
   private avancar({ linha: { id }, sinal, senhas }: Trabalho, mensagem: string): void {
@@ -782,9 +895,9 @@ export class Preparos {
   /** O que vem da VM não passa por filtro confiável lá. Os segredos saem antes do corte, que poderia deixar só um pedaço de um. */
   private async mascarar({ projeto, senhas }: Trabalho, texto: string, limite: number): Promise<string> {
     try {
-      const [{ segredos }, receita] = await Promise.all([this.d.projetos.comSegredos(projeto.id), this.d.projetos.receita(projeto.id).catch(() => undefined)]);
+      const [{ segredos }, receita] = await Promise.all([this.insistir(() => this.d.projetos.comSegredos(projeto.id), this.parada.signal), this.d.projetos.receita(projeto.id).catch(() => undefined)]);
       const limpo = ocultarSegredos(texto, segredos, [...senhas, ...senhasDaDemonstracao(projeto.demonstracao), ...senhasDaDemonstracao(undefined, receita?.demonstracao)]);
-      return cortar(limpo, limite);
+      return cortar(limpo.replaceAll('\0', ''), limite); // o banco recusa esse caractere
     } catch (erro) {
       console.error('Projeto %s: %s', projeto.id, resumirFalha(erro));
       return ILEGIVEL;
@@ -797,7 +910,7 @@ export class Preparos {
 
   private lerLinhas(condicaoEOrdem: string, parametros: unknown[]): Promise<Linha[]> {
     return this.d.banco.consultar<Linha>(
-      `SELECT id, projeto_id AS "projetoId", tipo, estado, criado_em AS "criadoEm", terminado_em AS "terminadoEm", repositorio, branch, commit,
+      `SELECT id, projeto_id AS "projetoId", tipo, estado, criado_em AS "criadoEm", terminado_em AS "terminadoEm", repositorio, branch, commit, modelo,
          teto_usd AS "tetoUsd", gasto_usd AS "gastoUsd", trabalhado_ms AS "trabalhadoMs", trabalha_desde AS "trabalhaDesde", provas, pergunta,
          perguntado_em AS "perguntadoEm", resposta, motivo, aviso, tentativas, ultimo_evento AS "ultimoEvento",
          CASE WHEN estado = 'na-fila' THEN (

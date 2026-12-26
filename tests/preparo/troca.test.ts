@@ -317,6 +317,25 @@ it('sem nada pendente, a subida só lista', async () => {
   expect(incus.chamadas.every(([operacao]) => operacao === 'query')).toBe(true);
 });
 
+describe('o que sobrou', () => {
+  it('é tentado de novo até sair, também o que aparece depois, e avisa uma vez só', async () => {
+    const [, avisos] = calar();
+    const { trocas } = processo();
+    let falhas = 3;
+    const remover = vi.spyOn(ClienteIncus.prototype, 'remover').mockImplementation(async (nome: string) => {
+      if (falhas-- > 0) throw new Error('ocupada');
+      incus.instancias.delete(nome);
+    });
+    const parar = trocas.iniciar(1, 1);
+    await vi.waitFor(() => expect(nomes()).toEqual(['api-base-x']));
+    expect(avisos.mock.calls.length).toBeLessThanOrEqual(1);
+    por('prova-x-0000000a', { 'user.api.prova': '1' }, 'Running');
+    await vi.waitFor(() => expect(nomes()).toEqual(['api-base-x']));
+    parar();
+    remover.mockRestore();
+  });
+});
+
 describe('ao subir', () => {
   it('insiste até o Incus responder, e avisa uma vez só', async () => {
     const [, avisos] = calar();

@@ -24,6 +24,17 @@ export class ErroDeTrava extends Error {
 
 const INTERVALO_MS = 500;
 
+/** Das `chaves`, as que alguém tem agora, em qualquer processo. Só olha: tentar pegá-las atrapalharia quem as fosse pegar. */
+export async function travasPresas(banco: Pick<Banco, 'consultar'>, chaves: string[]): Promise<string[]> {
+  const linhas = await banco.consultar<{ chave: string }>(
+    `SELECT chave FROM unnest($1::text[]) AS chave WHERE hashtextextended(current_schema() || ':' || chave, 0) IN (
+       SELECT (classid::bigint << 32) | objid::bigint FROM pg_locks
+       WHERE locktype = 'advisory' AND objsubid = 1 AND granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+     )`, [chaves],
+  );
+  return linhas.map(({ chave }) => chave);
+}
+
 /** Cada trava ocupa uma conexão enquanto a ação dura. Vale para quem usa o mesmo esquema do banco. */
 export function criarTravas(banco: Banco, intervaloMs = INTERVALO_MS): Travas {
   return {

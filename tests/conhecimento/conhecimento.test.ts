@@ -158,7 +158,7 @@ describe('receber', () => {
       `INSERT INTO conhecimento_do_produto (projeto_id, assunto, texto, sala_id, branch, commit)
        SELECT 'pomar', 'assunto ' || i, 'x', 'pomar1', 'main', 'c' FROM generate_series(1, 199) AS i`);
     const recusadas = await receber(daSala(), produto(1, 'cabe'), produto(2, 'não cabe'), produto(3, 'Assunto 7', 'novo'), tecnico(4, 'outra lista'));
-    expect(recusadas).toEqual([{ n: 2, motivo: expect.stringMatching(/200 anotações/) }]);
+    expect(recusadas).toEqual([{ n: 2, motivo: expect.stringMatching(/200 anotações/), semLugar: true }]);
     expect((await conhecimento.doProduto('pomar')).find(({ assunto }) => assunto === 'assunto 7')!.texto).toBe('novo');
     expect(await receber(daSala('horta'), produto(1, 'a'))).toEqual([]);
     expect(await tudo()).toMatchObject({ noLimite: { produto: ['Pomar Azul'], tecnico: [] }, maximo: 200 });

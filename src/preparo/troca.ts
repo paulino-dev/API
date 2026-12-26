@@ -1,5 +1,6 @@
 import { setTimeout as esperar } from 'node:timers/promises';
-import { ErroDeTrava, type Travas } from '../banco/travas.js';
+import type { Banco } from '../banco/banco.js';
+import { ErroDeTrava, travasPresas, type Travas } from '../banco/travas.js';
 import type { Projetos } from '../projetos/projetos.js';
 import type { Receita } from '../receita.js';
 import { DESLIGADA, lerNomeDaProva, MARCA_DA_PROVA, resumirFalha } from '../salas/configuracao-da-sala.js';
@@ -21,10 +22,12 @@ const ESPERA_DA_TROCA_MS = 15 * 60_000; // pelas cópias das salas que estão ab
 const ESPERA_DO_ACERTO_MS = 60_000;
 const PRAZO_DA_REMOCAO_MS = 5 * 60_000;
 const INTERVALO_MS = 3000;
-const INTERVALO_DA_SUBIDA_MS = 30_000;
+const INSISTENCIA_MS = 30_000;
+const FOLGA_MS = 5 * 60_000; // sem nada pendente: algo pode sobrar depois
 
 const travaDaImagem = (projetoId: string) => `imagem:${projetoId}`; // compartilhada por quem copia; exclusiva de quem troca
 const travaDoPreparo = (projetoId: string) => `preparo:${projetoId}`; // de quem constrói, prova e troca
+const travaDaLimpeza = (projetoId: string) => `limpeza:${projetoId}`; // junto com a do preparo, de quem só apaga o que sobrou
 
 /** Outro processo, ou outro pedido, está com a reserva do projeto. */
 export class ErroDePreparoEmAndamento extends Error {
@@ -45,6 +48,8 @@ export class ErroDePreparoEmAndamento extends Error {
  */
 export class Trocas {
   private readonly vezes = new Map<string, () => Promise<void>>(); // lança se a reserva do projeto se perdeu
+
+  private readonly avisados = new Set<string>(); // de sobras que a limpeza ainda não conseguiu tirar
 
   constructor(private readonly d: DependenciasDasTrocas) {}
 
@@ -161,38 +166,62 @@ export class Trocas {
     }
   }
 
-  /** Na subida: insiste em `terminarTrocas` até o Incus responder, porque ele pode subir depois da plataforma. Devolve como parar. */
-  iniciar(intervaloMs = INTERVALO_DA_SUBIDA_MS): () => void {
+  /** Os projetos cuja imagem alguém está construindo, provando ou trocando agora, menos este processo. Quem só limpa não conta. */
+  async emAndamento(banco: Pick<Banco, 'consultar'>): Promise<string[]> {
+    const ids = (await banco.consultar<{ id: string }>('SELECT id FROM projetos ORDER BY id')).map(({ id }) => id).filter((id) => !this.vezes.has(id));
+    const presas = new Set(await travasPresas(banco, ids.flatMap((id) => [travaDoPreparo(id), travaDaLimpeza(id)])));
+    return ids.filter((id) => presas.has(travaDoPreparo(id)) && !presas.has(travaDaLimpeza(id)));
+  }
+
+  /**
+   * Repete `terminarTrocas`: o Incus pode subir depois da plataforma, e o que não pôde ser apagado ocupa uma vaga até sair.
+   * Devolve como parar.
+   */
+  iniciar(intervaloMs = INSISTENCIA_MS, folgaMs = FOLGA_MS): () => void {
     let parado = false;
     let proxima: NodeJS.Timeout | undefined;
-    const tentar = async (primeira: boolean): Promise<void> => {
+    let avisou = false;
+    const tentar = async (): Promise<void> => {
+      let terminou = false;
       try {
-        await this.terminarTrocas();
+        terminou = await this.terminarTrocas();
+        avisou = false;
       } catch (erro) {
-        if (primeira) console.warn('Aviso: não foi possível conferir as imagens dos projetos, e a plataforma vai insistir. %s', resumirFalha(erro));
-        if (!parado) proxima = setTimeout(() => void tentar(false), intervaloMs);
+        if (!avisou) console.warn('Aviso: não foi possível conferir as imagens dos projetos, e a plataforma vai insistir. %s', resumirFalha(erro));
+        avisou = true;
       }
+      if (!parado) proxima = setTimeout(() => void tentar(), terminou ? folgaMs : intervaloMs);
     };
-    void tentar(true);
+    void tentar();
     return () => {
       parado = true;
       clearTimeout(proxima);
     };
   }
 
-  /** Na subida: termina ou desfaz as trocas que pararam no meio e apaga o que sobrou. Não mexe no que outro processo está fazendo. */
-  async terminarTrocas(): Promise<void> {
+  /**
+   * Termina ou desfaz as trocas que pararam no meio e apaga o que sobrou. Não mexe no que alguém está fazendo. Devolve se não
+   * ficou nada para tentar de novo.
+   */
+  async terminarTrocas(): Promise<boolean> {
     const projetos = new Set((await this.d.incus.listar()).flatMap(({ nome }) => {
       const imagem = lerNomeDaImagem(nome);
       return (imagem?.papel === 'base' ? undefined : imagem?.projetoId) ?? lerNomeDaProva(nome)?.projetoId ?? [];
     }));
+    let tudo = true;
     for (const projetoId of projetos) {
       try {
-        await this.d.travas.comTrava(travaDoPreparo(projetoId), { esperaMs: 0 }, () => this.terminar(projetoId));
+        await this.d.travas.comTrava(travaDaLimpeza(projetoId), { esperaMs: 0 }, () =>
+          this.d.travas.comTrava(travaDoPreparo(projetoId), { esperaMs: 0 }, () => this.terminar(projetoId)));
+        this.avisados.delete(projetoId);
       } catch (erro) {
-        if (!(erro instanceof ErroDeTrava)) avisarDasSobras(projetoId, erro);
+        if (erro instanceof ErroDeTrava) continue;
+        tudo = false;
+        if (!this.avisados.has(projetoId)) avisarDasSobras(projetoId, erro);
+        this.avisados.add(projetoId);
       }
     }
+    return tudo;
   }
 
   private async terminar(projetoId: string): Promise<void> {
@@ -269,5 +298,5 @@ export class Trocas {
 type Imagens = Partial<Record<PapelDaImagem, InstanciaIncus>>;
 
 function avisarDasSobras(projetoId: string, erro: unknown): void {
-  console.warn(`Aviso: sobraram VMs do preparo do projeto "${projetoId}", que saem na próxima subida ou no próximo preparo. ${resumirFalha(erro)}`);
+  console.warn(`Aviso: sobraram VMs do preparo do projeto "${projetoId}", que a plataforma vai tentar apagar de novo. ${resumirFalha(erro)}`);
 }

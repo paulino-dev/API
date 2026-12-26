@@ -162,6 +162,7 @@ try {
   };
   encerrarComSinal({ pararPrazos: pararDeRepetir, servidor, conexoes: conexoesDoPortao, portao, espelho, preparos, banco });
   await escutar(servidor, porta);
+  await preparos.fecharAntigos().catch(() => {}); // `iniciar` tenta de novo, e avisa
   console.log(`plataforma ouvindo na porta ${porta}`);
   if ((await projetos.listar()).length === 0) {
     console.warn('Aviso: não há nenhum projeto no banco. Cadastre o seu em Administração, na plataforma, ou com: npm run importar-projeto');
@@ -174,9 +175,7 @@ try {
   // Sem esperar: apagar uma imagem leva minutos, e a sala que precisar de uma troca que parou no meio a termina antes.
   pararTrocas = trocas.iniciar();
   pararPrazos = ciclo.iniciar();
-  await preparos.iniciar().catch((erro: unknown) => {
-    console.error(`A fila dos preparos não começou: reinicie a plataforma. ${mensagemDe(erro)}`);
-  });
+  await preparos.iniciar();
   void espelho.iniciar(); // antes das conversas, que podem trazer mudanças de quando a plataforma estava parada
   // A conversa continua na sala mesmo com a plataforma parada: busca logo o que faltou guardar.
   try {

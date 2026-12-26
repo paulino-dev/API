@@ -89,6 +89,9 @@ const TABELAS: Record<Sobre, string> = { produto: 'conhecimento_do_produto', tec
 const CAMPOS: Record<Sobre, string[]> = { produto: ['texto'], tecnico: ['tecnologias', 'funcionou', 'naoFuncionou'] };
 const DO_PROJETO = 'projetos.nome AS projeto_nome, projetos.repositorio AS projeto_repositorio';
 // Com mais do que isto, boa parte já não apareceria nem pelo assunto numa entrega à sala, que mostra até 12.000 caracteres deles.
+/** `semLugar`: o projeto está no máximo, e escrever de outro jeito não adianta. */
+export interface Recusada { n: number; motivo: string; semLugar?: true }
+
 const MAXIMO_POR_PROJETO = 200; // em cada tabela
 const QUANTAS_POR_VEZ = 50; // na lista do administrador
 const FORMATO_DO_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -101,7 +104,7 @@ export class Conhecimento {
    * Grava as que ainda não chegaram desta origem. A malformada ou a que o filtro recusa não impede as outras, e também não
    * volta. Só lança se a origem não existir ou o banco falhar: nesse caso, nada foi gravado, e a entrega pode ser repetida.
    */
-  async receber(origem: Origem, anotacoes: Anotacao[]): Promise<{ recusadas: { n: number; motivo: string }[] }> {
+  async receber(origem: Origem, anotacoes: Anotacao[]): Promise<{ recusadas: Recusada[] }> {
     const numeroDe = (anotacao: unknown) => (eObjeto(anotacao) && eNumero(anotacao.n) ? anotacao.n : 0);
     const naOrdem = [...anotacoes].sort((a, b) => numeroDe(a) - numeroDe(b));
     return this.banco.transacao(async (banco) => {
@@ -110,12 +113,14 @@ export class Conhecimento {
       const contexto = await this.projetos.comSegredos(origem.projetoId, banco);
       const inicio = await lerCursor(banco, origem);
       let ultima = inicio;
-      const recusadas: { n: number; motivo: string }[] = [];
+      const recusadas: Recusada[] = [];
       for (const anotacao of naOrdem) {
         const n = numeroDe(anotacao);
         if (n > 0 && n <= ultima) continue;
-        const motivo = motivoDaRecusa(anotacao, contexto) ?? await gravar(banco, origem, anotacao);
+        const motivo = motivoDaRecusa(anotacao, contexto);
+        const semLugar = motivo ? undefined : await gravar(banco, origem, anotacao);
         if (motivo) recusadas.push({ n, motivo });
+        else if (semLugar) recusadas.push({ n, motivo: semLugar, semLugar: true });
         ultima = Math.max(ultima, n);
       }
       if (ultima > inicio) await gravarCursor(banco, origem, ultima);

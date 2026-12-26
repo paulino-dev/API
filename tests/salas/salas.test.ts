@@ -297,19 +297,37 @@ describe('capacidade', () => {
     it('a reserva dele só acontece com vaga, e uma sala ao mesmo tempo não a toma', async () => {
       await inserirPreparo('0000000f', 'na-fila');
       const cheia = montar(comEstados({ estado: 'pronta' }), { ativas: 1 }).salas;
-      expect(await cheia.reservarPreparo('demo', comecar('0000000f'))).toBe(false);
+      expect(await cheia.reservarPreparo('demo', comecar('0000000f'))).toBe('esperando uma vaga entre as salas ativas');
       const { salas } = montar(new GerenteFalso(), { ativas: 1 });
       const [reservou, abriu] = await Promise.allSettled([salas.reservarPreparo('demo', comecar('0000000f')), salas.abrir(ana, 'demo')]);
       expect([reservou.status === 'fulfilled' && reservou.value, abriu.status === 'fulfilled'].filter(Boolean)).toHaveLength(1);
     });
 
-    it('é um por vez, também contra o de outro processo; o que sobrou do próprio não o impede', async () => {
+    it('o que sobrou do preparo de outro projeto ocupa uma vaga, mas não segura a fila; o do próprio, nem isso', async () => {
       await inserirPreparo('0000000f', 'na-fila');
       const gerente = new GerenteFalso();
       gerente.ocupantesSemSala = ['preparo:demo-b'];
-      expect(await montar(gerente).salas.reservarPreparo('demo', comecar('0000000f'))).toBe(false);
+      expect(await montar(gerente, { ativas: 1 }).salas.reservarPreparo('demo', comecar('0000000f'))).toMatch(/vaga.*sobr.*demo-b/);
+      expect(await montar(gerente, { ativas: 2 }).salas.reservarPreparo('demo', comecar('0000000f'))).toBe(true);
+      await banco.consultar(`UPDATE preparos SET estado = 'na-fila'`);
       gerente.ocupantesSemSala = ['preparo:demo'];
       expect(await montar(gerente, { ativas: 1 }).salas.reservarPreparo('demo', comecar('0000000f'))).toBe(true);
+    });
+
+    it('com o Incus fora, a mesma falha é registrada uma vez; depois de voltar, de novo', async () => {
+      const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const gerente = new GerenteFalso();
+      const { salas } = montar(gerente);
+      const consultar = vi.spyOn(gerente, 'consultar').mockRejectedValue(new Error('incus fora do ar'));
+      const tentar = () => salas.reservarPreparo('demo', async () => true).catch(() => {});
+      for (let i = 0; i < 3; i++) await tentar();
+      expect(registro).toHaveBeenCalledOnce();
+      consultar.mockRestore();
+      await tentar();
+      vi.spyOn(gerente, 'consultar').mockRejectedValue(new Error('incus fora do ar'));
+      await tentar();
+      expect(registro).toHaveBeenCalledTimes(2);
+      registro.mockRestore();
     });
 
     it('com um em andamento, os clientes ficam com as outras duas', async () => {

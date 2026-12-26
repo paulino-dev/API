@@ -44,6 +44,11 @@ describe('ocultarSegredos', () => {
     expect(ocultarSegredos('a senha-inventada-longa b senha-inventada', ['senha-inventada', 'senha-inventada-longa'])).toBe('a *** b ***');
   });
 
+  it('conhece as mesmas chaves que as anotações e as respostas recusam', () => {
+    const corpo = 'aB3dE6gH9kL2mN5pQ8rS1tU4';
+    for (const inicio of ['GOCS' + 'PX-', 'whs' + 'ec_', 'glp' + 'at-', 'sk_' + 'test_']) expect(ocultarSegredos(`x ${inicio}${corpo} y`)).toBe('x *** y');
+  });
+
   it('sem valores, continua tirando o que tem forma de credencial', () => {
     expect(ocultarSegredos('https://ana:segredo@x.invalid ghp_abc123 Bearer abc sk-ant-x1')).toBe('https://***@x.invalid *** Bearer *** ***');
     const [inicio, fim] = ['BEGIN', 'END'].map((parte) => `-----${parte} RSA PRIVATE KEY-----`);

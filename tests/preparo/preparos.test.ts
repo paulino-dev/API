@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { DesfechoDoPreparo, Entrega } from '../../agente/src/entrega.ts';
 import { PEDIDO_DE_ESTUDO, PEDIDO_DE_PREPARO } from '../../agente/src/instrucoes-do-preparo.ts';
 import type { Anotacao, Evento, Situacao } from '../../agente/src/protocolo.ts';
-import { abrirBanco, type Banco } from '../../src/banco/banco.js';
+import { abrirBanco, ErroDoBanco, type Banco } from '../../src/banco/banco.js';
 import { RespostaInvalida, type Acompanhamento, type RespostaDoPedido } from '../../src/chat/cliente-do-agente.js';
 import { Conhecimento } from '../../src/conhecimento/conhecimento.js';
 import { Preparos, type DependenciasDosPreparos, type EstadoDoPreparo } from '../../src/preparo/preparos.js';
@@ -144,6 +144,7 @@ function montar(turnos: Turno[] = [], extras: Partial<DependenciasDosPreparos> =
     },
     trocas: {
       naVez: (_id, acao) => acao(),
+      emAndamento: async () => [],
       async trocar(projetoId, receita, versao) { passos.push('trocar'); await projetos.guardarReceita(projetoId, receita, versao); },
     },
     provar: vi.fn(async () => { passos.push(`provar com ${[...vms.values()].filter(Boolean).length} ligada`); return provas.shift() ?? PASSOU; }),
@@ -523,5 +524,267 @@ describe('o estudo avulso', () => {
     const m = montar([{ situacao: 'falhou' }]);
     await comecar(m, 'estudo');
     expect((await m.ate('nao-conseguiu')).motivo).toMatch(/estudo/i);
+  });
+});
+
+/** O banco só dos preparos, que cai por `ms`; o do resto do teste continua. */
+function bancoInstavel() {
+  let fora = false;
+  const conferir = () => { if (fora) throw new ErroDoBanco(new Error('conexão perdida')); };
+  const instavel: Banco = {
+    consultar: async (sql, parametros) => { conferir(); return banco.consultar(sql, parametros); },
+    transacao: async (tarefa) => { conferir(); return banco.transacao(tarefa); },
+    fechar: async () => {},
+  };
+  return { instavel, cair: (ms = 400) => { fora = true; setTimeout(() => { fora = false; }, ms); } };
+}
+const depsDe = (m: ReturnType<typeof montar>) => (m.preparos as unknown as { d: DependenciasDosPreparos }).d;
+const inserir = (id: string, projetoId: string, estado: string, outros: Record<string, unknown> = {}) => {
+  const campos = { id, projeto_id: projetoId, tipo: 'completo', estado, repositorio: `https://github.com/exemplo/${projetoId}-web.git`, branch: 'main', modelo: DADOS.modelo, teto_usd: 10, ...outros };
+  return banco.consultar(`INSERT INTO preparos (${Object.keys(campos).join(', ')}) VALUES (${Object.keys(campos).map((_, i) => `$${i + 1}`).join(', ')})`, Object.values(campos));
+};
+
+describe('o banco que falha no meio', () => {
+  it('no fim de um turno, o trabalho segue quando ele volta', async () => {
+    const { instavel, cair } = bancoInstavel();
+    const m = montar([{ desfecho: ENTREGOU, anotacoes: [comoRodar()] }, {}], { banco: instavel });
+    let caiu = false;
+    depsDe(m).portao.fecharConta = async (id) => {
+      const conta = await m.preparos.conta(id);
+      if (!caiu) cair();
+      caiu = true;
+      return conta;
+    };
+    await comecar(m);
+    expect(await m.ate('pronto')).toMatchObject({ gastoUsd: 1, provas: 1 });
+    await m.semVms();
+  });
+
+  it('ao terminar, o resultado é o de verdade, a VM sai, e o projeto pode ser preparado de novo', async () => {
+    const { instavel, cair } = bancoInstavel();
+    const m = montar([{ desfecho: { tipo: 'desistencia', motivo: 'Não é um site.', tentativas: [] } }], { banco: instavel });
+    const { id } = await comecar(m);
+    const { cliente } = depsDe(m);
+    depsDe(m).cliente = (...a) => {
+      const real = cliente(...a);
+      return { ...real, desfecho: async (sinal) => { const lido = await real.desfecho(sinal); cair(); return lido; } };
+    };
+    expect(await m.ate('nao-conseguiu')).toMatchObject({ motivo: 'Não é um site.' });
+    await m.semVms();
+    expect((await m.preparos.pedir('loja', 'completo')).id).not.toBe(id);
+  });
+
+  it('o texto que ele recusaria não prende o preparo', async () => {
+    const m = montar([{ desfecho: { tipo: 'desistencia', motivo: 'a\0b', tentativas: ['c\0d'] } }]);
+    await comecar(m);
+    expect(await m.ate('nao-conseguiu')).toMatchObject({ motivo: 'ab', tentativas: ['cd'] });
+  });
+
+  it('a linha em andamento que ninguém leva é encerrada, e a VM dela sai', async () => {
+    const m = montar();
+    await m.preparos.iniciar();
+    m.vms.set('loja/0000000a', true);
+    await inserir('0000000a', 'loja', 'explorando');
+    await m.ate('interrompido');
+    await m.semVms();
+  });
+});
+
+describe('sobras e comandos', () => {
+  it('a VM de outro projeto que demora a sair não segura a fila', async () => {
+    const m = montar([{ preso: true }], {}, new Map([['horta/0000000b', true]]));
+    const saiu = promessa();
+    const { vm } = depsDe(m);
+    const { remover } = vm;
+    vm.remover = async (projetoId, id) => { if (projetoId === 'horta') await saiu.promise; return remover(projetoId, id); };
+    await comecar(m);
+    await m.ate('explorando');
+    expect(m.vms.has('horta/0000000b')).toBe(true);
+    saiu.resolve();
+    await vi.waitFor(() => expect(m.vms.has('horta/0000000b')).toBe(false));
+    expect(m.vms.size).toBe(1); // a de quem trabalha fica
+  });
+
+  it.each(['horta', 'loja'])('com o comando da imagem de %s em andamento, espera por ele e diz isso', async (projetoId) => {
+    let ocupados = [projetoId];
+    const m = montar([{ preso: true }]);
+    depsDe(m).trocas.emAndamento = async () => ocupados;
+    await comecar(m);
+    await vi.waitFor(async () => expect((await m.preparos.doProjeto('loja'))?.andamento).toMatch(new RegExp(`imagem-base.*${projetoId}`)));
+    expect(m.passos).not.toContain('criar');
+    ocupados = [];
+    await m.ate('explorando');
+  });
+
+  it('o motivo da espera é o que quem dá a vaga disse', async () => {
+    const m = montar([], { reservarVaga: async () => 'esperando sair a VM que sobrou de horta' });
+    await comecar(m);
+    await vi.waitFor(async () => expect((await m.preparos.doProjeto('loja'))?.andamento).toBe('esperando sair a VM que sobrou de horta'));
+  });
+
+  it('dois cancelamentos durante uma limpeza lenta: as duas VMs saem', async () => {
+    const m = montar([], { prazos: { filaMs: 20, ociosoMs: 60_000, limpezaMs: 20 } }, new Map([['loja/0000000a', false], ['horta/0000000b', false]]));
+    await inserir('0000000a', 'loja', 'aguardando', { pergunta: 'x', perguntado_em: new Date() });
+    await inserir('0000000b', 'horta', 'aguardando', { pergunta: 'x', perguntado_em: new Date() });
+    const removendo = promessa();
+    const segue = promessa();
+    const { vm } = depsDe(m);
+    const { remover } = vm;
+    vm.remover = async (projetoId, id) => { if (projetoId === 'loja') { removendo.resolve(); await segue.promise; } return remover(projetoId, id); };
+    await m.preparos.iniciar();
+    await m.preparos.cancelar('loja');
+    await removendo.promise;
+    await m.preparos.cancelar('horta');
+    segue.resolve();
+    await m.semVms();
+  });
+
+  it('a VM que não desligou na espera é desligada depois, e a de quem voltou a trabalhar não é tocada', async () => {
+    const m = montar([{ desfecho: PERGUNTOU }, { preso: true }]);
+    const { vm } = depsDe(m);
+    const { desligar } = vm;
+    let falhas = 1;
+    vm.desligar = async (...a) => { if (falhas-- > 0) throw new Error('presa'); return desligar(...a); };
+    await comecar(m);
+    await m.ate('aguardando');
+    await vi.waitFor(() => expect([...m.vms.values()]).toEqual([false]));
+    await m.preparos.responder('loja', 'A de vendas.');
+    await m.ate('explorando');
+    await new Promise((resolver) => setTimeout(resolver, 100));
+    expect([...m.vms.values()]).toEqual([true]);
+  });
+
+  it('com o Incus fora, a mesma falha é registrada uma vez', async () => {
+    const m = montar([], { reservarVaga: async () => { throw new Error('incus fora do ar'); } }, new Map([['horta/0000000b', true]]));
+    let tentativas = 0;
+    depsDe(m).vm.remover = async () => { tentativas++; throw new Error('não removeu'); };
+    await comecar(m);
+    await vi.waitFor(() => expect(tentativas).toBeGreaterThan(3));
+    const registros = [...vi.mocked(console.error).mock.calls, ...vi.mocked(console.warn).mock.calls].map((partes) => partes.join(' '));
+    expect(registros.filter((linha) => linha.includes('incus fora do ar'))).toHaveLength(1);
+    expect(registros.filter((linha) => linha.includes('não removeu'))).toHaveLength(1);
+  });
+});
+
+describe('o projeto que muda', () => {
+  const OUTRO = 'https://github.com/exemplo/outro-web.git';
+  const mudar = () => banco.consultar(`UPDATE projetos SET repositorio = $1, branch = 'nova', modelo = 'claude-haiku-5-5', teto_do_preparo_usd = 4 WHERE id = 'loja'`, [OUTRO]);
+
+  it('na fila: o preparo usa e registra o projeto de quando começa', async () => {
+    let livre = false;
+    const m = montar([{ preso: true }], { reservarVaga: async (_id, gravar) => livre && banco.transacao(gravar) });
+    const criar = vi.spyOn(depsDe(m).vm, 'criar');
+    const { id } = await comecar(m);
+    await mudar();
+    livre = true;
+    await m.ate('explorando');
+    await vi.waitFor(() => expect(m.pedidos).toHaveLength(1));
+    expect(criar.mock.calls[0]![0]).toMatchObject({ repositorio: OUTRO, branch: 'nova', modelo: 'claude-haiku-5-5' });
+    expect(await banco.consultar('SELECT repositorio, branch, modelo FROM preparos')).toEqual([{ repositorio: OUTRO, branch: 'nova', modelo: 'claude-haiku-5-5' }]);
+    expect(await m.preparos.conta(id)).toMatchObject({ modelo: 'claude-haiku-5-5', tetoUsd: 4 });
+    expect(m.saldos).toEqual([4]);
+  });
+
+  it('na espera: a conversa continua com o modelo em que começou, no agente e na conta', async () => {
+    const m = montar([{ desfecho: PERGUNTOU }, { preso: true }]);
+    const { id } = await comecar(m);
+    await m.ate('aguardando');
+    await banco.consultar(`UPDATE projetos SET modelo = 'claude-haiku-5-5' WHERE id = 'loja'`);
+    const ligar = vi.spyOn(depsDe(m).vm, 'ligar');
+    await m.preparos.responder('loja', 'A de vendas.');
+    await m.ate('explorando');
+    await vi.waitFor(() => expect(m.pedidos).toHaveLength(2));
+    expect(ligar.mock.calls[0]![3]!.projeto.modelo).toBe(DADOS.modelo);
+    expect(await m.preparos.conta(id)).toMatchObject({ modelo: DADOS.modelo });
+  });
+
+  it('na espera, com outro repositório, não continua', async () => {
+    const m = montar([{ desfecho: PERGUNTOU }]);
+    await comecar(m);
+    await m.ate('aguardando');
+    await mudar();
+    await m.preparos.responder('loja', 'A de vendas.');
+    expect((await m.ate('nao-conseguiu')).motivo).toMatch(/mudou durante a espera/);
+  });
+});
+
+describe('a subida e a parada', () => {
+  it('parar logo depois da troca não esconde que a receita nova já vale', async () => {
+    const m = montar([{ desfecho: ENTREGOU }], { prazos: { paradaMs: 50 } });
+    const trocou = promessa();
+    const { trocas } = depsDe(m);
+    const { trocar } = trocas;
+    trocas.trocar = async (...a) => { await trocar(...a); trocou.resolve(); await new Promise((resolver) => setTimeout(resolver, 300)); };
+    await comecar(m);
+    await trocou.promise;
+    await m.preparos.parar();
+    expect(await m.preparos.doProjeto('loja')).toMatchObject({ estado: 'pronto', aviso: expect.stringMatching(/plataforma parou/) });
+  });
+
+  it('o que foi pedido durante a subida fica; o de antes, não', async () => {
+    await inserir('0000000a', 'horta', 'na-fila');
+    const m = montar([{ preso: true }]);
+    const { id } = await m.preparos.pedir('loja', 'completo');
+    await m.preparos.iniciar();
+    expect((await m.ate('explorando')).id).toBe(id);
+    expect((await m.preparos.doProjeto('horta'))?.estado).toBe('interrompido');
+  });
+
+  it('o que termina interrompido não guarda a pergunta nem a resposta', async () => {
+    await inserir('0000000a', 'loja', 'explorando', { pergunta: 'Qual?', resposta: 'A de vendas.', perguntado_em: new Date() });
+    const m = montar();
+    await m.preparos.iniciar();
+    await m.ate('interrompido');
+    expect(await banco.consultar('SELECT pergunta, resposta, perguntado_em FROM preparos')).toEqual([{ pergunta: null, resposta: null, perguntado_em: null }]);
+  });
+});
+
+describe('as anotações', () => {
+  const encher = (tabela: 'conhecimento_tecnico' | 'conhecimento_do_produto') => banco.consultar(tabela === 'conhecimento_tecnico'
+    ? `INSERT INTO conhecimento_tecnico (projeto_id, tipo, assunto, tecnologias, funcionou, preparo_id, branch, commit)
+       SELECT 'loja', 'dica', 'a ' || i, '[{"nome":"PHP"}]', 'x', '0000000f', 'main', 'c' FROM generate_series(1, 200) AS i`
+    : `INSERT INTO conhecimento_do_produto (projeto_id, assunto, texto, preparo_id, branch, commit)
+       SELECT 'loja', 'a ' || i, 'x', '0000000f', 'main', 'c' FROM generate_series(1, 200) AS i`);
+
+  it('no máximo de anotações, não paga mais um turno, e diz o motivo de verdade', async () => {
+    await inserir('0000000f', 'loja', 'nao-conseguiu', { criado_em: new Date(0) });
+    await encher('conhecimento_tecnico');
+    const m = montar([{ desfecho: ENTREGOU }, { anotacoes: [comoRodar()] }]);
+    await comecar(m);
+    expect((await m.ate('pronto')).aviso).toMatch(/200 anotações/);
+    expect(m.pedidos).toEqual([PEDIDO_DE_PREPARO, PEDIDO_DE_ESTUDO]);
+  });
+
+  it('o estudo em que nada coube diz que foi pelo máximo', async () => {
+    await inserir('0000000f', 'loja', 'nao-conseguiu', { criado_em: new Date(0) });
+    await encher('conhecimento_do_produto');
+    const m = montar([{ anotacoes: [produto()] }]);
+    await comecar(m, 'estudo');
+    expect((await m.ate('nao-conseguiu')).motivo).toMatch(/200 anotações/);
+  });
+
+  it('o completo que termina sem dizer como rodar avisa', async () => {
+    const m = montar([{ desfecho: ENTREGOU }, { anotacoes: [produto()] }]);
+    await comecar(m);
+    expect((await m.ate('pronto')).aviso).toMatch(/como rodar/);
+  });
+
+  it('são buscadas uma vez de cada vez', async () => {
+    const m = montar([{ anotacoes: [produto()], durante: () => new Promise((resolver) => setTimeout(resolver, 60)) }, {}], { prazos: { buscaMs: 2, tentativaMs: 5, filaMs: 20 } });
+    let agora = 0;
+    let maximo = 0;
+    const { cliente } = depsDe(m);
+    depsDe(m).cliente = (...a) => {
+      const real = cliente(...a);
+      return { ...real, async anotacoes(desde, desistir) {
+        maximo = Math.max(maximo, ++agora);
+        await new Promise((resolver) => setTimeout(resolver, 15));
+        agora--;
+        return real.anotacoes(desde, desistir);
+      } };
+    };
+    await comecar(m);
+    await m.ate('nao-conseguiu');
+    expect(maximo).toBe(1);
   });
 });

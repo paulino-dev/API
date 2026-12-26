@@ -160,6 +160,7 @@ export class Salas {
   // As que estão mudando entre pausada e pronta ocupam uma vaga, qualquer que seja o estado que uma consulta tenha visto.
   // O valor é quando a mudança terminou, em `relogio`, que conta também o começo das consultas.
   private readonly mudancas = new Map<string, number | undefined>();
+  private falhaDaConsulta?: string; // a última: com o Incus fora, a mesma se repetiria a cada consulta
   private relogio = 0;
   private recente?: Consulta; // a que as páginas de início dividem
 
@@ -645,9 +646,11 @@ export class Salas {
       });
     } catch (erro) {
       const mensagem = erro instanceof Error ? erro.message : String(erro);
-      console.error('Falha ao consultar as salas no Incus: %s', mensagem.replace(/\s+/g, ' '));
+      if (mensagem !== this.falhaDaConsulta) console.error('Falha ao consultar as salas no Incus: %s', mensagem.replace(/\s+/g, ' '));
+      this.falhaDaConsulta = mensagem;
       throw new ErroDeConsulta(erro);
     }
+    this.falhaDaConsulta = undefined;
     const existentes = idsDe(panorama);
     const sumidas = candidatas.filter((id) => !existentes.has(id));
     if (sumidas.length > 0) await this.fechar(sumidas);
@@ -677,17 +680,19 @@ export class Salas {
 
   /**
    * A vaga do preparo sai das mesmas das salas. `gravar` a ocupa no banco, sob a mesma trava, e diz se ocupou: ela é dele
-   * enquanto constar como em andamento, mesmo sem VM. É um preparo por vez, também contra o `npm run imagem-base`.
+   * enquanto constar como em andamento, mesmo sem VM. Sem vaga, devolve o que falta para haver uma. O que sobrou do preparo de
+   * outro projeto ocupa a dele até sair, e só isso.
    */
-  async reservarPreparo(projetoId: string, gravar: (banco: Banco) => Promise<boolean>): Promise<boolean> {
+  async reservarPreparo(projetoId: string, gravar: (banco: Banco) => Promise<boolean>): Promise<boolean | string> {
     const inicio = ++this.relogio;
     const panorama = await this.consultar();
     const minha = vagaDoPreparo(projetoId);
-    if (panorama.ocupantes.some((ocupante) => eVagaDePreparo(ocupante) && ocupante !== minha)) return false;
-    let reservou = false;
+    const sobras = panorama.ocupantes.filter((ocupante) => eVagaDePreparo(ocupante) && ocupante !== minha).map((ocupante) => ocupante.slice(vagaDoPreparo('').length));
+    let reservou: boolean | string = 'esperando uma vaga entre as salas ativas' +
+      (sobras.length > 0 ? `: sobrou a VM de um preparo de ${sobras.join(', ')}, que a plataforma está tentando apagar` : '');
     await this.comTrava(async (banco) => {
       const outros = { ...panorama, ocupantes: panorama.ocupantes.filter((ocupante) => ocupante !== minha) };
-      reservou = (await this.haVaga(banco, outros, inicio)) && (await gravar(banco));
+      if (await this.haVaga(banco, outros, inicio)) reservou = await gravar(banco);
     });
     this.recente = undefined;
     return reservou;

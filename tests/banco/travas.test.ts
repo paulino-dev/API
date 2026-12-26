@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { abrirBanco, type Banco } from '../../src/banco/banco.js';
-import { criarTravas, ErroDeTrava, type Travas } from '../../src/banco/travas.js';
+import { criarTravas, ErroDeTrava, travasPresas, type Travas } from '../../src/banco/travas.js';
 import { criarEsquemaDeTeste, type EsquemaDeTeste } from '../apoio/banco-de-teste.js';
 
 vi.setConfig({ hookTimeout: 30_000 });
@@ -86,4 +86,13 @@ it('a tarefa pode conferir que a trava ainda é dela, e fica sabendo se a conex�
 it('se a conexão cai depois de a tarefa terminar, vale o que ela fez', async () => {
   const semFim: Banco = { ...bancos[0]!, transacao: async (tarefa) => { await tarefa(bancos[0]!); throw new Error('a conexão caiu'); } };
   expect(await criarTravas(semFim).comTrava('e', { esperaMs: 0 }, async () => 'feito')).toBe('feito');
+});
+
+it('diz quais estão presas, também por outro processo, sem pegá-las', async () => {
+  const dono = await segurar(comando, 'presa');
+  expect(await travasPresas(bancos[0]!, ['presa', 'solta', 'a'])).toEqual(['presa']);
+  dono.soltar();
+  await dono.fim;
+  expect(await travasPresas(bancos[0]!, ['presa', 'solta'])).toEqual([]);
+  expect(await travasPresas(bancos[0]!, [])).toEqual([]);
 });

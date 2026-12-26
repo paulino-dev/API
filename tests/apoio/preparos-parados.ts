@@ -8,7 +8,7 @@ export function preparosParados(banco: Banco, projetos: Projetos): Preparos {
   const portao = { manter: proibido, parar: () => {}, fecharConta: proibido };
   return new Preparos({
     banco, projetos, portao, limites: { tetoUsd: 10, horas: 2 }, conhecimento: { receber: proibido }, provar: proibido, reservarVaga: proibido, cliente: proibido,
-    trocas: { naVez: proibido, trocar: proibido },
+    trocas: { naVez: proibido, trocar: proibido, emAndamento: proibido },
     vm: { criar: proibido, criarDaImagem: proibido, ligar: proibido, desligar: proibido, remover: proibido, listar: proibido },
   } satisfies DependenciasDosPreparos);
 }

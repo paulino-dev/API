@@ -85,9 +85,9 @@ try {
   if (!mudanca) avisar('sem a mudança de teste, publicar e desfazer não serão provados');
 
   const incus = new ClienteIncus(executarProcesso);
-  await exigirVaga({ banco: aberto, incus, limites, projetoId: projeto.id });
   const { trocas, prova } = montarPreparo({ banco: aberto, projetos, incus, pastaDeDados });
   await trocas.naVez(projeto.id, async () => {
+    await exigirVaga({ banco: aberto, incus, trocas, limites, projetoId: projeto.id });
     const resultado = await provar({ ...prova, aoAvancar: avisar }, projeto, { receita, mudanca }, desistencia.signal);
     if (!resultado.passou) throw new Error(`A imagem em uso não mudou. A prova parou em "${resultado.etapa}": ${resultado.motivo}`);
     if (desistencia.signal.aborted) throw new Error('Interrompida antes da troca. A imagem em uso não mudou.');

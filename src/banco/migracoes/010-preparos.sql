@@ -12,10 +12,11 @@ CREATE TABLE preparos (
   criado_em timestamptz NOT NULL DEFAULT now(),
   na_fila_desde timestamptz NOT NULL DEFAULT clock_timestamp(),
   terminado_em timestamptz,
-  repositorio text NOT NULL,                    -- os do projeto quando ele começou
+  repositorio text NOT NULL,                    -- estes, o modelo e o teto: os do projeto quando ele começou
   branch text NOT NULL,
   commit text NOT NULL DEFAULT '',              -- vazio até o código ser obtido
   modelo text NOT NULL,
+  imagem text,                                  -- a versão que passou na prova; se é a do projeto, a troca valeu
   teto_usd numeric NOT NULL CHECK (teto_usd > 0 AND teto_usd < 'Infinity'),
   gasto_usd numeric NOT NULL DEFAULT 0 CHECK (gasto_usd >= 0 AND gasto_usd < 'Infinity'),
   trabalhado_ms bigint NOT NULL DEFAULT 0,      -- sem a espera por resposta; o trecho em andamento conta desde `trabalha_desde`

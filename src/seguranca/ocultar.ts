@@ -1,10 +1,8 @@
 import { formasDe, procurarSenha, senhasProcuradas } from '../../agente/src/segredos.ts';
+import { ocultarChaves } from './chaves.js';
 
 const NOMES = /SENHA|TOKEN|KEY|API_BANCO/; // das variáveis cujo valor não pode aparecer
 const FORMAS: [RegExp, string][] = [
-  [/\bsk-ant-[\w-]+/g, '***'],
-  [/\b(?:gh[a-z]_|github_pat_)\w+/g, '***'],
-  [/\bA[KS]IA[A-Z0-9]{8,}/g, '***'],
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[^]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '***'],
   [/(\w:\/\/)[^\s/@]+@/g, '$1***@'],
   [/\b(Basic|Bearer)\s+[\w.+/=-]+/gi, '$1 ***'],
@@ -20,5 +18,5 @@ export function ocultarSegredos(texto: string, segredos: string[] = [], senhas: 
   const semValores = valores.reduce((resto, valor) => resto.replaceAll(valor, '***'), texto);
   const semSenhas = senhasProcuradas(senhas).sort((a, b) => b.length - a.length)
     .reduce((resto, senha) => resto.replace(procurarSenha(senha), '***'), semValores);
-  return FORMAS.reduce((resto, [forma, troca]) => resto.replace(forma, troca), semSenhas);
+  return FORMAS.reduce((resto, [forma, troca]) => resto.replace(forma, troca), ocultarChaves(semSenhas));
 }

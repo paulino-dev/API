@@ -1,6 +1,7 @@
 import { LIMITES, TIPOS } from '../../agente/src/anotacoes.ts';
 import { eObjeto } from '../json.js';
 import type { Projeto } from '../projetos/projetos.js';
+import { temFormatoDeChave } from '../seguranca/chaves.js';
 import type { Anotacao } from './conhecimento.js';
 import { criarCitador } from './nomes.js';
 
@@ -10,7 +11,6 @@ const MAIOR_N = 2 ** 31 - 1; // cabe no `integer` do banco
 const INVISIVEL = /[\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\u2028\u2029\u2800]/u;
 // Dos invisíveis, só o que faz parte de um emoji: o que o deixa colorido e o que junta dois num só.
 const DE_EMOJI = /\ufe0f|(?<=\p{Extended_Pictographic}[\p{Emoji_Modifier}\ufe0f]?)\u200d(?=\p{Extended_Pictographic})/gu;
-const FORMATOS_DE_CHAVE = [/sk-ant-\w/i, /(?<![a-z0-9])gh[pousr]_\w/i, /github_pat_\w/i, /(?<![A-Z0-9])A[KS]IA[A-Z0-9]{8}/, /BEGIN [A-Z0-9 ]*PRIVATE KEY/i];
 const MINIMO_SEM_FRONTEIRA = 8; // um segredo menor que isso aparece por acaso dentro de outras palavras
 
 /** Por que a anotação não pode ser guardada. Ela vem de uma VM: pode ter qualquer forma. O motivo nunca repete o que ela traz. */
@@ -33,8 +33,6 @@ export function motivoDaRecusa(anotacao: Anotacao, contexto: { projeto: Projeto;
   }
   return undefined;
 }
-
-const temFormatoDeChave = (texto: string) => FORMATOS_DE_CHAVE.some((formato) => formato.test(texto));
 
 /** De um texto qualquer: ele tem o formato de uma chave ou traz o valor de um dos segredos. */
 export function trazChaveOuSegredo(texto: string, segredos: string[]): boolean {
