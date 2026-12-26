@@ -82,6 +82,8 @@ document.addEventListener('visibilitychange', () => {
 elementos['novo-projeto'].addEventListener('click', () => abrirProjeto());
 elementos['nova-pessoa'].addEventListener('click', () => abrirPessoa());
 elementos['mais-encerradas'].addEventListener('click', mostrarMaisEncerradas);
+elementos['mais-conhecimento'].addEventListener('click', () => mostrarMaisAnotacoes('conhecimento', 'produto', 'produtos'));
+elementos['mais-tecnico'].addEventListener('click', () => mostrarMaisAnotacoes('tecnico', 'tecnico', 'tecnicas'));
 mostrarAba(abaDoEndereco(location.search));
 
 // Abas e consultas
@@ -142,6 +144,8 @@ function desenhar() {
     conhecimento.desenharFiltros(atual);
     desenharLista('conhecimento', montarProduto(atual.produto), atual.produto, produto);
     desenharLista('tecnico', montarTecnico(atual.tecnico), atual.tecnico, tecnico);
+    elementos['mais-conhecimento'].hidden = !atual.haMais.produto;
+    elementos['mais-tecnico'].hidden = !atual.haMais.tecnico;
   } else {
     elementos['sem-incus'].hidden = !atual.semIncus;
     desenharLista('salas', montarSalas(atual.abertas, agora()), atual.abertas, 'Nenhuma sala aberta.');
@@ -174,6 +178,16 @@ async function mostrarMaisEncerradas() {
   }
   buscandoMais = false;
   escrever(elementos['mais-encerradas'], 'Mostrar mais encerradas');
+}
+
+/** `campo`: o da lista na resposta; `parametro`: o de quantas pedir. */
+async function mostrarMaisAnotacoes(lista, campo, parametro) {
+  const jaNaTela = new Set(dados.conhecimento[campo].map(({ id }) => id));
+  conhecimento.pedirMais(parametro);
+  await consultar();
+  if (!elementos[`mais-${lista}`].hidden) return;
+  const nova = dados.conhecimento[campo].find(({ id }) => !jaNaTela.has(id));
+  listas[lista].primeiroBotao(nova?.id)?.focus(); // o botão usado some
 }
 
 // Ações

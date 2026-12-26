@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { setTimeout as esperar } from 'node:timers/promises';
 import { abrirBanco, type Banco } from '../../src/banco/banco.js';
 import { Conhecimento, ErroDeConhecimento, type Anotacao, type Origem, type Tecnologia } from '../../src/conhecimento/conhecimento.js';
 import { Projetos } from '../../src/projetos/projetos.js';
@@ -50,6 +51,16 @@ const unico = async () => {
   expect(produto.length + tecnico.length).toBe(1);
   return [...produto, ...tecnico][0]!;
 };
+/** Espera haver tantas consultas paradas numa trava, neste esquema. */
+async function presas(quantas: number) {
+  for (;;) {
+    const [{ n }] = await banco.consultar<{ n: number }>(
+      `SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%FOR %UPDATE%'
+       AND pid IN (SELECT pid FROM pg_locks WHERE relation IN ('projetos'::regclass, 'conhecimento_tecnico'::regclass))`) as [{ n: number }];
+    if (n >= quantas) return;
+    await esperar(10);
+  }
+}
 const paraOutro = async (projeto = 'horta') => (await conhecimento.tecnicoPara(projeto, [])).map(({ funcionou }) => funcionou);
 
 describe('receber', () => {
@@ -115,6 +126,26 @@ describe('receber', () => {
     expect((await tudo()).produto).toEqual([]);
   });
 
+  it('o nome que muda enquanto a entrega espera a vez dela já vale no filtro', async () => {
+    let entrega: Promise<unknown> | undefined;
+    await banco.transacao(async (dentro) => {
+      await dentro.consultar(`UPDATE projetos SET nome = 'Vitrine' WHERE id = 'pomar'`);
+      entrega = receber(daSala(), tecnico(1, 'a', 'Abra a Vitrine.'));
+      await presas(1);
+    });
+    expect(await entrega).toEqual([{ n: 1, motivo: expect.stringMatching(/nome do projeto/) }]);
+  });
+
+  it('o projeto tem um máximo de anotações de cada tipo: no limite, só as que existem são atualizadas', async () => {
+    await banco.consultar(
+      `INSERT INTO conhecimento_do_produto (projeto_id, assunto, texto, sala_id, branch, commit)
+       SELECT 'pomar', 'assunto ' || i, 'x', 'pomar1', 'main', 'c' FROM generate_series(1, 199) AS i`);
+    const recusadas = await receber(daSala(), produto(1, 'cabe'), produto(2, 'não cabe'), produto(3, 'Assunto 7', 'novo'), tecnico(4, 'outra lista'));
+    expect(recusadas).toEqual([{ n: 2, motivo: expect.stringMatching(/200 anotações/) }]);
+    expect((await conhecimento.doProduto('pomar')).find(({ assunto }) => assunto === 'assunto 7')!.texto).toBe('novo');
+    expect(await receber(daSala('horta'), produto(1, 'a'))).toEqual([]);
+  });
+
   it('se a gravação falha no meio, o cursor não anda', async () => {
     await expect(receber({ ...daSala(), commit: null as unknown as string }, produto(1, 'a'))).rejects.toThrow();
     await receber(daSala(), produto(1, 'a'));
@@ -156,10 +187,10 @@ describe('entre projetos', () => {
   });
 
   it('um projeto nunca altera a de outro: grava a própria, e quem lê recebe as duas', async () => {
-    await receber(doPreparo('pomar'), tecnico(1, 'a', 'do pomar'));
-    await receber(doPreparo('horta'), tecnico(1, 'a', 'da horta'));
+    await receber(doPreparo('pomar'), tecnico(1, 'a', 'do primeiro'));
+    await receber(doPreparo('horta'), tecnico(1, 'a', 'do segundo'));
     const paraHorta = await conhecimento.tecnicoPara('horta', []);
-    expect(paraHorta.map(({ funcionou, deOutroProjeto }) => [funcionou, deOutroProjeto])).toEqual([['da horta', false], ['do pomar', true]]);
+    expect(paraHorta.map(({ funcionou, deOutroProjeto }) => [funcionou, deOutroProjeto])).toEqual([['do segundo', false], ['do primeiro', true]]);
   });
 
   it('a de outro projeto não diz de onde veio', async () => {
@@ -168,6 +199,17 @@ describe('entre projetos', () => {
     const [recebida] = await conhecimento.tecnicoPara('horta', []);
     expect(Object.keys(recebida!).sort()).toEqual(['assunto', 'atualizadaEm', 'deOutroProjeto', 'funcionou', 'proximidade', 'tecnologias', 'tipo']);
     expect(JSON.stringify(recebida)).not.toMatch(new RegExp(`pomar|abcdef01|${guardada!.id}`, 'i'));
+  });
+
+  it('a liberada que passa a citar o projeto, porque ele mudou de nome, deixa de ir aos outros, e o administrador vê', async () => {
+    await receber(doPreparo(), tecnico(1, 'a', 'Abra a Vitrine e rode.'));
+    await projetos.alterar('pomar', { nome: 'Vitrine' });
+    expect([await paraOutro(), await paraOutro('pomar')]).toEqual([[], ['Abra a Vitrine e rode.']]);
+    const guardada = await unico();
+    expect(guardada).toMatchObject({ nosOutros: 'retida' });
+    expect(guardada).not.toHaveProperty('liberada');
+    await conhecimento.corrigir(guardada.id, { funcionou: 'Rode.' });
+    expect([await paraOutro(), (await unico() as { nosOutros?: string }).nosOutros]).toEqual([['Rode.'], 'atual']);
   });
 
   it('liberar confere de novo o nome do projeto, que pode ter mudado', async () => {
@@ -275,6 +317,32 @@ describe('administração', () => {
       await expect(acao()).rejects.toMatchObject({ status: 409 });
     }
     expect(await paraOutro()).toEqual([]);
+  });
+
+  it.each([['a entrega', true], ['a correção', false]])('entrega e correção ao mesmo tempo, com %s na frente: nenhuma se perde', async (_caso, entregaAntes) => {
+    await receber(doPreparo(), tecnico(1, 'a', 'lida'));
+    const { id, revisao } = await unico();
+    const acoes = [() => receber(daSala(), tecnico(1, 'a', 'do agente')), () => conhecimento.corrigir(id, { funcionou: 'corrigida' }, revisao)];
+    if (!entregaAntes) acoes.reverse();
+    const feitas: Promise<string>[] = [];
+    await banco.transacao(async (dentro) => {
+      await dentro.consultar('SELECT 1 FROM conhecimento_tecnico WHERE id = $1 FOR UPDATE', [id]);
+      for (const acao of acoes) {
+        feitas.push(acao().then(() => 'feita', ({ status }) => `recusada: ${status}`));
+        await presas(feitas.length);
+      }
+    });
+    expect(await Promise.all(feitas)).toEqual(['feita', entregaAntes ? 'recusada: 409' : 'feita']);
+    const guardada = await unico();
+    if (entregaAntes) expect(guardada).toMatchObject({ funcionou: 'do agente', corrigida: false });
+    else expect(guardada).toMatchObject({ funcionou: 'corrigida', corrigida: true, proposta: { funcionou: 'do agente' } });
+  });
+
+  it('a lista vem em partes, e diz se há mais', async () => {
+    await receber(daSala(), ...Array.from({ length: 5 }, (_, i) => produto(i + 1, `p${i}`)), ...Array.from({ length: 3 }, (_, i) => tecnico(i + 6, `t${i}`)));
+    const { produto: p, tecnico: t, haMais } = await conhecimento.listar({ produtos: 2, tecnicas: 3 });
+    expect([p.map(({ assunto }) => assunto), t.length, haMais]).toEqual([['p0', 'p1'], 3, { produto: true, tecnico: false }]);
+    expect((await tudo()).haMais).toEqual({ produto: false, tecnico: false });
   });
 
   it('apagar tira também dos outros projetos; a que não existe, 404; liberar é só do técnico', async () => {

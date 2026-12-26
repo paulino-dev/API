@@ -43,7 +43,7 @@ async function abrir(aba: string, mudar: Record<string, any> = {}, respostas: Re
     'GET admin/usuarios': () => ({ dados: { usuarios: dados.usuarios, projetos: dados.projetos } }),
     'GET admin/salas': () => ({ dados: { abertas: dados.abertas, encerradas: dados.encerradas, haMais: dados.haMais, semIncus: dados.semIncus } }),
   };
-  const conhecimento = () => ({ dados: { produto: dados.produto, tecnico: dados.tecnico, tecnologias: dados.tecnologias, projetos: dados.projetos } });
+  const conhecimento = () => ({ dados: { produto: dados.produto, tecnico: dados.tecnico, tecnologias: dados.tecnologias, projetos: dados.projetos, haMais: dados.maisConhecimento ?? { produto: false, tecnico: false } } });
   const pagina = montarPagina(lerPublico('admin.html'), (caminho, metodo) => {
     const pedido = `${metodo} ${caminho}`;
     return respostas[pedido] ?? fixas[pedido]?.() ?? (/^GET admin\/conhecimento(\?|$)/.test(pedido) ? conhecimento() : undefined) ?? { status: 204 };
@@ -410,6 +410,38 @@ describe('conhecimento', () => {
     expect(elemento('anotacao-tecnologias').value).toBe('.NET: 10\nNginx');
     await enviar('anotacao', { tecnologias: ' .NET : 9 \n\nSQL Server', naoFuncionou: '' });
     expect(mudancas()).toEqual([['PATCH admin/conhecimento/t1', { tecnologias: [{ nome: '.NET', versao: '9' }, { nome: 'SQL Server' }], naoFuncionou: '', revisao: 3 }]]);
+  });
+
+  it('a linha de tecnologia que ninguém tocou volta como era, mesmo com dois-pontos no nome ou na versão', async () => {
+    const tecnologias = [{ nome: 'Padrão A:B' }, { nome: 'Imagem', versao: 'base:3' }, { nome: 'Node', versao: '22' }];
+    const { elemento, botao, clicar, enviar, mudancas } = await abrir('conhecimento', { tecnico: [{ ...TECNICA, tecnologias }] });
+    await clicar(botao('Corrigir', 0, 'tecnico'));
+    const antes = elemento('anotacao-tecnologias').value as string;
+    await enviar('anotacao', { tecnologias: antes.replace('Node: 22', 'Node: 24') });
+    expect(mudancas()[0]![1].tecnologias).toEqual([...tecnologias.slice(0, 2), { nome: 'Node', versao: '24' }]);
+  });
+
+  it('a liberada que cita o nome novo do projeto é marcada como retida', async () => {
+    const { linhas, texto, botao, clicar, elemento } = await abrir('conhecimento', { tecnico: [{ ...TECNICA, nosOutros: 'retida' }] });
+    expect(texto(linhas('tecnico')[0]!)).toContain('Não vai aos outros projetos: a versão liberada cita este projeto');
+    await clicar(botao('Corrigir', 0, 'tecnico'));
+    expect(elemento('anotacao-dica').textContent).toContain('outros projetos');
+  });
+
+  it('as listas vêm em partes: "Mostrar mais" pede outra, a atualização a mantém, e o filtro recomeça', async () => {
+    const muitas = Array.from({ length: 51 }, (_, i) => ({ ...TECNICA, id: `t${i}`, assunto: `Recarga ${i}` }));
+    const { elemento, clicar, pedidos, dados, documento, botao } = await abrir('conhecimento', { tecnico: muitas.slice(0, 50), maisConhecimento: { produto: false, tecnico: true } });
+    expect([elemento('mais-conhecimento').hidden, elemento('mais-tecnico').hidden]).toEqual([true, false]);
+    Object.assign(dados, { tecnico: muitas, maisConhecimento: { produto: false, tecnico: false } });
+    await clicar(elemento('mais-tecnico'));
+    expect(pedidos.at(-1)).toBe('GET admin/conhecimento?tecnicas=100');
+    expect([elemento('mais-tecnico').hidden, documento.activeElement === botao('Usar em outros projetos', 50, 'tecnico')]).toEqual([true, true]);
+    await passar(ATUALIZACAO);
+    expect(pedidos.at(-1)).toBe('GET admin/conhecimento?tecnicas=100');
+    elemento('filtro-projeto').value = 'loja';
+    elemento('filtro-projeto').emitir('change');
+    await passar();
+    expect(pedidos.at(-1)).toBe('GET admin/conhecimento?projeto=loja');
   });
 
   it('apagar pede confirmação, e diz quando os outros projetos também a perdem', async () => {

@@ -179,14 +179,16 @@ export class Projetos {
   }
 
   /** O projeto e tudo dele que não pode aparecer num texto, para conferir o que vem de fora. Nunca em resposta ou log. */
-  async comSegredos(id: string): Promise<{ projeto: Projeto; segredos: string[] }> {
-    const linha = await this.ler(id);
+  async comSegredos(id: string, banco = this.banco): Promise<{ projeto: Projeto; segredos: string[] }> {
+    const linha = await this.ler(id, banco);
     if (!linha) throw naoEncontrado();
-    const segredos = [linha.github, linha.anthropic].flatMap((cifrada) => {
+    const segredos = [['do GitHub', linha.github], ['da Anthropic', linha.anthropic]].flatMap(([qual, cifrada]) => {
       try {
-        return cifrada === null ? [] : [this.cifra.decifrar(cifrada)];
+        return cifrada ? [this.cifra.decifrar(cifrada)] : [];
       } catch {
-        return []; // com a chave mestra perdida, ninguém mais a lê
+        // Com a chave mestra perdida, ninguém mais a lê: não é motivo para parar.
+        console.warn(`Aviso: a chave ${qual} do projeto "${id}" não pôde ser decifrada: os textos dele não são comparados com ela.`);
+        return [];
       }
     });
     return { projeto: paraProjeto(linha), segredos };

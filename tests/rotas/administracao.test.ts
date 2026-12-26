@@ -658,15 +658,17 @@ describe('conhecimento', () => {
   }
 
   it('lista as duas, com o projeto e as opções de filtro', async () => {
-    const { listar } = await comAnotacoes();
+    const { listar, pedir } = await comAnotacoes();
     await projetos.criar({ ...DADOS, ...CHAVES, id: 'outro', nome: 'Outro' });
     expect(await listar()).toEqual({
       produto: [expect.objectContaining({ projetoId: 'demo', projetoNome: 'Demonstração', assunto: 'Pedidos', texto: '<b>texto</b>', commit: 'c1', salaId: A, revisao: 1 })],
       tecnico: [expect.objectContaining({ assunto: 'Recarga', tipo: 'dica', nosOutros: 'nada' })],
-      tecnologias: ['Node'], projetos: [{ id: 'demo', nome: 'Demonstração' }, { id: 'outro', nome: 'Outro' }],
+      haMais: { produto: false, tecnico: false }, tecnologias: ['Node'], projetos: [{ id: 'demo', nome: 'Demonstração' }, { id: 'outro', nome: 'Outro' }],
     });
     expect(await listar('?projeto=outro')).toMatchObject({ produto: [], tecnico: [], tecnologias: ['Node'] });
     expect(await listar('?tecnologia=vue&projeto=')).toMatchObject({ produto: [{}], tecnico: [] });
+    expect(await listar('?tecnicas=0')).toMatchObject({ erro: expect.any(String) });
+    for (const valor of ['0', '-1', 'x', '1e9', '99999999999']) expect((await pedir('GET', `conhecimento?produtos=${valor}`)).status, valor).toBe(400);
     expect(await listar('?projeto=%00&tecnologia=%00')).toMatchObject({ produto: [], tecnico: [] });
   });
 

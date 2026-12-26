@@ -42,7 +42,7 @@ h3 { margin: 0; font-size: 1rem; line-height: 1.4; overflow-wrap: anywhere; }
 .acoes .botao { display: grid; place-items: center; }
 .filtros { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr)); gap: 0 1rem; margin-top: 0.5rem; }
 [data-estado='produto'] .situacao::before { display: none; }
-#mais-encerradas { margin-top: 1rem; }
+:is(#mais-encerradas, .mais) { margin-top: 1rem; }
 
 dialog { max-height: calc(100vh - 2rem); max-height: calc(100dvh - 2rem); overflow-y: auto; }
 dialog h2 { overflow-wrap: anywhere; }
@@ -134,10 +134,12 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
     <p class="linha">O que o agente aprendeu sobre cada projeto. Só o próprio projeto recebe.</p>
     <p class="vazio suave" id="vazio-conhecimento">Consultando…</p>
     <ul class="lista" id="lista-conhecimento" role="list" aria-labelledby="titulo-conhecimento" hidden></ul>
+    <button type="button" class="mais" id="mais-conhecimento" hidden>Mostrar mais de produto</button>
     <div class="topo"><h2 id="titulo-tecnico" tabindex="-1">Técnico</h2></div>
     <p class="linha">O que ele aprendeu sobre as tecnologias. O que vem de uma sala só vai aos outros projetos com "Usar em outros projetos".</p>
     <p class="vazio suave" id="vazio-tecnico">Consultando…</p>
     <ul class="lista" id="lista-tecnico" role="list" aria-labelledby="titulo-tecnico" hidden></ul>
+    <button type="button" class="mais" id="mais-tecnico" hidden>Mostrar mais técnicas</button>
   </section>
 </main>
 

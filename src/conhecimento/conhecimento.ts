@@ -1,7 +1,8 @@
 import type { Banco } from '../banco/banco.js';
 import { eObjeto } from '../json.js';
 import type { Projetos } from '../projetos/projetos.js';
-import { eNumero, motivoDaRecusa } from './filtro.js';
+import { emNfc, eNumero, motivoDaRecusa } from './filtro.js';
+import { criarCitador, type Identidade } from './nomes.js';
 import { lerTecnologia, medidorDe, type Proximidade } from './proximidade.js';
 
 export interface Tecnologia { nome: string; versao?: string }
@@ -46,11 +47,17 @@ interface ParaAdmin<C> extends Omit<Origem, 'projetoId'> {
 export type DeProdutoParaAdmin = ParaAdmin<ConteudoDeProduto> & ConteudoDeProduto;
 export type TecnicaParaAdmin = ParaAdmin<ConteudoTecnico> & ConteudoTecnico & {
   tipo: AnotacaoTecnica['tipo'];
-  nosOutros: 'nada' | 'atual' | 'anterior';
-  liberada?: ConteudoTecnico;         // só quando é a anterior
+  nosOutros: 'nada' | 'atual' | 'anterior' | 'retida'; // retida: a liberada cita o projeto, que mudou de nome, e não vai a ninguém
+  liberada?: ConteudoTecnico;         // só quando não é a atual
 };
-export interface Filtro { projetoId?: string; tecnologia?: string } // a tecnologia só filtra a lista técnica
-export interface ListaDoConhecimento { produto: DeProdutoParaAdmin[]; tecnico: TecnicaParaAdmin[]; tecnologias: string[] }
+/** A tecnologia só filtra a lista técnica. `produtos` e `tecnicas`: quantas de cada trazer, do começo. */
+export interface Filtro { projetoId?: string; tecnologia?: string; produtos?: number; tecnicas?: number }
+export interface ListaDoConhecimento {
+  produto: DeProdutoParaAdmin[];
+  tecnico: TecnicaParaAdmin[];
+  haMais: { produto: boolean; tecnico: boolean };
+  tecnologias: string[];              // de todas, para escolher o filtro
+}
 
 /** Algo que o administrador precisa saber; a mensagem pode ir para a tela. */
 export class ErroDeConhecimento extends Error {
@@ -63,7 +70,8 @@ type Sobre = Anotacao['sobre'];
 interface Linha {
   id: string;
   projeto_id: string;
-  projeto_nome: string;
+  projeto_nome: string;               // este e o seguinte, só com DO_PROJETO
+  projeto_repositorio: string;
   assunto: string;
   sala_id: string | null;
   preparo_id: string | null;
@@ -83,6 +91,10 @@ interface Linha {
 
 const TABELAS: Record<Sobre, string> = { produto: 'conhecimento_do_produto', tecnico: 'conhecimento_tecnico' };
 const CAMPOS: Record<Sobre, string[]> = { produto: ['texto'], tecnico: ['tecnologias', 'funcionou', 'naoFuncionou'] };
+const DO_PROJETO = 'projetos.nome AS projeto_nome, projetos.repositorio AS projeto_repositorio';
+// Com mais do que isto, só os assuntos, de até 120 caracteres, já não caberiam nos 24.000 de uma entrega à sala.
+const MAXIMO_POR_PROJETO = 200; // em cada tabela
+const QUANTAS_POR_VEZ = 50; // na lista do administrador
 const FORMATO_DO_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 /** O que os agentes aprenderam: sobre o produto, só para o próprio projeto; sobre as tecnologias, também para os outros. */
@@ -94,21 +106,20 @@ export class Conhecimento {
    * volta. Só lança se a origem não existir ou o banco falhar: nesse caso, nada foi gravado, e a entrega pode ser repetida.
    */
   async receber(origem: Origem, anotacoes: Anotacao[]): Promise<{ recusadas: { n: number; motivo: string }[] }> {
-    const contexto = await this.projetos.comSegredos(origem.projetoId);
     const numeroDe = (anotacao: unknown) => (eObjeto(anotacao) && eNumero(anotacao.n) ? anotacao.n : 0);
     const naOrdem = [...anotacoes].sort((a, b) => numeroDe(a) - numeroDe(b));
     return this.banco.transacao(async (banco) => {
       // Uma entrega por projeto de cada vez: a mesma, repetida ao mesmo tempo, já encontra o cursor adiante.
       await banco.consultar('SELECT 1 FROM projetos WHERE id = $1 FOR NO KEY UPDATE', [origem.projetoId]);
+      const contexto = await this.projetos.comSegredos(origem.projetoId, banco);
       const inicio = await lerCursor(banco, origem);
       let ultima = inicio;
       const recusadas: { n: number; motivo: string }[] = [];
       for (const anotacao of naOrdem) {
         const n = numeroDe(anotacao);
         if (n > 0 && n <= ultima) continue;
-        const motivo = motivoDaRecusa(anotacao, contexto);
+        const motivo = motivoDaRecusa(anotacao, contexto) ?? await gravar(banco, origem, anotacao);
         if (motivo) recusadas.push({ n, motivo });
-        else await gravar(banco, origem, anotacao);
         ultima = Math.max(ultima, n);
       }
       if (ultima > inicio) await gravarCursor(banco, origem, ultima);
@@ -123,13 +134,19 @@ export class Conhecimento {
     return linhas.map(({ assunto, texto, branch, commit, atualizada_em: atualizadaEm }) => ({ assunto, texto, branch, commit, atualizadaEm }));
   }
 
-  /** As próprias, como estão, e a versão liberada das dos outros. Primeiro as de tecnologias mais próximas das dadas. */
+  /**
+   * As próprias, como estão, e a versão liberada das dos outros, menos a que cita o projeto dela: ele pode ter mudado de
+   * nome depois. Primeiro as de tecnologias mais próximas das dadas.
+   */
   async tecnicoPara(projetoId: string, tecnologias: Tecnologia[]): Promise<GuardadaTecnica[]> {
     const linhas = await this.banco.consultar<Linha>(
-      'SELECT * FROM conhecimento_tecnico WHERE projeto_id = $1 OR liberada IS NOT NULL ORDER BY atualizada_em DESC, id', [projetoId],
+      `SELECT guardada.*, ${DO_PROJETO} FROM conhecimento_tecnico AS guardada JOIN projetos ON projetos.id = projeto_id
+       WHERE projeto_id = $1 OR liberada IS NOT NULL ORDER BY atualizada_em DESC, guardada.id`, [projetoId],
     );
     const medir = medidorDe(tecnologias);
+    const estaRetida = conferenteDeRetidas();
     return linhas
+      .filter((linha) => linha.projeto_id === projetoId || !estaRetida(linha))
       .map((linha) => {
         const { tipo, assunto, branch, commit } = linha;
         const propria = linha.projeto_id === projetoId;
@@ -145,29 +162,36 @@ export class Conhecimento {
       .map(({ guardada }) => guardada);
   }
 
-  async listar({ projetoId, tecnologia }: Filtro = {}): Promise<ListaDoConhecimento> {
-    const ler = (sobre: Sobre) => this.banco.consultar<Linha>(
-      `SELECT guardada.*, projetos.nome AS projeto_nome FROM ${TABELAS[sobre]} AS guardada JOIN projetos ON projetos.id = projeto_id
-       ORDER BY lower(projetos.nome), projeto_id, lower(assunto), guardada.id`,
+  async listar({ projetoId, tecnologia, produtos = QUANTAS_POR_VEZ, tecnicas = QUANTAS_POR_VEZ }: Filtro = {}): Promise<ListaDoConhecimento> {
+    const ler = (sobre: Sobre, colunas: string, filtro = '', parametros: unknown[] = []) => this.banco.consultar<Linha>(
+      `SELECT ${colunas} FROM ${TABELAS[sobre]} AS guardada JOIN projetos ON projetos.id = projeto_id ${filtro}`, parametros,
     );
-    const [produto, tecnico] = await Promise.all([ler('produto'), ler('tecnico')]);
+    const ORDEM = 'ORDER BY lower(projetos.nome), projeto_id, lower(assunto), guardada.id';
+    const TUDO = `guardada.*, ${DO_PROJETO}`;
+    const [produto, resumos] = await Promise.all([
+      ler('produto', TUDO, `WHERE $1::text IS NULL OR projeto_id = $1 ${ORDEM} LIMIT $2`, [projetoId ?? null, produtos + 1]),
+      ler('tecnico', 'guardada.id, projeto_id, tecnologias', ORDEM), // sem os textos, para comparar as tecnologias aqui
+    ]);
     const nomes = new Map<string, string>(); // um para cada tecnologia, como a primeira anotação a escreveu
-    for (const { nome } of tecnico.flatMap(({ tecnologias }) => tecnologias)) {
+    for (const { nome } of resumos.flatMap(({ tecnologias }) => tecnologias)) {
       const { chave } = lerTecnologia({ nome });
       if (!nomes.has(chave)) nomes.set(chave, nome);
     }
     const procurada = tecnologia && lerTecnologia({ nome: tecnologia }).chave;
-    const doProjeto = (linha: Linha) => !projetoId || linha.projeto_id === projetoId;
-    const daTecnologia = (linha: Linha) => !procurada || linha.tecnologias.some(({ nome }) => lerTecnologia({ nome }).chave === procurada);
+    const escolhidas = resumos.filter((linha) => (!projetoId || linha.projeto_id === projetoId)
+      && (!procurada || linha.tecnologias.some(({ nome }) => lerTecnologia({ nome }).chave === procurada)));
+    const tecnico = await ler('tecnico', TUDO, `WHERE guardada.id = ANY($1) ${ORDEM}`, [escolhidas.slice(0, tecnicas).map(({ id }) => id)]);
+    const estaRetida = conferenteDeRetidas();
     return {
-      produto: produto.filter(doProjeto).map((linha) => ({ ...paraAdmin<ConteudoDeProduto>(linha), texto: linha.texto })),
-      tecnico: tecnico.filter((linha) => doProjeto(linha) && daTecnologia(linha)).map((linha) => {
-        const nosOutros = !linha.liberada ? 'nada' : estaLiberada(linha) ? 'atual' : 'anterior';
+      produto: produto.slice(0, produtos).map((linha) => ({ ...paraAdmin<ConteudoDeProduto>(linha), texto: linha.texto })),
+      tecnico: tecnico.map((linha) => {
+        const nosOutros = !linha.liberada ? 'nada' : estaRetida(linha) ? 'retida' : estaLiberada(linha) ? 'atual' : 'anterior';
         return {
           ...paraAdmin<ConteudoTecnico>(linha), tipo: linha.tipo, ...conteudoTecnico(linha), nosOutros,
-          ...(nosOutros === 'anterior' && { liberada: linha.liberada!.conteudo }),
+          ...(linha.liberada && !estaLiberada(linha) && { liberada: linha.liberada.conteudo }),
         };
       }),
+      haMais: { produto: produto.length > produtos, tecnico: escolhidas.length > tecnicas },
       tecnologias: [...nomes.values()].sort((a, b) => a.localeCompare(b, 'pt-BR')),
     };
   }
@@ -226,13 +250,13 @@ export class Conhecimento {
     const achada = FORMATO_DO_ID.test(id) ? await this.achar(id) : undefined;
     if (!achada) throw naoEncontrada();
     const { sobre, projetoId } = achada;
-    const contexto = await this.projetos.comSegredos(projetoId);
     await this.banco.transacao(async (banco) => {
       const [linha] = await banco.consultar<Linha>(`SELECT * FROM ${TABELAS[sobre]} WHERE id = $1 FOR UPDATE`, [id]);
       if (!linha) throw naoEncontrada();
       if (revisao !== undefined && linha.revisao !== revisao) {
         throw new ErroDeConhecimento('Esta anotação mudou depois que você a leu. Confira a versão atual e tente de novo.', 409);
       }
+      const contexto = await this.projetos.comSegredos(projetoId, banco);
       await atualizar(banco, sobre, id, mudar(linha, sobre, (anotacao) => {
         const motivo = motivoDaRecusa(anotacao, contexto);
         if (motivo) throw new ErroDeConhecimento(motivo);
@@ -264,8 +288,11 @@ async function gravarCursor(banco: Banco, { salaId }: Origem, ultima: number): P
   if (salaId !== undefined) await banco.consultar('UPDATE salas SET ultima_anotacao = $2 WHERE id = $1', [salaId, ultima]);
 }
 
-/** Cria a do assunto ou atualiza a que existe no projeto. A corrigida pelo administrador não muda: a nova fica como proposta. */
-async function gravar(banco: Banco, { projetoId, ...origem }: Origem, anotacao: Anotacao): Promise<void> {
+/**
+ * Cria a do assunto ou atualiza a que existe no projeto. A corrigida pelo administrador não muda: a nova fica como proposta.
+ * Devolve o motivo se não couber mais nenhuma.
+ */
+async function gravar(banco: Banco, { projetoId, ...origem }: Origem, anotacao: Anotacao): Promise<string | undefined> {
   const { sobre } = anotacao;
   const assunto = emUmaLinha(anotacao.assunto);
   const identidade = { projeto_id: projetoId, assunto, ...(anotacao.sobre === 'tecnico' && { tipo: anotacao.tipo }) };
@@ -276,6 +303,11 @@ async function gravar(banco: Banco, { projetoId, ...origem }: Origem, anotacao: 
   );
   const em = new Date().toISOString();
   if (!atual) {
+    const [{ total }] = await banco.consultar<{ total: number }>(
+      `SELECT count(*)::int AS total FROM ${TABELAS[sobre]} WHERE projeto_id = $1`, [projetoId]) as [{ total: number }];
+    if (total >= MAXIMO_POR_PROJETO) {
+      return `O projeto já tem ${MAXIMO_POR_PROJETO} anotações ${sobre === 'produto' ? 'de produto' : 'técnicas'}, que é o máximo: só dá para atualizar as que existem.`;
+    }
     const valores = { ...identidade, ...daOrigem(conteudo, origem, em) };
     const colunas = Object.keys(valores);
     await banco.consultar(
@@ -286,6 +318,7 @@ async function gravar(banco: Banco, { projetoId, ...origem }: Origem, anotacao: 
   } else {
     await atualizar(banco, sobre, atual.id, daOrigem(conteudo, origem, em));
   }
+  return undefined;
 }
 
 /** As colunas do que o agente escreveu. A técnica que vem de um preparo vale logo para os outros projetos. */
@@ -303,8 +336,8 @@ async function atualizar(banco: Banco, sobre: Sobre, id: string, valores: Record
 
 const liberar = (conteudo: Conteudo) => JSON.stringify({ conteudo, em: new Date().toISOString() });
 const naoEncontrada = () => new ErroDeConhecimento('Anotação não encontrada.', 404);
-const emUmaLinha = (texto: string) => texto.normalize('NFC').trim().replace(/\s+/g, ' ');
-const emLinhas = (texto: string) => texto.replace(/\r\n?/g, '\n').trim();
+const emUmaLinha = (texto: string) => emNfc(texto).trim().replace(/\s+/g, ' ');
+const emLinhas = (texto: string) => emNfc(texto).replace(/\r\n?/g, '\n').trim();
 
 /** Só os campos conhecidos: o que mais a anotação trouxer não é guardado. */
 function conteudoLimpo(anotacao: Anotacao): Conteudo {
@@ -341,6 +374,17 @@ function mesmoConteudo(a: Conteudo, b: Conteudo): boolean {
 
 function estaLiberada(linha: Linha): boolean {
   return Boolean(linha.liberada) && mesmoConteudo(linha.liberada!.conteudo, conteudoTecnico(linha));
+}
+
+/** Confere muitas de uma vez, de vários projetos: se a versão liberada cita o projeto dela, como ele se chama agora. */
+function conferenteDeRetidas(): (linha: Linha) => boolean {
+  const citadores = new Map<string, (texto: string) => boolean>();
+  return ({ projeto_id: id, projeto_nome: nome, projeto_repositorio: repositorio, assunto, liberada }) => {
+    if (!liberada) return false;
+    if (!citadores.has(id)) citadores.set(id, criarCitador({ id, nome, repositorio } satisfies Identidade));
+    const { tecnologias, funcionou, naoFuncionou = '' } = liberada.conteudo;
+    return [assunto, funcionou, naoFuncionou, ...tecnologias.map(({ nome: qual, versao = '' }) => `${qual} ${versao}`)].some(citadores.get(id)!);
+  };
 }
 
 function paraAdmin<C>(linha: Linha): ParaAdmin<C> {

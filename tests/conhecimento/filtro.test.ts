@@ -4,14 +4,16 @@ import { motivoDaRecusa } from '../../src/conhecimento/filtro.js';
 import type { Projeto } from '../../src/projetos/projetos.js';
 
 const projeto: Projeto = {
-  id: 'p1', nome: 'Pomar Azul', repositorio: 'https://github.com/exemplo/quitanda-web.git', branch: 'main', receita: 'receitas/x.json', modelo: 'm',
+  id: 'pomar-id', nome: 'Pomar Azul', repositorio: 'https://github.com/exemplo/quitanda-web.git', branch: 'main', receita: 'receitas/x.json', modelo: 'm',
   tetoPorSalaUsd: 1, ativo: true,
 };
 const produto = (campos: object = {}) => ({ n: 1, sobre: 'produto', assunto: 'Tela de pedidos', texto: 'Lista os pedidos.', ...campos }) as Anotacao;
 const tecnico = (campos: object = {}) => ({
   n: 1, sobre: 'tecnico', tipo: 'problema', tecnologias: [{ nome: '.NET', versao: '10' }], assunto: 'Recarga', funcionou: 'Reiniciar.', ...campos,
 }) as Anotacao;
-const recusa = (anotacao: unknown, segredos: string[] = []) => motivoDaRecusa(anotacao as Anotacao, { projeto, segredos });
+const recusa = (anotacao: unknown, segredos: string[] = [], outros: Partial<Projeto> = {}) => (
+  motivoDaRecusa(anotacao as Anotacao, { projeto: { ...projeto, ...outros }, segredos })
+);
 
 describe('o que passa', () => {
   it.each([
@@ -19,6 +21,7 @@ describe('o que passa', () => {
     ['versão ausente', tecnico({ tecnologias: [{ nome: 'Nginx' }] })], ['no limite', produto({ assunto: 'a'.repeat(120), texto: 'b'.repeat(4000) })],
     ['nome do projeto no produto', produto({ texto: 'O Pomar Azul fica em quitanda-web.' })],
     ['palavras que só contêm parte do nome', tecnico({ funcionou: 'O pomar é azulado.' })],
+    ['emojis', tecnico({ funcionou: 'Pronto ✔️ 👩‍💻 👩🏽‍💻 🏳️‍🌈 1️⃣' })],
     ['o que lembra uma chave', tecnico({ funcionou: 'A variável API_KEY recebe a chave pública, e GHA_TOKEN, o AKI.' })],
   ])('%s', (_caso, anotacao) => expect(recusa(anotacao)).toBeUndefined());
 });
@@ -31,7 +34,11 @@ describe('formato', () => {
     ['assunto longo', produto({ assunto: 'a'.repeat(121) })], ['assunto em duas linhas', produto({ assunto: 'a\nb' })],
     ['texto longo', produto({ texto: 'a'.repeat(4001) })], ['texto ausente', produto({ texto: undefined })],
     ['caractere nulo', produto({ texto: 'a\0b' })], ['controle do terminal', produto({ texto: '\u001b[31m' })],
-    ['caractere invisível', produto({ texto: 'a\u200bb' })], ['texto invertido', produto({ texto: 'a\u202eb' })], ['meio caractere', produto({ texto: 'a\ud800' })],
+    ['caractere invisível', produto({ texto: 'a\u200bb' })], ['junção invisível', produto({ texto: 'a\u034fb' })],
+    ['espaço coreano invisível', tecnico({ funcionou: 'Pomar\u3164Azul' })], ['braille vazio', produto({ texto: 'a\u2800b' })],
+    ['texto escondido em variações', produto({ texto: `a${String.fromCodePoint(0xe0100, 0xe0141)}` })],
+    ['emenda de emoji entre letras', produto({ texto: 'gh\u200dp_' })],
+    ['longo só depois de normalizado', produto({ texto: '\u0344'.repeat(4000) })], ['texto invertido', produto({ texto: 'a\u202eb' })], ['meio caractere', produto({ texto: 'a\ud800' })],
     ['outro tipo de técnica', tecnico({ tipo: 'receita' })], ['tipo do protótipo', tecnico({ tipo: 'constructor' })],
     ['sem tecnologias', tecnico({ tecnologias: [] })], ['tecnologias em texto', tecnico({ tecnologias: '.NET' })],
     ['tecnologias demais', tecnico({ tecnologias: Array(11).fill({ nome: 'a' }) })], ['tecnologia nula', tecnico({ tecnologias: [null] })],
@@ -68,6 +75,15 @@ describe('segredos', () => {
     }
   });
 
+  it('as formas de compatibilidade da mesma chave, ou do mesmo segredo, também são recusadas', () => {
+    const larga = (texto: string) => texto.replace(/[!-~]/g, (letra) => String.fromCharCode(letra.charCodeAt(0) + 0xfee0));
+    for (const texto of [larga('ghp_inventada0123'), larga('sk-ant-inventada'), 'A\u212aIAINVENTADA0123', 'sk-\ufe0fant-inventada']) {
+      expect(recusa(produto({ texto })), texto).toMatch(/chave/);
+    }
+    for (const texto of [larga('Valor-inventado'), 'Valor\ufe0f-inventado']) expect(recusa(produto({ texto }), ['Valor-inventado']), texto).toMatch(/segredo/);
+    expect(recusa(produto({ texto: 'O\u212a-inventado' }), ['OK-inventado'])).toMatch(/segredo/);
+  });
+
   it('um segredo curto só conta inteiro, e um vazio, nunca', () => {
     expect(recusa(produto({ texto: 'senha abc1.' }), ['abc1'])).toMatch(/segredo/);
     expect(recusa(produto({ texto: 'xabc12' }), ['abc1', '', ' '])).toBeUndefined();
@@ -75,9 +91,38 @@ describe('segredos', () => {
 });
 
 describe('nome do projeto, só na técnica', () => {
-  it.each(['Pomar Azul', 'POMAR-AZUL', 'pomar_azul', 'PomarAzul.Api', 'pomarazul', 'Pomar  Ázul', 'quitanda-web', 'QuitandaWebContext', 'exemplo/quitanda-web.git'])('%s', (nome) => {
+  const citar = (texto: string, outros: Partial<Projeto> = {}) => recusa(tecnico({ funcionou: `Abra ${texto} e rode.` }), [], outros);
+  const repositorio = (qual: string) => ({ repositorio: `https://github.com/${qual}.git` });
+
+  it.each([
+    'Pomar Azul', 'POMAR-AZUL', 'pomar_azul', 'PomarAzul.Api', 'pomarazul', 'Pomar  Ázul', 'quitanda-web', 'QuitandaWeb', 'exemplo/quitanda-web.git',
+    'pomar-id', '/srv/Pomar_ID', 'api-pomar-id', 'api-base-pomar-id', 'sala-pomar-id-0a1b2c3d', 'preparo-pomar-id-0a1b2c3d', 'https://github.com/exemplo', 'git@github.com:exemplo/outro',
+  ])('%s', (nome) => {
     for (const campos of [{ assunto: nome }, { funcionou: `Abra ${nome} e rode.` }, { naoFuncionou: nome }, { tecnologias: [{ nome }] }]) {
       expect(recusa(tecnico(campos))).toMatch(/projeto/);
     }
+  });
+
+  it('só palavras inteiras contam, mas o nome pode ter sido escrito junto', () => {
+    const gestao = { nome: 'Gestao de' };
+    expect(['digestaode', 'a digestão de', 'gestão demais', 'gestaodeX'].map((texto) => citar(texto, gestao))).toEqual(Array(4).fill(undefined));
+    for (const texto of ['Gestão de', 'gestaode', 'GESTAO-DE']) expect(citar(texto, gestao), texto).toMatch(/projeto/);
+    for (const texto of ['pomar azul', 'PomarAzul']) expect(citar(texto, { nome: 'PomarAzul' }), texto).toMatch(/projeto/);
+    expect(citar('github.com/exemplo-de-outro/x')).toBeUndefined();
+  });
+
+  it.each([
+    ['repositório', repositorio('exemplo/api'), ['OpenAPI', '/api/saude', 'a API'], ['exemplo/api', 'https://github.com/Exemplo/API.git']],
+    ['repositório', repositorio('exemplo/front-end'), ['o frontend', 'front-end', 'Front End'], ['exemplo/front-end']],
+    ['nome', { nome: 'Web App' }, ['um webapp', 'web-app'], ['github.com/exemplo']],
+    ['id', { id: 'app-web' }, ['o app web'], ['api-app-web', 'sala-app-web-0a1b2c3d', 'preparo-app-web-1']],
+  ] as [string, Partial<Projeto>, string[], string[]][])('%s genérico (%j): passa como palavra, e não quando identifica', (_caso, outros, passam, recusadas) => {
+    for (const texto of passam) expect(citar(texto, outros), texto).toBeUndefined();
+    for (const texto of recusadas) expect(citar(texto, outros), texto).toMatch(/projeto/);
+  });
+
+  it('uma palavra a mais já deixa de ser genérico', () => {
+    expect(citar('a api de pomares', repositorio('exemplo/api-pomares'))).toBeUndefined();
+    expect(citar('api pomares', repositorio('exemplo/api-pomares'))).toMatch(/projeto/);
   });
 });

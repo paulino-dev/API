@@ -153,6 +153,8 @@ No técnico, cada projeto tem as suas anotações: um projeto lê as dos outros,
 
 Não entram senhas, chaves, dados de pessoas nem o que o cliente disse. O técnico não leva nome de projeto, de cliente, regra de negócio nem trecho de código. A instrução diz isso ao agente, e a plataforma recusa o que parecer chave e o que citar o nome ou o repositório do projeto. O filtro não pega tudo; por isso a seção 6.4.
 
+**[proposta]** O nome, o repositório e o identificador do projeto são procurados como palavras inteiras, juntas ou separadas, sem diferenciar maiúsculas nem acentos. Quando um deles é feito só de palavras genéricas de tecnologia (como `api`, `web` ou `front-end`; a lista está em `src/conhecimento/nomes.ts`), ele só é recusado nas formas que identificam o projeto: `dono/repositório`, o endereço no GitHub e os nomes de instância e de imagem. O motivo: um repositório chamado `api` faria a plataforma recusar quase todo o conhecimento técnico dele.
+
 ### 6.3 Quem recebe
 
 - **Sala:** todo o conhecimento do produto daquele projeto e o técnico das tecnologias dele. Se o commit mudou, o agente recebe também a lista de arquivos alterados desde cada anotação, confere as afetadas e atualiza o que mudou, quando o pedido do cliente passar por elas. Ele não faz o cliente esperar por uma revisão geral.

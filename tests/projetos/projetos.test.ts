@@ -348,7 +348,10 @@ describe('comSegredos', () => {
     await projetos.criar({ ...DADOS, github: CHAVES.github });
     expect(await projetos.comSegredos('loja')).toMatchObject({ projeto: { id: 'loja' }, segredos: [CHAVES.github] });
     const comOutraChaveMestra = new Projetos(banco, criarCifra(randomBytes(32)), raiz);
+    const avisar = vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect((await comOutraChaveMestra.comSegredos('loja')).segredos).toEqual([]);
+    expect(avisar).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/GitHub do projeto "loja"/));
+    expect(JSON.stringify(avisar.mock.calls)).not.toContain(CHAVES.github);
     await expect(projetos.comSegredos('nenhum')).rejects.toThrow(ErroDeProjeto);
   });
 });

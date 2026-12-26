@@ -7,7 +7,11 @@ export const ROTAS_DO_CONHECIMENTO: Record<string, Record<string, Tratar>> = {
   conhecimento: {
     async GET({ conhecimento, projetos }, { req }) {
       const consulta = lerConsulta(req);
-      const filtro = { projetoId: consulta.get('projeto') || undefined, tecnologia: consulta.get('tecnologia') || undefined };
+      const filtro = {
+        projetoId: consulta.get('projeto')?.replaceAll('\0', '?') || undefined, // o banco recusaria o caractere
+        tecnologia: consulta.get('tecnologia') || undefined,
+        produtos: lerQuantas(consulta.get('produtos')), tecnicas: lerQuantas(consulta.get('tecnicas')),
+      };
       const [lista, todos] = await Promise.all([conhecimento.listar(filtro), projetos.listar()]);
       return { dados: { ...lista, projetos: todos.map(({ id, nome }) => ({ id, nome })) } };
     },
@@ -32,6 +36,12 @@ export const ROTAS_DO_CONHECIMENTO: Record<string, Record<string, Tratar>> = {
     },
   },
 };
+
+function lerQuantas(valor: string | null): number | undefined {
+  if (valor === null) return undefined;
+  if (!/^[1-9]\d{0,5}$/.test(valor)) throw new ErroDeConhecimento('Informe quantas anotações trazer, a partir de 1.');
+  return Number(valor);
+}
 
 function exigirRevisao(revisao: unknown): number {
   if (!Number.isSafeInteger(revisao)) throw new ErroDeConhecimento('Informe a revisão da anotação que você leu.');

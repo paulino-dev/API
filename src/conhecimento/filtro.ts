@@ -1,6 +1,7 @@
 import { eObjeto } from '../json.js';
 import type { Projeto } from '../projetos/projetos.js';
 import type { Anotacao } from './conhecimento.js';
+import { criarCitador } from './nomes.js';
 
 export const TIPOS = ['como-rodar', 'problema', 'dica'] as const;
 
@@ -11,10 +12,12 @@ const LIMITE_DO_NOME = 60;
 const LIMITE_DA_VERSAO = 30;
 const MAIOR_N = 2 ** 31 - 1; // cabe no `integer` do banco
 
-// De controle, invisíveis (que esconderiam uma chave) e metades de um caractere, que o banco recusa.
-const INVISIVEL = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u;
+// De controle, invisíveis (que esconderiam uma chave) e metades de um caractere, que o banco recusa. O braille vazio também não se vê.
+const INVISIVEL = /[\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\u2028\u2029\u2800]/u;
+// Dos invisíveis, só o que faz parte de um emoji: o que o deixa colorido e o que junta dois num só.
+const DE_EMOJI = /\ufe0f|(?<=\p{Extended_Pictographic}[\p{Emoji_Modifier}\ufe0f]?)\u200d(?=\p{Extended_Pictographic})/gu;
 const FORMATOS_DE_CHAVE = [/sk-ant-\w/i, /(?<![a-z0-9])gh[pousr]_\w/i, /github_pat_\w/i, /(?<![A-Z0-9])A[KS]IA[A-Z0-9]{8}/, /BEGIN [A-Z0-9 ]*PRIVATE KEY/i];
-const MINIMO_SEM_FRONTEIRA = 8; // um segredo ou um nome menor que isso aparece por acaso dentro de outras palavras
+const MINIMO_SEM_FRONTEIRA = 8; // um segredo menor que isso aparece por acaso dentro de outras palavras
 
 /** Por que a anotação não pode ser guardada. Ela vem de uma VM: pode ter qualquer forma. O motivo nunca repete o que ela traz. */
 export function motivoDaRecusa(anotacao: Anotacao, contexto: { projeto: Projeto; segredos: string[] }): string | undefined {
@@ -27,16 +30,21 @@ export function motivoDaRecusa(anotacao: Anotacao, contexto: { projeto: Projeto;
     ?? (sobre === 'produto' ? problemaDoTexto('O texto', dados.texto, LIMITE_DO_TEXTO, true) : problemaDaTecnica(dados));
   if (problema) return problema;
 
-  const textos = textosDe(anotacao);
+  const originais = textosDe(anotacao).map(emNfc);
+  const textos = originais.flatMap((texto) => [texto, compativel(texto)]);
   if (textos.some((texto) => FORMATOS_DE_CHAVE.some((formato) => formato.test(texto)))) return 'A anotação traz algo com o formato de uma chave de acesso.';
   if (contexto.segredos.some((segredo) => textos.some((texto) => trazSegredo(texto, segredo)))) return 'A anotação traz o valor de um segredo do projeto.';
-  const { nome, repositorio } = contexto.projeto;
-  const nomes = [nome, repositorio.replace(/\/$/, '').replace(/\.git$/i, '').replace(/^.*\//, '')];
-  if (sobre === 'tecnico' && nomes.some((qual) => textos.some((texto) => cita(texto, qual)))) {
-    return 'Uma anotação técnica não pode citar o nome do projeto nem o do repositório.';
+  if (sobre === 'tecnico' && originais.some(criarCitador(contexto.projeto))) {
+    return 'Uma anotação técnica não pode citar o nome do projeto, o do repositório nem o identificador.';
   }
   return undefined;
 }
+
+/** Como o texto é guardado: conferir outra forma deixaria passar o que só aparece depois. */
+export const emNfc = (texto: string) => texto.normalize('NFC');
+
+/** Letras largas e outras variantes viram as comuns, que é como alguém as leria. */
+const compativel = (texto: string) => texto.normalize('NFKC').replace(DE_EMOJI, '');
 
 export function eNumero(n: unknown): n is number {
   return Number.isSafeInteger(n) && (n as number) >= 1 && (n as number) <= MAIOR_N;
@@ -61,8 +69,10 @@ const ausente = (opcional: unknown) => opcional === undefined || opcional === ''
 
 function problemaDoTexto(qual: string, valor: unknown, limite: number, comLinhas = false): string | undefined {
   if (typeof valor !== 'string' || !valor.trim()) return `${qual} precisa ser um texto, e não pode ficar vazio.`;
-  if (valor.length > limite) return `${qual} passa de ${limite} caracteres.`;
-  if (INVISIVEL.test(comLinhas ? valor.replace(/[\r\n\t]/g, '') : valor)) return `${qual} tem caracteres de controle ou invisíveis.`;
+  const guardado = emNfc(valor);
+  if (guardado.length > limite) return `${qual} passa de ${limite} caracteres.`;
+  const semEmoji = guardado.replace(DE_EMOJI, '');
+  if (INVISIVEL.test(comLinhas ? semEmoji.replace(/[\r\n\t]/g, '') : semEmoji)) return `${qual} tem caracteres de controle ou invisíveis.`;
   return undefined;
 }
 
@@ -77,21 +87,9 @@ function trazSegredo(texto: string, segredo: string): boolean {
   if (!limpo) return false;
   const semEspacos = (valor: string) => valor.replace(/\s/g, '');
   if (limpo.length >= MINIMO_SEM_FRONTEIRA) {
-    return semEspacos(texto).includes(semEspacos(limpo)) || texto.includes(encodeURIComponent(limpo));
+    const formas = [limpo, compativel(limpo)].map(semEspacos);
+    return formas.some((forma) => semEspacos(texto).includes(forma)) || texto.includes(encodeURIComponent(limpo));
   }
   const escapado = limpo.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
   return new RegExp(`(?<![\\p{L}\\p{N}])${escapado}(?![\\p{L}\\p{N}])`, 'u').test(texto);
-}
-
-/** Sem diferenciar maiúsculas, acentos nem como as palavras se juntam: "Minha Loja" é também `minha-loja` e `MinhaLoja`. */
-function cita(texto: string, nome: string): boolean {
-  const [palavras, procuradas] = [palavrasDe(texto), palavrasDe(nome)];
-  if (procuradas.length === 0) return false;
-  if (` ${palavras.join(' ')} `.includes(` ${procuradas.join(' ')} `)) return true;
-  const junto = procuradas.join('');
-  return junto.length >= MINIMO_SEM_FRONTEIRA && palavras.join('').includes(junto);
-}
-
-function palavrasDe(texto: string): string[] {
-  return texto.normalize('NFKD').replace(/\p{M}/gu, '').replace(/(\p{Ll}|\p{N})(\p{Lu})/gu, '$1 $2').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
