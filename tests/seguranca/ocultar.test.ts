@@ -16,12 +16,19 @@ describe.each([
 
 describe('criarFiltro, no fim de um texto que ainda está chegando', () => {
   it.each(['senha-inventada-123', 'curta-1234', '  "aspas" no valor  '])('nunca mostra mais da metade de %j, em nenhuma forma', (valor) => {
-    const limpar = criarFiltro([valor]);
+    const limpar = criarFiltro([valor], { chegando: true });
     for (const forma of [valor.trim(), encodeURIComponent(valor.trim()), JSON.stringify(valor.trim()).slice(1, -1)]) {
       for (let tamanho = Math.ceil(forma.length / 2); tamanho <= forma.length; tamanho++) {
         expect(limpar(`é ${forma.slice(0, tamanho)}`), String(tamanho)).toBe('é [removido]');
       }
     }
+  });
+
+  it('num texto já terminado, só o valor inteiro sai', () => {
+    const [terminado, chegando] = [criarFiltro(['teste12345']), criarFiltro(['teste12345'], { chegando: true })];
+    expect(terminado('Vou fazer um teste')).toBe('Vou fazer um teste');
+    expect(chegando('Vou fazer um teste')).toBe('Vou fazer um [removido]');
+    expect(terminado('É teste12345')).toBe('É [removido]');
   });
 });
 

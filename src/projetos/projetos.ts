@@ -244,7 +244,7 @@ export class Projetos {
     if (mudancas !== undefined || informadas.github !== undefined || informadas.anthropic !== undefined) {
       const guardada = (cifrada?: string | null) => (cifrada ? tentarDecifrar(this.cifra, cifrada) : undefined);
       const chaves = { github: informadas.github ?? guardada(atual?.github), anthropic: informadas.anthropic ?? guardada(atual?.anthropic) };
-      recusarChaves(segredos, mudancas ?? {}, chaves, this.cifra);
+      recusarChaves({ segredos, antigos }, mudancas ?? {}, chaves, this.cifra);
     }
     const valores = mudancas === undefined ? {} : { segredos_de_teste: JSON.stringify(segredos), segredos_antigos: JSON.stringify(antigos) };
     return { valores, avisos };

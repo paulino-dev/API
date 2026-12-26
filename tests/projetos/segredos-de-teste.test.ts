@@ -85,6 +85,15 @@ describe('segredos de teste', () => {
     expect(await projetos.listar()).toEqual([]);
   });
 
+  it('dos nomes parecidos com os do sistema, recusa só os que são', async () => {
+    const daAplicacao = { LD_SDK_KEY: 'valor-inventado', COMP_ID: 'valor-inventado', EPOCH_LENGTH: 'valor-inventado' };
+    await projetos.criar({ ...DADOS, segredosDeTeste: daAplicacao });
+    expect(await projetos.segredosDeTeste('loja')).toEqual(daAplicacao);
+    for (const nome of ['LD_LIBRARY_PATH', 'LD_AUDIT', 'LD_DEBUG_OUTPUT', 'COMP_WORDBREAKS', 'EPOCHREALTIME', 'EPOCHSECONDS']) {
+      expect((await erroDe(projetos.alterar('loja', { segredosDeTeste: { [nome]: 'valor-inventado' } }))).message, nome).toMatch(/sistema/);
+    }
+  });
+
   it('recusa todo nome que o bash não deixa mudar', async () => {
     const saida = execFileSync('bash', ['-c', 'readonly -p'], { encoding: 'utf8' });
     const nomes = [...saida.matchAll(/^declare -\w+ (\w+)/gm)].map(([, nome]) => nome!);
@@ -133,7 +142,16 @@ describe('segredos de teste', () => {
     const comChave = await erroDe(projetos.alterar('loja', { github: 'ghp_de_pacotes' }));
     expect(comChave).toMatchObject({ campo: 'github', message: expect.stringMatching(/segredo de teste A/) });
     expect(comSegredo.message + comChave.message).not.toMatch(/ghp_|sk-ant/);
-    await projetos.alterar('loja', { github: 'ghp_de_pacotes', segredosDeTeste: { A: null } });
+  });
+
+  it('nem um valor já trocado ou removido pode virar chave: as salas abertas ainda podem tê-lo', async () => {
+    await projetos.criar({ ...DADOS, ...CHAVES, segredosDeTeste: { A: 'ghp_de_pacotes', B: 'sk-ant-de-teste' } });
+    const recusadas = [await erroDe(projetos.alterar('loja', { github: 'ghp_de_pacotes', segredosDeTeste: { A: null } }))];
+    await projetos.alterar('loja', { segredosDeTeste: { A: null, B: 'outro-valor-456' } });
+    recusadas.push(await erroDe(projetos.alterar('loja', { github: 'ghp_de_pacotes' })), await erroDe(projetos.alterar('loja', { anthropic: 'sk-ant-de-teste' })));
+    expect(recusadas.map(({ campo }) => campo)).toEqual(['github', 'github', 'anthropic']);
+    for (const { message } of recusadas) expect(message).toMatch(/^(?!.*(ghp_|sk-ant)).*já foi um segredo de teste/);
+    expect(await projetos.chaves('loja')).toEqual(CHAVES);
   });
 });
 
@@ -171,6 +189,7 @@ describe('os valores trocados ou removidos', () => {
     for (const [mudanca, nome] of [[{ A: 'valor-novo-123' }, 'A'], [{ B: null }, 'B']] as const) {
       const { avisos } = await projetos.alterar('loja', { segredosDeTeste: mudanca });
       expect(avisos).toEqual([expect.stringMatching(new RegExp(`valor antigo de ${nome} .*não .*lido`))]);
+      expect(avisos![0]).toMatch(/chave do GitHub for trocada.*já encerrada.*plataforma reiniciar/);
     }
     expect(await procurados()).toEqual(['valor-novo-123']);
     expect((await projetos.alterar('loja', { segredosDeTeste: { A: null } })).avisos).toBeUndefined();

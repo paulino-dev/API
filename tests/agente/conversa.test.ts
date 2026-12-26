@@ -723,6 +723,21 @@ describe('textos parciais', () => {
     }
   });
 
+  it('a resposta final que termina como um segredo começa chega inteira; o pedaço que ainda está chegando, não', async () => {
+    roteiros = [async function* () {
+      yield inicio();
+      yield comecarTexto;
+      yield pedaco('Vou fazer um teste');
+      yield sucesso(0.1, 'Vou fazer um teste');
+    }];
+    const conversa = await abrir({ segredos: ['teste12345'] });
+    const { eventos } = acompanhar(conversa);
+    await pedir(conversa, 'faça um teste');
+    expect(doTipo(eventos, 'pedido')[0]!.texto).toBe('faça um teste');
+    expect(doTipo(eventos, 'parcial').at(-1)!.texto).toBe('Vou fazer um [removido]');
+    expect(doTipo(eventos, 'resposta')[0]!.texto).toBe('Vou fazer um teste');
+  });
+
   it('tira a chave e o token de tudo, mesmo em pedaços', async () => {
     roteiros = [async function* () {
       yield inicio();

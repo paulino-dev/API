@@ -19,12 +19,16 @@ export function formasDe(segredo: string): string[] {
   return limpo ? [...new Set([limpo, encodeURIComponent(limpo), JSON.stringify(limpo).slice(1, -1)])] : [];
 }
 
-/** Devolve a função que tira os segredos de um texto, inclusive o que ainda está chegando no fim dele. */
-export function criarFiltro(segredos: string[]): (texto: string) => string {
+/**
+ * Devolve a função que tira os segredos de um texto. `chegando`: ele ainda não terminou, e o começo de um segredo no fim
+ * dele também sai. Num texto terminado, isso apagaria uma palavra qualquer.
+ */
+export function criarFiltro(segredos: string[], { chegando = false } = {}): (texto: string) => string {
   const procurados = segredos.flatMap(formasDe).sort((a, b) => b.length - a.length); // um pode conter outro
   return (texto) => {
     let limpo = texto;
     for (const segredo of procurados) limpo = limpo.replaceAll(segredo, REMOVIDO);
+    if (!chegando) return limpo;
     for (const segredo of procurados) {
       const menor = Math.min(TAMANHO_DO_COMECO, Math.ceil(segredo.length / 2));
       for (let tamanho = Math.min(segredo.length - 1, limpo.length); tamanho >= menor; tamanho--) {

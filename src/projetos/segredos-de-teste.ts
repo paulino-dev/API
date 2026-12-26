@@ -8,6 +8,12 @@ export type SegredosCifrados = Record<string, string>;
 
 const FORMATO_DO_NOME = /^[A-Z_][A-Z0-9_]*$/;
 const LIMITE_DO_NOME = 100;
+/** Os LD_ que o carregador de programas do Linux lê (ld.so). Outros são da aplicação, como o LD_SDK_KEY do LaunchDarkly. */
+const DO_CARREGADOR = [
+  'ASSUME_KERNEL', 'AUDIT', 'BIND_NOT', 'BIND_NOW', 'DEBUG', 'DEBUG_OUTPUT', 'DYNAMIC_WEAK', 'HWCAP_MASK', 'LIBRARY_PATH', 'ORIGIN_PATH',
+  'POINTER_GUARD', 'PREFER_MAP_32BIT_EXEC', 'PRELOAD', 'PROFILE', 'PROFILE_OUTPUT', 'SHOW_AUXV', 'TRACE_LOADED_OBJECTS', 'USE_LOAD_BIAS',
+  'VERBOSE', 'WARN',
+];
 /**
  * Os que não seriam só da aplicação:
  * - os que o bash não deixa mudar (BASHOPTS, SHELLOPTS, UID, EUID, PPID) fariam falhar a leitura do arquivo de ambiente;
@@ -18,10 +24,10 @@ const LIMITE_DO_NOME = 100;
  */
 const NOMES_DO_SISTEMA = new RegExp(`^(?:${[
   'BASH.*', 'SHELLOPTS', 'UID', 'EUID', 'PPID',
-  'COMP_.*', 'DIRSTACK', 'EPOCH.*', 'FUNCNAME', 'GROUPS', 'HISTCMD', 'LINENO', 'MAPFILE', 'OLDPWD', 'OPTARG', 'OPTIND', 'PIPESTATUS', 'PWD',
+  'COMP_(?:CWORD|KEY|LINE|POINT|TYPE|WORDBREAKS|WORDS)', 'DIRSTACK', 'EPOCH(?:REALTIME|SECONDS)', 'FUNCNAME', 'GROUPS', 'HISTCMD', 'LINENO', 'MAPFILE', 'OLDPWD', 'OPTARG', 'OPTIND', 'PIPESTATUS', 'PWD',
   'RANDOM', 'REPLY', 'SECONDS', 'SHLVL', 'SRANDOM', '_+',
   'CDPATH', 'ENV', 'GLOBIGNORE', 'IFS', 'POSIXLY_CORRECT', 'PROMPT_COMMAND', 'PS[0-4]', 'TMOUT',
-  'HOME', 'LD_.*', 'LOGNAME', 'NODE_OPTIONS', 'PATH', 'SHELL', 'USER',
+  'HOME', `LD_(?:${DO_CARREGADOR.join('|')})`, 'LOGNAME', 'NODE_OPTIONS', 'PATH', 'SHELL', 'USER',
   'COMMIT_ANTERIOR',
 ].join('|')})$`);
 const MAXIMO = 20;
@@ -76,20 +82,28 @@ export function mudarSegredos(guardados: SegredosGuardados, mudancas: unknown, c
 const avisoDoPerdido = (qual: string) => (
   `${qual === JA_REMOVIDO ? 'Um valor já removido' : `O valor antigo de ${qual}`} não pôde ser lido, e a plataforma não o procura mais no que sai ` +
   'das salas. Confira as que estavam abertas: os envios que pararam por isso seguem, sem essa conferência, na próxima mudança ou no ' +
-  'encerramento da sala, ou quando a plataforma reiniciar.'
+  'encerramento da sala, ou quando a chave do GitHub for trocada. Os de uma sala já encerrada esperam a plataforma reiniciar.'
 );
 
-/** Um segredo de teste vai para a sala, onde a chave do projeto não pode entrar. `mudancas`: diz de quem é o erro. */
+/**
+ * Um segredo de teste vai para a sala, onde a chave do projeto não pode entrar. Os antigos contam: as salas abertas ainda
+ * podem tê-los. `mudancas`: diz de quem é o erro.
+ */
 export function recusarChaves(
-  segredos: SegredosCifrados, mudancas: Record<string, unknown>, chaves: { github?: string; anthropic?: string }, cifra: Cifra,
+  { segredos, antigos }: SegredosGuardados, mudancas: Record<string, unknown>, chaves: { github?: string; anthropic?: string }, cifra: Cifra,
 ): void {
-  for (const [nome, cifrado] of Object.entries(segredos)) {
+  const chaveIgual = (cifrado: string) => {
     const valor = tentarDecifrar(cifra, cifrado)?.trim();
-    const campo = (['github', 'anthropic'] as const).find((qual) => valor !== undefined && valor === chaves[qual]);
+    return (['github', 'anthropic'] as const).find((qual) => valor !== undefined && valor === chaves[qual]);
+  };
+  for (const [nome, cifrado] of Object.entries(segredos)) {
+    const campo = chaveIgual(cifrado);
     if (!campo) continue;
     if (mudancas[nome]) throw recusa(`${nome}: este valor é uma chave do projeto, que não pode entrar na sala.`);
-    throw new ErroDeProjeto(`Esta chave é igual ao segredo de teste ${nome}, que entra nas salas. Use outra, ou remova o segredo.`, campo);
+    throw new ErroDeProjeto(`Esta chave é igual ao segredo de teste ${nome}, que entra nas salas. Use outra.`, campo);
   }
+  const campo = antigos.map(chaveIgual).find(Boolean);
+  if (campo) throw new ErroDeProjeto('Esta chave já foi um segredo de teste do projeto, e as salas abertas ainda podem tê-la. Use outra.', campo);
 }
 
 export function tentarDecifrar(cifra: Cifra, cifrado: string): string | undefined {

@@ -58,6 +58,7 @@ export class Conversa implements ConversaDoServico {
   private readonly opcoes: OpcoesDaConversa;
   private readonly registro: RegistroDaConversa;
   private readonly limpar: (texto: string) => string;
+  private readonly limparParcial: (texto: string) => string;
   private readonly assinantes = new Set<(evento: Evento) => void>();
   private atual: Pedido | undefined;
   private trabalho: Promise<void> = Promise.resolve();
@@ -67,6 +68,7 @@ export class Conversa implements ConversaDoServico {
     this.opcoes = opcoes;
     this.registro = new RegistroDaConversa(opcoes.pastaDeEstado);
     this.limpar = criarFiltro(opcoes.segredos);
+    this.limparParcial = criarFiltro(opcoes.segredos, { chegando: true });
   }
 
   static async abrir(opcoes: OpcoesDaConversa): Promise<Conversa> {
@@ -86,7 +88,7 @@ export class Conversa implements ConversaDoServico {
       custoAntesUsd: this.registro.estado.custoDaSalaUsd,
       interrompido: false,
       parciais: new TextoParcial((parcial) => {
-        pedido.parcial = this.limpar(parcial);
+        pedido.parcial = this.limparParcial(parcial);
         this.emitir({ tipo: 'parcial', texto: pedido.parcial });
       }),
     };

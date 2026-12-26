@@ -597,6 +597,17 @@ describe('a chave e o repositório', () => {
     await espelho.conferirPermissao('loja');
   };
 
+  it('a resposta que é de outra chave ou de outro repositório é ignorada: pergunta de novo, com os de agora', async () => {
+    const m = montar();
+    m.conferirAcesso.mockResolvedValue('so-le');
+    const conferido = { chave: CHAVES.github, repositorio: DADOS.repositorio, permissao: 'grava' as const };
+    expect(await m.espelho.conferirPermissao('loja', { ...conferido, chave: 'ghp_de-antes' })).toBe('so-le');
+    expect(await m.espelho.conferirPermissao('loja', { ...conferido, repositorio: 'https://github.com/exemplo/outra.git' })).toBe('so-le');
+    expect(m.conferirAcesso.mock.calls).toEqual(Array(2).fill([DADOS.repositorio, CHAVES.github]));
+    expect(await m.espelho.conferirPermissao('loja', conferido)).toBe('grava');
+    expect(m.conferirAcesso).toHaveBeenCalledTimes(2);
+  });
+
   it('com a chave que só lê, não busca nem envia nada; liberada, o que ficou pendente vai', async () => {
     await projetos.conferirPermissao('loja', async () => 'so-le');
     await inserir();
