@@ -12,6 +12,14 @@ export const CHAVES_INVENTADAS: [qual: string, chave: string][] = [
   ['SendGrid', `S${'G'}.${corpo(22)}.${corpo(43)}`], ['JWT', `ey${'J'}${corpo(20)}.ey${'J'}${corpo(20)}.${corpo(20)}`],
 ];
 
+/** Repetidos, cada um faz um formato recomeçar a procura a cada pedaço, sem nunca achar uma chave. */
+export const FEITOS_PARA_DEMORAR = ['eyJaaaaa-', 'sk-svcacct-', 'sk-admin-', 'xoxb-', 'xapp-', 'xoxd-'];
+
+/** O erro de um comando de um repositório hostil: 1 MB que demora a conferir e, no fim, onde o corte o parte, `segredo`. */
+export const erroEnorme = (segredo: string) => (
+  `${FEITOS_PARA_DEMORAR[0]!.repeat(2 ** 20 / 9)}\n${`${segredo}\n`.repeat(Math.ceil(20_000 / segredo.length))}a causa`);
+export const LIMITE_DO_ERRO_ENORME_MS = 5000; // com a máquina ocupada; sem o corte, são minutos
+
 const HEX = '0123456789abcdef';
 /** O que aparece em projetos comuns e não é chave. Nenhum nome de projeto, porque a anotação técnica não pode citar um. */
 export const TEXTOS_TECNICOS: [de: string, texto: string][] = [

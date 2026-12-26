@@ -8,6 +8,7 @@ import { provar, type DependenciasDaProva, type MudancaDeTeste } from '../../src
 import type { Receita } from '../../src/receita.js';
 import type { Resultado } from '../../src/comando.js';
 import { DEMONSTRACAO, TELA_E_API } from '../apoio/receitas-de-exemplo.js';
+import { erroEnorme, LIMITE_DO_ERRO_ENORME_MS } from '../apoio/chaves-inventadas.js';
 import { incusFalso } from '../apoio/incus-falso.js';
 
 const projeto: Projeto = {
@@ -119,6 +120,14 @@ it('a que passa deixa só a candidata, e conta os tempos', async () => {
     'publicar {"arquivo":"src/tela.html","de":"Bem-vindo","para":"Olá,   mundo"}', 'ler /inicio', 'desfazer', 'ler /inicio',
   ]);
   expect(enderecos.every((host) => host === '10.77.0.23')).toBe(true);
+});
+
+it('o erro enorme de um comando da receita não prende a plataforma, e o segredo que o corte parte não aparece', async () => {
+  interceptar = (a) => (a.at(-1)!.includes('useradd') ? falha(erroEnorme(SEGREDO)) : undefined);
+  const inicio = performance.now();
+  const { motivo } = await reprovar('imagem', /a causa$/) as { motivo: string };
+  expect(performance.now() - inicio).toBeLessThan(LIMITE_DO_ERRO_ENORME_MS);
+  expect(motivo).not.toMatch(/segredo|inventado/);
 });
 
 it('a VM de prova recebe os segredos de teste e o modo de prova, e nada da plataforma', async () => {

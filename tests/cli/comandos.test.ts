@@ -5,6 +5,7 @@ import { createServer, type AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { criarEsquemaDeTeste, type EsquemaDeTeste } from '../apoio/banco-de-teste.js';
+import { erroEnorme } from '../apoio/chaves-inventadas.js';
 import { CHAVES, criarRaizDeTeste, DADOS } from '../apoio/projeto-de-teste.js';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 30_000 }); // cada comando sobe um processo, e a máquina pode estar ocupada
@@ -107,6 +108,17 @@ it('a mensagem de erro da imagem base não mostra as senhas de demonstração', 
   expect(codigo).toBe(1);
   expect(erro).toContain('falhou com ***');
   expect(saida + erro).not.toContain('senha-inventada');
+});
+
+it('a mensagem enorme não prende o comando da imagem base, e a senha que o corte parte não aparece', async () => {
+  const comIncus = join(raiz, 'com-erro-enorme');
+  mkdirSync(comIncus);
+  writeFileSync(join(comIncus, 'erro'), erroEnorme('senha-inventada'));
+  writeFileSync(join(comIncus, 'incus'), `#!/bin/sh\n/bin/cat ${join(comIncus, 'erro')} >&2\nexit 1\n`, { mode: 0o755 });
+  const { codigo, erro } = await rodar(IMAGEM_BASE, ['loja'], { PATH: comIncus }); // o prazo de `rodar` é o que falha se ele prender
+  expect(codigo).toBe(1);
+  expect(erro).toMatch(/a causa\n$/);
+  expect(erro).not.toMatch(/senha|inventada/);
 });
 
 it('a mudança de teste que não serve é recusada antes de criar a VM', async () => {

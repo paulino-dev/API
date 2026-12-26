@@ -18,6 +18,7 @@ import { INSTALACAO_DO_AGENTE, montarAmbienteDoAgente } from '../../src/salas/ag
 import type { Endereco, Sala } from '../../src/salas/gerente.js';
 import { comandoDasPortas, GerenteIncus } from '../../src/salas/gerente-incus.js';
 import { COMANDO_DE_ATUALIZACAO } from '../../src/salas/imagem-base.js';
+import { erroEnorme, LIMITE_DO_ERRO_ENORME_MS } from '../apoio/chaves-inventadas.js';
 import { CONSULTA } from '../apoio/executor-falso.js';
 import { AJUSTE, DEMONSTRACAO, TELA_E_API } from '../apoio/receitas-de-exemplo.js';
 import { incusFalso } from '../apoio/incus-falso.js';
@@ -643,6 +644,17 @@ describe('GerenteIncus: segredos de teste', () => {
     const sala = await terminar((await criar()).id);
     expect(sala).toMatchObject({ estado: 'falhou', motivoDaFalha: expect.stringContaining('***') });
     expect(JSON.stringify([sala, [...instancias], registro.mock.calls])).not.toMatch(/inventada|senha-inv/);
+  });
+
+  it('o erro enorme de um comando da receita não prende a plataforma, e o segredo que o corte parte não aparece', async () => {
+    const { criar, terminar } = montar({
+      segredosDeTeste: async () => SEGREDOS, interceptar: (a) => (a.at(-1)!.endsWith('esperar-banco') ? falha(erroEnorme(SEGREDOS.SENHA_DO_PACOTE)) : undefined),
+    });
+    const inicio = performance.now();
+    const { motivoDaFalha } = await terminar((await criar()).id);
+    expect(performance.now() - inicio).toBeLessThan(LIMITE_DO_ERRO_ENORME_MS);
+    expect(motivoDaFalha).toMatch(/a causa$/);
+    expect(motivoDaFalha).not.toMatch(/senha|inventada/);
   });
 
   it('nem o que falhou nos dados ou no agente, que só vai para o log', async () => {
