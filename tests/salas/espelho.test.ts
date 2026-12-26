@@ -1014,3 +1014,45 @@ describe('ao encerrar', () => {
     expect(m.antesDeEnviar).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('esperar o envio', () => {
+  it('sem nada em andamento, responde na hora', async () => {
+    await inserir();
+    const m = montar();
+    expect(await m.espelho.esperarEnvio(A, 15_000)).toEqual({ pendente: false });
+    await banco.consultar('UPDATE salas SET branch_pendente = true, branch_commit = $1', [UM]);
+    expect(await m.espelho.esperarEnvio(A, 15_000)).toEqual({ commit: UM, pendente: true }); // só outra tentativa, minutos depois, resolveria
+  });
+
+  it('espera o que está indo, inclusive a mudança que acabou de chegar', async () => {
+    await inserir();
+    const m = montar();
+    m.heads[A] = UM;
+    const solto = Promise.withResolvers<void>();
+    m.antesDeEnviar.mockImplementationOnce(() => solto.promise);
+    m.espelho.mudou(A);
+    let resposta: unknown;
+    const espera = m.espelho.esperarEnvio(A, 15_000).then((dada) => { resposta = dada; });
+    await ate(() => m.antesDeEnviar.mock.calls.length);
+    await quieto();
+    expect(resposta).toBeUndefined();
+    solto.resolve();
+    await espera;
+    expect(resposta).toEqual({ commit: UM, pendente: false });
+  });
+
+  it('volta no prazo, e com 0 nem espera', async () => {
+    await inserir();
+    const m = montar();
+    m.heads[A] = UM;
+    const solto = Promise.withResolvers<void>();
+    m.antesDeEnviar.mockImplementationOnce(() => solto.promise);
+    m.espelho.mudou(A);
+    await ate(() => m.antesDeEnviar.mock.calls.length);
+    expect(await m.espelho.esperarEnvio(A, 0)).toEqual({ pendente: true });
+    const espera = m.espelho.esperarEnvio(A, 15_000);
+    await passar(15_000);
+    expect(await espera).toEqual({ pendente: true });
+    solto.resolve();
+  });
+});

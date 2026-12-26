@@ -366,6 +366,28 @@ describe('o que o cliente faz', () => {
   });
 });
 
+it('avisa a fila do que muda nela, só depois de gravado', async () => {
+  const estados: string[][] = [];
+  const avisos: Promise<void>[] = [];
+  const avisado = new Pontos(banco, { comSegredos: async () => ({ projeto: {} as never, segredos: [] }) }, () => {
+    avisos.push(banco.consultar<{ estado: string }>('SELECT estado FROM pontos').then((linhas) => { estados.push(linhas.map(({ estado }) => estado)); }));
+  });
+  await avisado.receber(SALA, [mudanca(1, 1), registrar(2, 1, { mudancas: [1] })]);
+  await Promise.all(avisos);
+  avisos.length = estados.length = 0;
+  await avisado.enviar(SALA, [1], await revisao());
+  await Promise.all(avisos);
+  await avisado.cancelar(SALA, 1);
+  await Promise.all(avisos);
+  await avisado.enviar(SALA, [1], await revisao());
+  await Promise.all(avisos);
+  await avisado.receber(SALA, [desfeita(3, 1)]);
+  await Promise.all(avisos);
+  expect(estados).toEqual([['na-fila'], ['rascunho'], ['na-fila'], ['rascunho']]);
+  await expect(avisado.enviar(SALA, [1], -1)).rejects.toThrow();
+  expect(avisos).toHaveLength(4);
+});
+
 it('`paraAgente` leva a lista na forma que a VM aceita, sem os removidos, e o próximo número', async () => {
   expect(await pontos.paraAgente(SALA)).toEqual({ lista: [], proximo: 1 });
   await receber(registrar(1, 1), registrar(2, 2, { mudancas: [3], tela: '/a', simulado: 's', fraseDe: 'Bia', reve: 1 }), registrar(3, 3), { n: 4, tipo: 'remover', numero: 3 });

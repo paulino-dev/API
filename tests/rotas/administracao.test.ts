@@ -332,6 +332,14 @@ describe('projetos', () => {
     expect(conferirPermissao).toHaveBeenCalledTimes(2);
   });
 
+  it('a lista traz se a chave cria issues e se o repositório é público', async () => {
+    const { pedir } = await subir(undefined, {
+      conferirPermissao: (id) => projetos.conferirIssues(id, async () => ({ permissao: 'nao-cria', publico: true })),
+    });
+    await pedir('PATCH', 'projetos/demo', { github: 'ghp_outra' });
+    expect((await pedir('GET', 'projetos')).dados.projetos).toMatchObject([{ permissaoDeIssues: 'nao-cria', repositorioPublico: true }]);
+  });
+
   it('antes de salvar, confere o que mudou; o que impede volta com cada campo, e nada é salvo', async () => {
     const problemas = [
       { campo: 'github', erro: 'O GitHub não aceitou esta chave.', impede: true }, { campo: 'anthropic', erro: 'Recusada.', impede: true },

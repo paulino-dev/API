@@ -7,6 +7,7 @@ import { formasDe } from '../../agente/src/segredos.ts';
 import type { Banco } from '../banco/banco.js';
 import { lerDemonstracao, type Demonstracao } from '../demonstracao.js';
 import type { Permissao } from '../github/acesso.js';
+import type { PermissaoDeIssues } from '../github/issues.js';
 import { modeloTemPreco } from '../portao/precos.js';
 import { lerReceita, type Receita } from '../receita.js';
 import type { Cifra } from '../seguranca/cifra.js';
@@ -38,6 +39,8 @@ export interface Projeto {
 export interface ProjetoParaAdmin extends Projeto {
   chaves: { github?: string; anthropic?: string };
   permissaoDoGithub?: Permissao;      // falta até a chave ser conferida
+  permissaoDeIssues?: PermissaoDeIssues; // também
+  repositorioPublico?: boolean;       // falta se não se sabe
   segredosDeTeste: string[];          // só os nomes
 }
 
@@ -62,13 +65,15 @@ type Linha = Omit<Projeto, 'receita' | 'dadosFicticios' | 'demonstracao' | 'teto
   tetoDoPreparoUsd: string | null;
 };
 type ReceitaAprendida = { aprendida: unknown; demonstracaoAprendida: string | null };
-type LinhaComChaves = Linha & { github: string | null; anthropic: string | null; permissao: Permissao | null } & SegredosGuardados;
+type LinhaComChaves = Linha & SegredosGuardados & {
+  github: string | null; anthropic: string | null; permissao: Permissao | null; issues: PermissaoDeIssues | null; publico: boolean | null;
+};
 
 const COLUNAS = `projetos.id, projetos.nome, projetos.repositorio, projetos.branch, projetos.receita, projetos.modelo,
   projetos.teto_por_sala_usd AS "tetoPorSalaUsd", projetos.teto_do_preparo_usd AS "tetoDoPreparoUsd", projetos.dados_ficticios AS "dadosFicticios", projetos.demonstracao,
   projetos.ativo`;
 const COLUNAS_DAS_CHAVES = `projetos.chave_do_github AS github, projetos.chave_da_anthropic AS anthropic,
-  projetos.permissao_do_github AS permissao, projetos.segredos_de_teste AS segredos, projetos.segredos_antigos AS antigos`;
+  projetos.permissao_do_github AS permissao, projetos.permissao_de_issues AS issues, projetos.repositorio_publico AS publico, projetos.segredos_de_teste AS segredos, projetos.segredos_antigos AS antigos`;
 const ORDEM = 'ORDER BY lower(projetos.nome), projetos.id';
 
 const OBRIGATORIOS = ['id', 'nome', 'repositorio', 'branch', 'modelo', 'tetoPorSalaUsd'] as const;
@@ -147,7 +152,7 @@ export class Projetos {
       const segredos = this.mudarOsSegredos(d, atual);
       const valores = {
         ...conferidos,
-        ...(outroAcesso && { permissao_do_github: null }), // a que se sabia era do acesso anterior
+        ...(outroAcesso && { permissao_do_github: null, permissao_de_issues: null, repositorio_publico: null }), // o que se sabia era do acesso anterior
         ...segredos.valores,
       };
       const colunas = Object.keys(valores);
@@ -175,9 +180,11 @@ export class Projetos {
     const linhas = await this.banco.consultar<LinhaComChaves>(
       `SELECT ${COLUNAS}, ${COLUNAS_DAS_CHAVES} FROM projetos ${ORDEM}`,
     );
-    return linhas.map(({ github, anthropic, permissao, segredos, antigos: _, ...linha }) => ({
+    return linhas.map(({ github, anthropic, permissao, issues, publico, segredos, antigos: _, ...linha }) => ({
       ...paraProjeto(linha),
       ...(permissao !== null && { permissaoDoGithub: permissao }),
+      ...(issues !== null && { permissaoDeIssues: issues }),
+      ...(publico !== null && { repositorioPublico: publico }),
       chaves: {
         ...(github !== null && { github: this.finalDaChave(github) }),
         ...(anthropic !== null && { anthropic: this.finalDaChave(anthropic) }),
@@ -393,6 +400,21 @@ export class Projetos {
       [id, resposta, linha.repositorio, linha.github],
     );
     return { ...(linha.permissao !== null && { antes: linha.permissao }), ...(gravada && { agora: gravada.permissao }) };
+  }
+
+  /** Como `conferirPermissao`, para as issues. */
+  async conferirIssues(
+    id: string, perguntar: (repositorio: string, chave: string) => Promise<{ permissao: PermissaoDeIssues; publico?: boolean }>,
+  ): Promise<void> {
+    const linha = await this.ler(id);
+    if (!linha || linha.github === null) return;
+    const { permissao, publico } = await perguntar(linha.repositorio, this.cifra.decifrar(linha.github));
+    await this.banco.consultar(
+      `UPDATE projetos SET permissao_de_issues = CASE WHEN $2 = 'desconhecida' THEN coalesce(permissao_de_issues, $2) ELSE $2 END,
+         repositorio_publico = coalesce($3, repositorio_publico)
+       WHERE id = $1 AND repositorio = $4 AND chave_do_github = $5`,
+      [id, permissao, publico ?? null, linha.repositorio, linha.github],
+    );
   }
 
   async vincular(id: string, usuarioId: string): Promise<void> {

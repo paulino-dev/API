@@ -15,12 +15,13 @@ async function subir(corpo: string) {
     const dizer = (texto) => console.log(texto);
     const portao = { encerrar: async () => { dizer('contas'); } };
     const espelho = { parar: async () => { dizer('envios'); } };
+    const fila = { parar: async () => { dizer('issues'); } };
     const preparos = { parar: async () => { dizer('preparos'); } };
     const banco = { fechar: async () => { dizer('banco'); } };
     const pararPrazos = () => dizer('prazos');
     const conexoes = { pararTodas: () => dizer('conexões') };
     ${corpo}
-    encerrarComSinal({ pararPrazos, servidor, conexoes, portao, espelho, preparos, banco, prazoMs: 500 });
+    encerrarComSinal({ pararPrazos, servidor, conexoes, portao, espelho, fila, preparos, banco, prazoMs: 500 });
     const res = await fetch('http://127.0.0.1:' + servidor.address().port); // uma tela aberta não segura a saída
     res.text().catch(() => {});
     dizer('pronto');
@@ -38,7 +39,7 @@ it.each(['SIGTERM', 'SIGINT'] as const)('%s: para os prazos, as conexões e os e
   expect(await once(processo, 'exit')).toEqual([0, null]);
   const passos = lido().split('\n').filter(Boolean);
   expect(passos[1]).toBe('prazos');
-  expect(passos.slice(2).sort()).toEqual(['banco', 'conexões', 'contas', 'envios', 'preparos']);
+  expect(passos.slice(2).sort()).toEqual(['banco', 'conexões', 'contas', 'envios', 'issues', 'preparos']);
   expect(passos.at(-1)).toBe('banco');
 }, 20_000);
 
@@ -53,8 +54,8 @@ it('sai mesmo que o banco não feche e que as contas falhem', async () => {
   expect(lido()).toContain('falhou');
 }, 20_000);
 
-it('um envio preso ao GitHub não segura a saída nem impede de fechar o banco', async () => {
-  const { processo, lido } = await subir('espelho.parar = () => new Promise(() => {});');
+it.each(['espelho', 'fila'])('um envio preso ao GitHub não segura a saída nem impede de fechar o banco: %s', async (qual) => {
+  const { processo, lido } = await subir(`${qual}.parar = () => new Promise(() => {});`);
   processo.kill('SIGTERM');
   const inicio = performance.now();
   expect(await once(processo, 'exit')).toEqual([0, null]);

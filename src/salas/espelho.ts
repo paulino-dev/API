@@ -137,6 +137,19 @@ export class Espelho {
     };
   }
 
+  /** Espera o envio em andamento, se houver, e diz o que está na branch. Outra tentativa levaria minutos: não é esperada. */
+  async esperarEnvio(salaId: string, prazoMs: number): Promise<{ commit?: string; pendente: boolean }> {
+    const a = this.andamentos.get(salaId);
+    if (a && prazoMs > 0) {
+      await comLimite(prazoMs, async () => {
+        await a.marcando;
+        await a.rodando;
+      }, () => {});
+    }
+    const { commit, pendente } = await this.situacao(salaId);
+    return { ...(commit && { commit }), pendente };
+  }
+
   /**
    * Pergunta ao GitHub o que a chave do projeto pode fazer, a não ser que ele já tenha respondido, em `conferido`. Se ela
    * passou a gravar, o que estava pendente vai. Nunca rejeita.

@@ -9,7 +9,10 @@ import { comPastaTemporaria } from '../pasta-temporaria.js';
  * `incerto`: ela pode ter sido criada. A mensagem é para o administrador, e nunca traz a chave nem a resposta do GitHub.
  */
 export class ErroDeIssue extends Error {
-  constructor(mensagem: string, readonly tipo: 'passageiro' | 'depende-de-alguem' | 'incerto', readonly esperarMs?: number) {
+  /** `doConteudo`: o problema é o texto desta issue, e não a chave nem o repositório. */
+  constructor(
+    mensagem: string, readonly tipo: 'passageiro' | 'depende-de-alguem' | 'incerto', readonly esperarMs?: number, readonly doConteudo = false,
+  ) {
     super(mensagem);
     this.name = 'ErroDeIssue';
   }
@@ -236,8 +239,8 @@ async function traduzir(
   await descartar(resposta);
   if (status < 300 || status === 408 || status >= 500) return semResposta(espera);
   if (espera !== undefined) return new ErroDeIssue(`O GitHub pediu para esperar, por excesso de pedidos. ${TENTA_DE_NOVO}`, 'passageiro', espera);
-  return dependeDeAlguem(motivos[status]
-    ?? `O GitHub recusou o pedido (código ${status}). Confira o repositório e a chave no cadastro do projeto.`);
+  const motivo = motivos[status] ?? `O GitHub recusou o pedido (código ${status}). Confira o repositório e a chave no cadastro do projeto.`;
+  return new ErroDeIssue(motivo, 'depende-de-alguem', undefined, status === 422);
 }
 
 /** Quanto o GitHub mandou esperar, se mandou, até um dia. O 403 dele também serve para excesso de pedidos, às vezes só dito no texto. */

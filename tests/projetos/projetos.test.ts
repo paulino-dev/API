@@ -341,7 +341,31 @@ describe('o acesso ao GitHub', () => {
 
   it('sem chave, ou sem projeto, não pergunta nada', async () => {
     await projetos.criar(DADOS);
-    for (const id of ['loja', 'nada']) expect(await projetos.conferirPermissao(id, () => expect.unreachable())).toEqual({});
+    for (const id of ['loja', 'nada']) {
+      expect(await projetos.conferirPermissao(id, () => expect.unreachable())).toEqual({});
+      await projetos.conferirIssues(id, () => expect.unreachable());
+    }
+  });
+
+  it('o que se sabe das issues: a conferência que não deu certo não apaga, e outra chave recomeça', async () => {
+    const sabido = async () => {
+      const [{ permissaoDeIssues, repositorioPublico }] = await projetos.listar() as [Awaited<ReturnType<Projetos['listar']>>[number]];
+      return [permissaoDeIssues, repositorioPublico];
+    };
+    await projetos.criar({ ...DADOS, ...CHAVES });
+    expect(await sabido()).toEqual([undefined, undefined]);
+    const perguntar = vi.fn(async () => ({ permissao: 'desconhecida' as const }));
+    await projetos.conferirIssues('loja', perguntar);
+    expect(perguntar).toHaveBeenCalledWith(DADOS.repositorio, CHAVES.github);
+    expect(await sabido()).toEqual(['desconhecida', undefined]);
+    await projetos.conferirIssues('loja', async () => ({ permissao: 'cria', publico: true }));
+    await projetos.conferirIssues('loja', perguntar);
+    expect(await sabido()).toEqual(['cria', true]);
+    await projetos.conferirIssues('loja', async () => {
+      await projetos.alterar('loja', { github: 'ghp_nova' }); // trocada enquanto o GitHub respondia
+      return { permissao: 'nao-cria', publico: false };
+    });
+    expect(await sabido()).toEqual([undefined, undefined]);
   });
 });
 

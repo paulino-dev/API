@@ -85,6 +85,17 @@ describe('projetos', () => {
     expect(montar({ permissaoDoGithub: undefined })).toEqual(montar());
   });
 
+  it('diz se a chave pode criar issues, e avisa do repositório público', () => {
+    expect(montar({ permissaoDeIssues: 'cria', repositorioPublico: false })).toMatchObject({ linhas: expect.arrayContaining(['A chave pode criar issues.']), avisos: [] });
+    expect(montar({ permissaoDeIssues: 'nao-cria' }).avisos).toEqual([
+      'A chave não pode criar issues: os pontos enviados esperam na fila. Dê a ela a permissão Issues: Read and write.',
+    ]);
+    expect(montar({ permissaoDeIssues: 'desconhecida' })).toMatchObject({ linhas: expect.arrayContaining(['Permissão para criar issues: Não confirmada.']), avisos: [] });
+    expect(montar({ repositorioPublico: true }).avisos).toEqual(['Este repositório é público: a frase e o nome do cliente ficam visíveis a qualquer pessoa.']);
+    expect(montar({ permissaoDeIssues: 'nao-cria', repositorioPublico: true, ativo: false }).avisos).toEqual([]);
+    expect(montar({ permissaoDeIssues: undefined, repositorioPublico: undefined })).toEqual(montar());
+  });
+
   it('a dica do campo da chave diz o que acontece se ele ficar vazio', () => {
     expect(dicaDaChave('…ab12')).toBe('Cadastrada, termina em ab12. Deixe vazio para manter.');
     expect(dicaDaChave('…')).toBe('Cadastrada. Deixe vazio para manter.');

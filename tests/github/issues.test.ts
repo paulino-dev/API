@@ -84,6 +84,7 @@ describe('criarIssue', () => {
     const erro = await erroDe(criar());
     expect(erro.tipo).toBe('depende-de-alguem');
     expect(erro.message).toContain(trecho);
+    expect(erro.doConteudo).toBe(status === 422);
   });
 
   it('não segue um redirecionamento', async () => {

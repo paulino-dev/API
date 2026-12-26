@@ -2,6 +2,7 @@ import type { Server } from 'node:http';
 import type { Banco } from './banco/banco.js';
 import { comLimite } from './com-limite.js';
 import type { ConexoesDasSalas } from './portao/conexoes.js';
+import type { FilaDeIssues } from './pontos/fila.js';
 import type { Portao } from './portao/portao.js';
 import type { Preparos } from './preparo/preparos.js';
 import type { Espelho } from './salas/espelho.js';
@@ -13,6 +14,7 @@ export interface OQueEncerrar {
   conexoes: Pick<ConexoesDasSalas, 'pararTodas'>;
   portao: Pick<Portao, 'encerrar'>;
   espelho: Pick<Espelho, 'parar'>;
+  fila: Pick<FilaDeIssues, 'parar'>;
   preparos: Pick<Preparos, 'parar'>;
   banco: Pick<Banco, 'fechar'>;
   prazoMs?: number; // para as contas e os envios; o banco tem o mesmo para fechar
@@ -53,15 +55,15 @@ function naoParouComoDevia(erro: unknown): void {
   process.exitCode = 1;
 }
 
-async function encerrar({ pararPrazos, servidor, conexoes, portao, espelho, preparos, banco, prazoMs = PRAZO_MS }: OQueEncerrar): Promise<void> {
+async function encerrar({ pararPrazos, servidor, conexoes, portao, espelho, fila, preparos, banco, prazoMs = PRAZO_MS }: OQueEncerrar): Promise<void> {
   pararPrazos();
   servidor.close();
   servidor.closeAllConnections();
   try {
     const contas = portao.encerrar(prazoMs); // antes: ele precisa saber que foi a plataforma que parou
     conexoes.pararTodas();
-    // O envio que não terminar a tempo é retomado na próxima subida, e o preparo é dado como interrompido nela.
-    await Promise.all([contas, comLimite(prazoMs, () => espelho.parar(), () => {}), comLimite(prazoMs, () => preparos.parar(), () => {})]);
+    // O envio ou a issue que não terminar a tempo é retomado na próxima subida, e o preparo é dado como interrompido nela.
+    await Promise.all([contas, ...[espelho, fila, preparos].map((parte) => comLimite<void>(prazoMs, () => parte.parar(), () => {}))]);
     await comLimite(prazoMs, () => banco.fechar(), () => { throw new Error('o banco não fechou a tempo'); });
   } catch (erro) {
     naoParouComoDevia(erro);

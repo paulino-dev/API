@@ -32,7 +32,7 @@ export const juntos = (partes) => partes.filter(Boolean).join(' · ');
 /** `cancelados`: os preparos cancelados por esta página. */
 export function montarProjetos({ projetos, opcoes }, cancelados) {
   return projetos.map((projeto) => {
-    const { id, nome, repositorio, branch, modelo, tetoPorSalaUsd, ativo, chaves, gastoUsd, permissaoDoGithub } = projeto;
+    const { id, nome, repositorio, branch, modelo, tetoPorSalaUsd, ativo, chaves, gastoUsd, permissaoDoGithub, permissaoDeIssues, repositorioPublico } = projeto;
     const semImagem = ativo && projeto.imagemBase === 'ausente';
     const podeConstruir = semImagem && !preparando(projeto) && Boolean(projeto.receita || projeto.receitaEmUso);
     const preparo = montarPreparo(projeto, opcoes?.preparo, cancelados);
@@ -51,8 +51,12 @@ export function montarProjetos({ projetos, opcoes }, cancelados) {
         receitaEmUso(projeto),
         projeto.receitaEmUso?.comAjuste && 'Para rodar na sala, foi preciso um ajuste no código. Ele entra em toda sala nova, antes das mudanças do cliente.',
         ENVIO_AO_GITHUB[permissaoDoGithub],
+        CRIACAO_DE_ISSUES[permissaoDeIssues],
       ].filter(Boolean),
-      avisos: ativo ? [chavesQueFaltam(chaves), AVISOS_DO_GITHUB[permissaoDoGithub], podeConstruir && SEM_IMAGEM, projeto.imagemBase === 'desconhecida' && IMAGEM_DESCONHECIDA].filter(Boolean) : [],
+      avisos: ativo ? [
+        chavesQueFaltam(chaves), AVISOS_DO_GITHUB[permissaoDoGithub], permissaoDeIssues === 'nao-cria' && SEM_ISSUES, repositorioPublico && REPOSITORIO_PUBLICO,
+        podeConstruir && SEM_IMAGEM, projeto.imagemBase === 'desconhecida' && IMAGEM_DESCONHECIDA,
+      ].filter(Boolean) : [],
       comando: podeConstruir ? `npm run imagem-base -- ${id}` : '',
       acoes: [...preparo.acoes, ...(projeto.receitaEmUso?.comAjuste ? ['verAjuste'] : []), 'editarProjeto', ativo ? 'desativarProjeto' : 'reativarProjeto'],
     };
@@ -63,6 +67,9 @@ const ENVIO_AO_GITHUB = {
   grava: 'Envia as alterações para o GitHub. Se o repositório roda automações a cada branch nova, elas rodam também com o código feito nas salas.',
   'so-le': 'A chave só lê: as alterações ficam na plataforma. Para enviá-las, dê a ela a permissão Contents: Read and write.',
 };
+const CRIACAO_DE_ISSUES = { cria: 'A chave pode criar issues.', desconhecida: 'Permissão para criar issues: Não confirmada.' };
+const SEM_ISSUES = 'A chave não pode criar issues: os pontos enviados esperam na fila. Dê a ela a permissão Issues: Read and write.';
+const REPOSITORIO_PUBLICO = 'Este repositório é público: a frase e o nome do cliente ficam visíveis a qualquer pessoa.';
 const AVISOS_DO_GITHUB = {
   recusada: 'O GitHub recusou a chave: ela venceu, foi apagada ou não alcança este repositório.',
   desconhecida: 'Não foi possível conferir a chave do GitHub na última vez. Ela é conferida de novo ao salvar o projeto.',

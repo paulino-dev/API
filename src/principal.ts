@@ -14,7 +14,9 @@ import { lerDemonstracao } from './demonstracao.js';
 import { encerrarComSinal } from './encerramento.js';
 import { conferirAcesso } from './github/acesso.js';
 import { branchExiste, enviarBranch } from './github/branch-da-sala.js';
+import { anexarImagens, conferirIssues, criarIssue, procurarIssue } from './github/issues.js';
 import { BuscaDePontos } from './pontos/busca.js';
+import { FilaDeIssues } from './pontos/fila.js';
 import { Pontos } from './pontos/pontos.js';
 import { ligarPortao } from './portao/ligacao.js';
 import { criarPortao } from './portao/portao.js';
@@ -60,7 +62,7 @@ try {
   await criarPrimeiroAdministrador(usuarios, configuracao.primeiroAdministrador);
   const projetos = new Projetos(banco, cifra);
   const conhecimento = new Conhecimento(banco, projetos);
-  const pontos = new Pontos(banco, projetos);
+  const pontos = new Pontos(banco, projetos, () => fila.chegou());
   const clienteDoAgente = (host: string, salaId: string) =>
     new ClienteDoAgente({ host, porta: PORTA_DO_AGENTE }, tokenDoAgente(segredo, salaId));
   const portao = criarPortao({
@@ -158,6 +160,15 @@ try {
       conferirAcesso,
     },
   });
+  const fila = new FilaDeIssues({
+    banco, projetos, pastaDeDados,
+    github: {
+      criar: criarIssue, procurar: procurarIssue, conferir: conferirIssues,
+      anexar: (repositorio, chave, issue, imagens) => anexarImagens(executarEmGrupo, repositorio, chave, issue, imagens),
+    },
+    esperarBranch: (salaId, prazoMs) => espelho.esperarEnvio(salaId, prazoMs),
+    avisar: (salaId) => chat.avisarPontos(salaId),
+  });
   const ciclo = new CicloDeVida({ salas, gerente, banco, prazos: configuracao.prazos, ocupada: (id) => chat.ocupada(id) });
   const conexoesDoPortao = ligarPortao({
     salas, token: (salaId) => tokenDoAgente(segredo, salaId), receber: (socket, salaId) => portao.receber(socket, salaId),
@@ -166,7 +177,12 @@ try {
     salas, projetos, chat, usuarios, conhecimento, preparos, pontos, sessoes, verificarProntidao, lerDemonstracao, pastaPublica: PASTA_PUBLICA, pastaDeDados,
     buscarPontos: (salaId, prazoMs) => buscaDePontos.buscarAgora(salaId, prazoMs),
     usou: (salaId) => ciclo.usou(salaId), porQueNaoGuardou: (salaId) => ciclo.porQueNaoGuardou(salaId),
-    conferirPermissao: (projetoId, conferido) => espelho.conferirPermissao(projetoId, conferido), conferirCadastro,
+    // A branch antes: as issues que voltarem a andar esperam o envio dela.
+    conferirPermissao: async (projetoId, conferido) => {
+      await espelho.conferirPermissao(projetoId, conferido);
+      await fila.conferirPermissao(projetoId);
+    },
+    conferirCadastro,
   });
 
   let pararPrazos = () => {};
@@ -177,7 +193,7 @@ try {
     anotacoes.parar();
     buscaDePontos.parar();
   };
-  encerrarComSinal({ pararPrazos: pararDeRepetir, servidor, conexoes: conexoesDoPortao, portao, espelho, preparos, banco });
+  encerrarComSinal({ pararPrazos: pararDeRepetir, servidor, conexoes: conexoesDoPortao, portao, espelho, fila, preparos, banco });
   await escutar(servidor, porta);
   await preparos.fecharAntigos().catch(() => {}); // `iniciar` tenta de novo, e avisa
   console.log(`plataforma ouvindo na porta ${porta}`);
@@ -193,7 +209,7 @@ try {
   pararTrocas = trocas.iniciar();
   pararPrazos = ciclo.iniciar();
   await preparos.iniciar();
-  void espelho.iniciar(); // antes das conversas, que podem trazer mudanças de quando a plataforma estava parada
+  void espelho.iniciar().then(() => fila.iniciar()); // antes das conversas, que podem trazer mudanças de quando a plataforma estava parada
   // A conversa continua na sala mesmo com a plataforma parada: busca logo o que faltou guardar.
   try {
     for (const { sala, endereco } of await salas.prontas()) chat.acompanhar(sala, endereco);

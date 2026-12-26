@@ -51,7 +51,7 @@ interface Linha {
 interface Mudanca { numero: number; resumo: string; pedido: string; pedido_de: string | null; telas: TelaGuardada[]; desfeita: boolean }
 interface Sala { projetoId: string; donoId: string; ultima: number; revisao: number }
 
-const VOLTAR_A_RASCUNHO = `estado = 'rascunho', enviado_por = NULL, enviado_em = NULL, atraso = NULL, tentativas = 0`;
+export const VOLTAR_A_RASCUNHO = `estado = 'rascunho', enviado_por = NULL, enviado_em = NULL, atraso = NULL, tentativas = 0, desfeito_ao_criar = false`;
 // As que valem e nunca estiveram num ponto. As de um removido não entram: o cliente já decidiu sobre elas.
 const FORA_DA_LISTA = `NOT mudanca.desfeita AND NOT EXISTS (
   SELECT 1 FROM pontos WHERE pontos.sala_id = mudanca.sala_id AND mudanca.numero = ANY(pontos.mudancas))`;
@@ -59,10 +59,14 @@ const LISTA_CHEIA = `A sala já tem ${LIMITES.pontos} pontos, que é o máximo.`
 
 /**
  * Os pontos definidos em cada sala. A lista que vale é esta: a VM manda operações, e a recebe de volta com cada pedido. Quem muda
- * a lista trava antes a linha da sala, e só depois as dos pontos; a fila de envio, que não a trava, disputa cada ponto pelo estado.
+ * a lista trava antes a linha da sala, e só depois as dos pontos. A fila de envio só não a trava ao pegar um ponto, que disputa
+ * pelo estado.
  */
 export class Pontos {
-  constructor(private readonly banco: Banco, private readonly projetos: Pick<Projetos, 'comSegredos'>) {}
+  /** `aoMudar`: depois de gravado, para a fila de envio ver se há algo para ela. */
+  constructor(
+    private readonly banco: Banco, private readonly projetos: Pick<Projetos, 'comSegredos'>, private readonly aoMudar: () => void = () => {},
+  ) {}
 
   /**
    * Aplica as que ainda não chegaram desta sala. A que não serve não impede as outras, e também não volta. Só lança se a sala não
@@ -72,7 +76,7 @@ export class Pontos {
   async receber(salaId: string, operacoes: OperacaoDePonto[]): Promise<{ recusadas: Motivo[]; incompletas: Motivo[] }> {
     const numeroDe = (operacao: unknown) => (eObjeto(operacao) && eNumero(operacao.n) ? operacao.n : 0);
     const naOrdem = [...operacoes].sort((a, b) => numeroDe(a) - numeroDe(b));
-    return this.banco.transacao(async (banco) => {
+    const aplicadas = await this.banco.transacao(async (banco) => {
       const sala = await travar(banco, salaId);
       const { segredos } = await this.projetos.comSegredos(sala.projetoId, banco);
       let { ultima } = sala;
@@ -99,6 +103,8 @@ export class Pontos {
       }
       return { recusadas, incompletas };
     });
+    this.aoMudar();
+    return aplicadas;
   }
 
   async daSala(salaId: string): Promise<ListaDePontos> {
@@ -228,6 +234,7 @@ export class Pontos {
       await mudar(banco, sala);
       await banco.consultar('UPDATE salas SET revisao_dos_pontos = revisao_dos_pontos + 1 WHERE id = $1', [salaId]);
     });
+    this.aoMudar();
   }
 }
 
@@ -267,17 +274,23 @@ async function aplicar(banco: Banco, salaId: string, operacao: Exclude<OperacaoD
   }
 }
 
-/** O ponto que ficou sem nenhuma mudança por causa desta sai da fila, se a issue dele ainda não começou a ser criada. */
+/**
+ * O ponto que ficou sem nenhuma mudança por causa desta sai da fila. Se a issue dele já começou a ser criada, só fica marcado: a
+ * fila o tira se ela acabar não existindo. A ordem importa: a fila pode passar um ponto a `criando` entre as duas instruções, mas,
+ * para o devolver, espera a trava da sala.
+ */
 async function desfazer(banco: Banco, salaId: string, commit: string): Promise<string | undefined> {
   const desfeitas = await banco.consultar<{ numero: number }>(
     'UPDATE mudancas SET desfeita = true WHERE sala_id = $1 AND commit = $2 AND NOT desfeita RETURNING numero', [salaId, commit],
   );
   if (desfeitas.length === 0) return 'A mudança desfeita não é conhecida, ou já estava desfeita.';
-  await banco.consultar(
-    `UPDATE pontos SET ${VOLTAR_A_RASCUNHO} WHERE sala_id = $1 AND estado = 'na-fila' AND pontos.mudancas && $2::int[]
-     AND pontos.mudancas <@ ARRAY(SELECT desfeita.numero FROM mudancas AS desfeita WHERE desfeita.sala_id = $1 AND desfeita.desfeita)`,
-    [salaId, desfeitas.map(({ numero }) => numero)],
-  );
+  for (const [estado, mudar] of [['na-fila', VOLTAR_A_RASCUNHO], ['criando', 'desfeito_ao_criar = true']]) {
+    await banco.consultar(
+      `UPDATE pontos SET ${mudar} WHERE sala_id = $1 AND estado = $3 AND pontos.mudancas && $2::int[]
+       AND pontos.mudancas <@ ARRAY(SELECT desfeita.numero FROM mudancas AS desfeita WHERE desfeita.sala_id = $1 AND desfeita.desfeita)`,
+      [salaId, desfeitas.map(({ numero }) => numero), estado],
+    );
+  }
   return undefined;
 }
 
@@ -371,7 +384,7 @@ function paraTela(linha: Linha, mudancas: Mudanca[]): PontoNaTela {
  * De uma só tela e largura, da primeira mudança com imagem dela à última. Se a primeira não tem "antes", a tela nasceu nela ou a
  * captura falhou: o "antes" de outra já mostraria parte do que mudou.
  */
-function imagensDe(tela: string | null, mudancas: Mudanca[]): Pick<PontoNaTela, 'antes' | 'depois'> {
+export function imagensDe(tela: string | null, mudancas: Pick<Mudanca, 'numero' | 'telas'>[]): Pick<PontoNaTela, 'antes' | 'depois'> {
   const todas = mudancas.flatMap(({ numero, telas }) => telas.map((item) => ({ ...item, onde: { mudanca: numero, tela: item.posicao } })))
     .filter(({ caminho, antes, depois }) => (tela === null || caminho === tela) && (antes || depois));
   const primeira = todas[0];

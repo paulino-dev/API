@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { mkdir, open, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Momento } from '../../agente/src/imagens.ts';
 import { LIMITES_DOS_PONTOS as LIMITES } from '../../agente/src/pontos.ts';
@@ -42,6 +42,15 @@ export async function abrirImagem(pastaDeDados: string, salaId: string, qual: Qu
     if (['ENOENT', 'ELOOP'].includes((erro as NodeJS.ErrnoException).code ?? '')) return undefined; // ELOOP: é um link
     throw erro;
   }
+}
+
+/** Onde ela está, para quem só aceita um arquivo; `undefined` se não foi guardada. */
+export async function arquivoDaImagem(pastaDeDados: string, salaId: string, qual: QualImagem): Promise<string | undefined> {
+  const caminho = caminhoDa(pastaDeDados, salaId, qual);
+  const achado = await lstat(caminho).catch((erro: NodeJS.ErrnoException) => {
+    if (erro.code !== 'ENOENT') throw erro;
+  });
+  return achado?.isFile() ? caminho : undefined;
 }
 
 export async function apagarImagens(pastaDeDados: string, salaId: string, mudanca: number): Promise<void> {
