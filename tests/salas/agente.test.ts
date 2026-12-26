@@ -96,6 +96,8 @@ it('o ambiente do preparo leva os segredos de teste e o que o projeto tem, sem r
     token: 't', modo: 'preparo', modelo: 'm', pastaDeDados: '/srv/agente-dados', preparo: { dadosFicticios: true, demonstracao: false },
     segredos: { SENHA_DO_PACOTE: 'valor "inventado" $1' },
   });
+  const comUsuarios = montarAmbienteDoPreparo({ token: 't', projeto: { modelo: 'm' }, segredos: {}, demonstracao: true });
+  expect(lerConfiguracao(await lerComoShell(comUsuarios))).toMatchObject({ preparo: { dadosFicticios: false, demonstracao: true } });
   // @ts-expect-error o modo de preparo não é um dos que uma sala pode ter
   montarAmbienteDoAgente({ token: 't', projeto: { modelo: 'm' }, receita: TELA_E_API, modo: 'preparo' });
 });

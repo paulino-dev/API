@@ -9,6 +9,7 @@ import type { Resultado } from '../../src/comando.js';
 import { PREPARO_COMUM } from '../../src/salas/imagem-base.js';
 import { AJUSTE, DEMONSTRACAO, SEM_RECARGA } from '../apoio/receitas-de-exemplo.js';
 import { sucesso } from '../apoio/executor-falso.js';
+import { erroEnorme, LIMITE_DO_ERRO_ENORME_MS } from '../apoio/chaves-inventadas.js';
 import { incusFalso } from '../apoio/incus-falso.js';
 
 const projeto: Projeto = {
@@ -133,6 +134,15 @@ describe('criar', () => {
     expect(incus.instancias.has(NOME)).toBe(false);
   });
 
+  it('o erro enorme de um comando não prende a plataforma, e o segredo que o corte parte não aparece', async () => {
+    interceptar = (a) => (a.at(-1)!.includes('npm ci') ? falha(erroEnorme(SEGREDO)) : undefined);
+    const inicio = performance.now();
+    const erro = await abrir().criar(projeto, ID).catch((e: unknown) => e) as Error;
+    expect(performance.now() - inicio).toBeLessThan(LIMITE_DO_ERRO_ENORME_MS);
+    expect(erro.message).toMatch(/a causa$/);
+    expect(erro.message).not.toMatch(/segredo|inventado/);
+  });
+
   it('quem desiste no meio não deixa a VM', async () => {
     const desistencia = new AbortController();
     interceptar = (a) => { if (a.at(-1)!.includes('worktree add')) desistencia.abort(); return undefined; };
@@ -184,6 +194,27 @@ describe('criarDaImagem', () => {
     expect(enviado('api-agente.env')).toMatch(/^API_AGENTE_MODO="preparo"$/m);
     expect(pacotes.some(existsSync)).toBe(false);
     expect(JSON.stringify(incus.chamadas)).not.toMatch(new RegExp(`${SEGREDO}|senha-de-mentira-1`));
+  });
+
+  it('sem usuários em arquivo, o agente recebe os que o preparo criou, para entrar na aplicação, e sabe que eles existem', async () => {
+    await abrir().criarDaImagem(projeto, ID);
+    expect(JSON.parse(enviado('demonstracao.json')!)).toEqual(DEMONSTRACAO);
+    expect(enviado('api-agente.env')).toContain(String.raw`\"demonstracao\":true`);
+    expect(enviado('api-montagem.env')).toMatch(/^DEMONSTRACAO_SENHA_1="senha-de-mentira-1"$/m);
+    expect(JSON.stringify(incus.chamadas)).not.toContain('senha-de-mentira-1');
+  });
+
+  it('com usuários em arquivo, valem os dele; sem nenhum, o agente sabe que não há', async () => {
+    const demonstracao = join(pasta, 'demonstracao.json');
+    const doArquivo = { ...DEMONSTRACAO, usuarios: [{ perfil: 'Outro', usuario: 'outro', senha: 'senha-do-arquivo-9' }] };
+    writeFileSync(demonstracao, JSON.stringify(doArquivo));
+    await abrir().criarDaImagem({ ...projeto, demonstracao }, ID);
+    expect(JSON.parse(enviado('demonstracao.json')!)).toEqual(doArquivo);
+    incus.instancias.delete(NOME);
+    incus.enviados.length = 0;
+    await abrir({ lerReceita: async () => ({ ...RECEITA, demonstracao: undefined }) }).criarDaImagem(projeto, ID);
+    expect(enviado('demonstracao.json')).toBeUndefined();
+    expect(enviado('api-agente.env')).toContain(String.raw`\"demonstracao\":false`);
   });
 
   it('se falhar, apaga a cópia, e a mensagem sai sem as senhas; a imagem fica', async () => {

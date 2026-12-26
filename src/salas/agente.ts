@@ -88,11 +88,11 @@ export function montarAmbienteDoAgente({ token, projeto, receita, segredos = {},
   });
 }
 
-/** O da VM em que o agente descobre como rodar o projeto. Só ela tem este modo: uma sala não pode pedi-lo. */
-export function montarAmbienteDoPreparo({ token, projeto, segredos }: {
-  token: string; projeto: Pick<Projeto, 'modelo' | 'dadosFicticios' | 'demonstracao'>; segredos: Record<string, string>;
+/** O da VM em que o agente descobre como rodar o projeto. Só ela tem este modo: uma sala não pode pedi-lo. `demonstracao`: já há usuários. */
+export function montarAmbienteDoPreparo({ token, projeto, segredos, demonstracao = false }: {
+  token: string; projeto: Pick<Projeto, 'modelo' | 'dadosFicticios'>; segredos: Record<string, string>; demonstracao?: boolean;
 }): string {
-  const tem = { dadosFicticios: Boolean(projeto.dadosFicticios), demonstracao: Boolean(projeto.demonstracao) };
+  const tem = { dadosFicticios: Boolean(projeto.dadosFicticios), demonstracao };
   return paraEnvironmentFile({ ...ambienteComum(token, projeto, segredos), API_AGENTE_MODO: 'preparo', API_AGENTE_PREPARO: JSON.stringify(tem) });
 }
 

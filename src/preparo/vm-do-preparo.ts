@@ -4,7 +4,7 @@ import { setTimeout as esperar } from 'node:timers/promises';
 import type { EntregaDeConhecimento } from '../../agente/src/protocolo.ts';
 import { protegidos } from '../../agente/src/segredos.ts';
 import { comLimite } from '../com-limite.js';
-import { senhasDaDemonstracao } from '../demonstracao.js';
+import { senhasDaDemonstracao, type Demonstracao } from '../demonstracao.js';
 import { comPastaTemporaria } from '../pasta-temporaria.js';
 import type { Projeto } from '../projetos/projetos.js';
 import type { Receita } from '../receita.js';
@@ -138,7 +138,7 @@ export class VmDoPreparo {
   }
 
   /** O que é igual nas duas: conferir antes, pôr o agente no ar depois, e não deixar a VM se algo falhar. */
-  private async montar<T extends { commit: string }>(
+  private async montar<T extends { commit: string; receita?: Receita }>(
     projeto: Projeto, id: string, { desistir = new AbortController().signal, aoAvancar = () => {} }: OpcoesDaCriacao, senhas: string[],
     fazer: (m: Montagem) => Promise<T>,
   ): Promise<T & { host: string }> {
@@ -152,7 +152,7 @@ export class VmDoPreparo {
 
     try {
       const feita = await fazer({ incus, nome, desistir, aoAvancar, segredos, senhas });
-      await this.instalarAgente(incus, nome, projeto, id, feita.commit, segredos);
+      await this.instalarAgente(incus, nome, projeto, id, feita.commit, segredos, feita.receita?.demonstracao);
       aoAvancar('iniciando o agente');
       return { ...feita, host: await this.iniciarAgente(incus, nome, id, desistir) };
     } catch (erro) {
@@ -275,19 +275,27 @@ export class VmDoPreparo {
     return instancia;
   }
 
-  // Os segredos só existem em arquivos: os argumentos ficam visíveis no `ps` e nas mensagens de erro.
+  /**
+   * Os segredos só existem em arquivos: os argumentos ficam visíveis no `ps` e nas mensagens de erro. `daReceita`: os usuários da
+   * que está em uso, que valem se o projeto não tiver os dele em arquivo.
+   */
   private async instalarAgente(
-    incus: ClienteIncus, nome: string, projeto: Projeto, id: string, commit: string, segredos: Record<string, string>,
+    incus: ClienteIncus, nome: string, projeto: Projeto, id: string, commit: string, segredos: Record<string, string>, daReceita?: Demonstracao,
   ): Promise<void> {
     await incus.executarComSucesso(nome, PREPARO_DO_ENVIO);
     await comPastaTemporaria('api-agente-', async (pasta) => {
       const pacote = join(pasta, 'agente.tar.gz');
       const ambiente = join(pasta, 'api-agente.env');
       await this.d.empacotarAgente(pacote);
-      await writeFile(ambiente, montarAmbienteDoPreparo({ token: this.d.token(id), projeto, segredos }), { mode: 0o600 });
+      await writeFile(ambiente, montarAmbienteDoPreparo({ token: this.d.token(id), projeto, segredos, demonstracao: Boolean(projeto.demonstracao ?? daReceita) }), { mode: 0o600 });
       await incus.enviarArquivo(nome, pacote, ENVIOS.pacote);
       await incus.enviarArquivo(nome, ambiente, ENVIOS.ambiente);
-      if (projeto.demonstracao) await incus.enviarArquivo(nome, projeto.demonstracao, ENVIOS.demonstracao);
+      let { demonstracao } = projeto;
+      if (!demonstracao && daReceita) {
+        demonstracao = join(pasta, 'demonstracao.json');
+        await writeFile(demonstracao, JSON.stringify(daReceita), { mode: 0o600 });
+      }
+      if (demonstracao) await incus.enviarArquivo(nome, demonstracao, ENVIOS.demonstracao);
       const conhecimento = await this.obterConhecimento(projeto, commit);
       if (!conhecimento) return;
       const arquivo = join(pasta, 'conhecimento.json');
