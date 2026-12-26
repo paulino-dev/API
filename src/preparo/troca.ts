@@ -26,6 +26,13 @@ const INTERVALO_DA_SUBIDA_MS = 30_000;
 const travaDaImagem = (projetoId: string) => `imagem:${projetoId}`; // compartilhada por quem copia; exclusiva de quem troca
 const travaDoPreparo = (projetoId: string) => `preparo:${projetoId}`; // de quem constrói, prova e troca
 
+/** Outro processo, ou outro pedido, está com a reserva do projeto. */
+export class ErroDePreparoEmAndamento extends Error {
+  constructor(projetoId: string) {
+    super(`Outra preparação do projeto "${projetoId}" já está em andamento.`);
+  }
+}
+
 /**
  * Troca a imagem em uso pela candidata, junto com a receita dela.
  *
@@ -60,7 +67,7 @@ export class Trocas {
         }
       });
     } catch (erro) {
-      if (erro instanceof ErroDeTrava) throw new Error(`Outra preparação do projeto "${projetoId}" já está em andamento.`);
+      if (erro instanceof ErroDeTrava) throw new ErroDePreparoEmAndamento(projetoId);
       throw erro;
     }
   }

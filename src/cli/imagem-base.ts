@@ -8,6 +8,7 @@ import { senhasDaDemonstracao } from '../demonstracao.js';
 import { eObjeto } from '../json.js';
 import { montarPreparo } from '../preparo/composicao.js';
 import { provar } from '../preparo/prova.js';
+import { exigirVaga } from '../preparo/vaga-do-comando.js';
 import { Projetos } from '../projetos/projetos.js';
 import { ClienteIncus } from '../salas/incus.js';
 import { criarCifra } from '../seguranca/cifra.js';
@@ -72,7 +73,7 @@ for (const sinal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
 for (const fluxo of [process.stdout, process.stderr]) fluxo.on('error', () => {});
 try {
   const [id, arquivoDaMudanca] = process.argv.slice(2);
-  const { banco: url, pastaDeDados } = carregarConfiguracao(process.env);
+  const { banco: url, pastaDeDados, limites } = carregarConfiguracao(process.env);
   const aberto = banco = await abrirBanco(url);
   const projetos = new Projetos(aberto, criarCifra(obterSegredo(pastaDeDados, 'chave-mestra')));
   const projeto = await obterProjeto(projetos, id);
@@ -83,7 +84,9 @@ try {
   const mudanca = arquivoDaMudanca === undefined ? undefined : await lerMudanca(arquivoDaMudanca);
   if (!mudanca) avisar('sem a mudança de teste, publicar e desfazer não serão provados');
 
-  const { trocas, prova } = montarPreparo({ banco: aberto, projetos, incus: new ClienteIncus(executarProcesso), pastaDeDados });
+  const incus = new ClienteIncus(executarProcesso);
+  await exigirVaga({ banco: aberto, incus, limites, projetoId: projeto.id });
+  const { trocas, prova } = montarPreparo({ banco: aberto, projetos, incus, pastaDeDados });
   await trocas.naVez(projeto.id, async () => {
     const resultado = await provar({ ...prova, aoAvancar: avisar }, projeto, { receita, mudanca }, desistencia.signal);
     if (!resultado.passou) throw new Error(`A imagem em uso não mudou. A prova parou em "${resultado.etapa}": ${resultado.motivo}`);

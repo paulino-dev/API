@@ -15,11 +15,12 @@ async function subir(corpo: string) {
     const dizer = (texto) => console.log(texto);
     const portao = { encerrar: async () => { dizer('contas'); } };
     const espelho = { parar: async () => { dizer('envios'); } };
+    const preparos = { parar: async () => { dizer('preparos'); } };
     const banco = { fechar: async () => { dizer('banco'); } };
     const pararPrazos = () => dizer('prazos');
     const conexoes = { pararTodas: () => dizer('conexões') };
     ${corpo}
-    encerrarComSinal({ pararPrazos, servidor, conexoes, portao, espelho, banco, prazoMs: 500 });
+    encerrarComSinal({ pararPrazos, servidor, conexoes, portao, espelho, preparos, banco, prazoMs: 500 });
     const res = await fetch('http://127.0.0.1:' + servidor.address().port); // uma tela aberta não segura a saída
     res.text().catch(() => {});
     dizer('pronto');
@@ -37,7 +38,7 @@ it.each(['SIGTERM', 'SIGINT'] as const)('%s: para os prazos, as conexões e os e
   expect(await once(processo, 'exit')).toEqual([0, null]);
   const passos = lido().split('\n').filter(Boolean);
   expect(passos[1]).toBe('prazos');
-  expect(passos.slice(2).sort()).toEqual(['banco', 'conexões', 'contas', 'envios']);
+  expect(passos.slice(2).sort()).toEqual(['banco', 'conexões', 'contas', 'envios', 'preparos']);
   expect(passos.at(-1)).toBe('banco');
 }, 20_000);
 

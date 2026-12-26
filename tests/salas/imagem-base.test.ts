@@ -106,7 +106,7 @@ const sequencia = () => [
   comoRoot('chmod -R u=rwX,go=rX /srv/agente /srv/navegadores && install -d -m 700 -o sala -g sala /srv/agente-dados'),
   comoRoot(REGISTRO_EM_MEMORIA),
   comoRoot(LIMPEZA),
-  ['stop', 'api-nova-x'],
+  ['stop', 'api-nova-x', '--timeout', '60'],
   ['config', 'device', 'remove', 'api-nova-x', 'eth0'],
   ['snapshot', 'create', 'api-nova-x', 'pronta'],
 ];
@@ -226,6 +226,27 @@ describe('imagem base', () => {
     await expect(construcao).rejects.toThrow('parou');
     codigo.resolve({ arquivoTar: pacote, commit: 'abc' });
     await vi.waitFor(() => expect(existsSync(pacote)).toBe(false));
+  });
+
+  it('o serviço que segura o desligamento não prende a construção: a VM é parada à força', async () => {
+    const presa = (parada: boolean) => listagem([{ name: 'api-nova-x', status: parada ? 'Stopped' : 'Running', config: { 'user.api.imagem': 'v' }, state: null }]);
+    let forcada = false;
+    const paradas: string[][] = [];
+    const executor = async (_programa: string, argumentos: string[]): Promise<Resultado> => {
+      if (argumentos[0] === 'query') return paradas.length === 0 ? semInstancias : presa(forcada);
+      if (argumentos[0] !== 'stop') return sucesso;
+      paradas.push(argumentos);
+      if (!argumentos.includes('--force')) return { codigo: 1, saida: '', erro: 'Error: Failed shutting down instance' };
+      forcada = obedece;
+      return sucesso;
+    };
+    let obedece = true;
+    const construir = () => construirImagemBase(new ClienteIncus(executor), 'x', receita, async () => ({ arquivoTar: '/nao/existe', commit: 'c' }), async () => {});
+    await construir();
+    expect(paradas).toEqual([['stop', 'api-nova-x', '--timeout', '60'], ['stop', 'api-nova-x', '--force']]);
+    [obedece, forcada] = [false, false];
+    paradas.length = 0;
+    await expect(construir()).rejects.toThrow(/Failed shutting down/);
   });
 
   it('a imagem é listada como pronta também durante os segundos da troca', () => {

@@ -17,6 +17,7 @@ import { responderJson } from './resposta-json.js';
 import { rotasDaAdministracao } from './rotas/administracao.js';
 import { recusaDaSala, rotasDasSalas, type Saude } from './rotas/salas.js';
 import { rotasDaSessao, tokensDe, type Acesso } from './rotas/sessao.js';
+import type { Preparos } from './preparo/preparos.js';
 import { Conexoes } from './salas/conexoes.js';
 import type { Endereco, Sala } from './salas/gerente.js';
 import type { Salas } from './salas/salas.js';
@@ -29,6 +30,7 @@ export interface DependenciasDoServidor {
   chat: Chat;
   usuarios: Usuarios;
   conhecimento: Conhecimento;
+  preparos: Preparos;
   sessoes: Sessoes;
   verificarProntidao: (endereco: Endereco, caminho: string) => Promise<number | undefined>; // status HTTP
   lerDemonstracao: (caminho: string) => Demonstracao;
@@ -182,9 +184,9 @@ export function criarServidor(d: DependenciasDoServidor): Server {
   }
 
   function rotasDaApi(recurso: string, req: IncomingMessage, res: ServerResponse, acesso: Acesso): Record<string, Metodos> {
-    const { chat, projetos, usuarios, conhecimento, sessoes, usou, porQueNaoGuardou, intervaloDoComentarioMs } = d;
+    const { chat, projetos, usuarios, conhecimento, preparos, sessoes, usou, porQueNaoGuardou, intervaloDoComentarioMs } = d;
     const { conferirPermissao, conferirCadastro } = d;
-    const daAdministracao = { salas, projetos, usuarios, conhecimento, chat, limite, acesso, porQueNaoGuardou, conferirPermissao, conferirCadastro };
+    const daAdministracao = { salas, projetos, usuarios, conhecimento, preparos, chat, limite, acesso, porQueNaoGuardou, conferirPermissao, conferirCadastro };
     return {
       ...rotasDoChat({ chat, salas, acesso, usou, intervaloDoComentarioMs, lerDemonstracao }, req, res),
       ...rotasDasSalas({ salas, projetos, sessoes, conexoes, acesso, aplicacaoPronta, usou }, recurso, req, res),

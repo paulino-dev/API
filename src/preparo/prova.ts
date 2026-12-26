@@ -41,6 +41,9 @@ const LEITURAS_INCOMPLETAS = 3; // depois, a página é das que nunca param de b
 const GIB = 2 ** 30;
 const ESPACO_DA_PROVA = 10 * GIB; // com folga: o disco da sala tem 20 GiB, e a maior parte fica vazia
 const COPIAS_INTEIRAS = 3; // a candidata, o snapshot dela e a VM de prova. No ZFS, só a primeira ocupa de verdade
+/** Não é culpa da receita: quem a escreveu não tem o que corrigir. */
+export const ETAPA_DO_ESPACO = 'espaco';
+class ErroDeEspaco extends Error {}
 const INTERROMPIDA = 'A prova foi interrompida.';
 
 /**
@@ -102,6 +105,7 @@ export async function provar(
     if (criou) await apagar(nomeDaImagem('nova', projeto.id), CHAVE_DA_IMAGEM, versao);
     if (desistir.aborted) return { passou: false, etapa, motivo: INTERROMPIDA };
     const mensagem = erro instanceof Error ? erro.message : String(erro);
+    if (erro instanceof ErroDeEspaco) etapa = ETAPA_DO_ESPACO;
     return { passou: false, etapa, motivo: resumirFalha(ocultarSegredos(mensagem, protegidos(segredos), senhas)) };
   } finally {
     await removerProva();
@@ -130,7 +134,7 @@ export async function conferirEspaco(incus: ClienteIncus, copias = COPIAS_INTEIR
   if (!espaco) return avisar('O Incus não disse qual é o armazenamento, ou o tamanho dele.');
   const preciso = ESPACO_DA_PROVA * (espaco.copiaInteira ? copias : 1);
   if (espaco.livreEmBytes >= preciso) return;
-  throw new Error(
+  throw new ErroDeEspaco(
     `Falta espaço em disco para preparar o projeto: são precisos ${preciso / GIB} GiB livres no armazenamento das salas, ` +
       `e há ${Math.floor(espaco.livreEmBytes / GIB)} GiB. Libere espaço e tente de novo.`,
   );

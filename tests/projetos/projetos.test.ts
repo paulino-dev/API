@@ -114,11 +114,12 @@ describe('validação', () => {
       'a//b', 'b'.repeat(201), '.a', 'a/.b', 'a.', 'a.lock', 'a.lock/b', 'a\0b', 4,
     ]],
     ['receita', [
-      undefined, '', 'receitas/nao-existe.json', 'receitas/../config/demonstracao.json', '../receitas/loja.json',
+      '', 'receitas/nao-existe.json', 'receitas/../config/demonstracao.json', '../receitas/loja.json',
       'config/demonstracao.json', 'receitas/incompleta.json', 'receitas/atalho.json', 'receitas/loja', 4,
     ]],
     ['modelo', [undefined, '', 'claude-x', 'constructor', 4]],
     ['tetoPorSalaUsd', [undefined, 0, -1, NaN, Infinity, 1000.01, 1e308, '10', null]],
+    ['tetoDoPreparoUsd', [0, -1, NaN, 1000.01, '10']],
     ['dadosFicticios', [
       'config/nao-existe.sql', 'config/../fora.sql', 'fora.sql', '../fora.sql', '/etc/hostname', 'config/atalho-para-fora.sql',
       'config/pasta', 'config', 'config/dados.sql\0', 4,
@@ -451,6 +452,28 @@ describe('a receita que um preparo escreveu', () => {
     await projetos.guardarImagem('loja', await projetos.receita('loja'), 'v4');
     expect(await projetos.imagemEmUso('loja')).toBe('v4');
     await expect(projetos.guardarImagem('nenhum', doArquivo, 'v1')).rejects.toThrow('Projeto não encontrado');
+  });
+
+  it('o projeto pode nascer sem receita: só depois de preparado ele tem uma', async () => {
+    const { receita: _, ...semReceita } = DADOS;
+    const criado = await projetos.criar(semReceita);
+    expect(criado).not.toHaveProperty('receita');
+    await expect(projetos.receita('loja')).rejects.toThrow(/não foi preparado/);
+    await projetos.alterar('loja', { nome: 'Outra', dadosFicticios: DADOS.dadosFicticios });
+    await projetos.guardarReceita('loja', { ...TELA_E_API, aplicarDados: 'x' }, 'v1');
+    expect(await projetos.receita('loja')).toEqual({ ...TELA_E_API, aplicarDados: 'x' });
+  });
+
+  it('o teto do preparo é do projeto, e pode voltar ao padrão', async () => {
+    expect(await projetos.criar({ ...DADOS, tetoDoPreparoUsd: 25.5 })).toMatchObject({ tetoDoPreparoUsd: 25.5 });
+    expect(await projetos.alterar('loja', { tetoDoPreparoUsd: null })).not.toHaveProperty('tetoDoPreparoUsd');
+  });
+
+  it('a senha dos usuários que o administrador cadastrou em arquivo também não pode estar num comando', async () => {
+    await projetos.criar(DADOS);
+    const erro = await projetos.conferirReceita('loja', { ...TELA_E_API, aplicarDados: 'x', servicos: ['criar fulano senha-inventada'] }).catch((e: unknown) => e) as Error;
+    expect(erro.message).toMatch(/usuário de demonstração 1/);
+    expect(erro.message).not.toContain('senha-inventada');
   });
 
   it('a receita pode ser conferida antes, sem ser guardada', async () => {

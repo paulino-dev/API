@@ -8,7 +8,7 @@ import { ClienteDoAgente, tokenDoAgente } from './chat/cliente-do-agente.js';
 import { executarEmGrupo, executarProcesso } from './comando.js';
 import { carregarConfiguracao } from './config.js';
 import { BuscaDeAnotacoes } from './conhecimento/busca.js';
-import { Conhecimento } from './conhecimento/conhecimento.js';
+import { Conhecimento, type Tecnologia } from './conhecimento/conhecimento.js';
 import { montarEntrega } from './conhecimento/entrega.js';
 import { lerDemonstracao } from './demonstracao.js';
 import { encerrarComSinal } from './encerramento.js';
@@ -17,6 +17,9 @@ import { branchExiste, enviarBranch } from './github/branch-da-sala.js';
 import { ligarPortao } from './portao/ligacao.js';
 import { criarPortao } from './portao/portao.js';
 import { montarPreparo } from './preparo/composicao.js';
+import { Preparos } from './preparo/preparos.js';
+import { provar } from './preparo/prova.js';
+import { VmDoPreparo } from './preparo/vm-do-preparo.js';
 import { conferirCadastro } from './projetos/conferencia.js';
 import { Projetos } from './projetos/projetos.js';
 import { verificarProntidao } from './prontidao.js';
@@ -59,11 +62,11 @@ try {
     new ClienteDoAgente({ host, porta: PORTA_DO_AGENTE }, tokenDoAgente(segredo, salaId));
   const portao = criarPortao({
     sala: async (id) => {
-      const conta = await salas.conta(id);
+      const conta = (await preparos.conta(id)) ?? (await salas.conta(id));
       // Lida a cada chamada: a chave trocada no cadastro vale na hora, também nas salas abertas.
       return conta && { ...conta, chave: (await projetos.chaves(conta.projetoId)).anthropic };
     },
-    registrarGasto: (salaId, usd) => salas.registrarGasto(salaId, usd),
+    registrarGasto: async (id, usd) => ((await preparos.existe(id)) ? preparos : salas).registrarGasto(id, usd),
   });
   const chat = new Chat({
     pastaDeDados,
@@ -80,7 +83,11 @@ try {
   });
   const anotacoes = new BuscaDeAnotacoes({ banco, conhecimento, cliente: (salaId) => chat.cliente(salaId) });
   const incus = new ClienteIncus(executarProcesso);
-  const { trocas, obterCodigo } = montarPreparo({ banco, projetos, incus, pastaDeDados });
+  const entregaPara = (projetoId: string, tecnologias: Tecnologia[], commit: string, comOutrasTecnologias = false) => montarEntrega(
+    { conhecimento, alterados: (de, ate) => arquivosAlterados(executarProcesso, projetoId, pastaDeDados, de, ate) },
+    { projetoId, tecnologias, commit, comOutrasTecnologias },
+  );
+  const { trocas, obterCodigo, prova } = montarPreparo({ banco, projetos, incus, pastaDeDados });
   const gerente = new GerenteIncus({
     incus,
     lerReceita: ({ id }) => projetos.receita(id),
@@ -94,10 +101,7 @@ try {
       montarAmbiente: async (salaId, projeto, receita, segredos) =>
         montarAmbienteDoAgente({ token: tokenDoAgente(segredo, salaId), projeto, receita, segredos }),
       responde: (host, salaId) => clienteDoAgente(host, salaId).responde(),
-      conhecimento: async ({ id }, receita, commit) => montarEntrega(
-        { conhecimento, alterados: (de, ate) => arquivosAlterados(executarProcesso, id, pastaDeDados, de, ate) },
-        { projetoId: id, tecnologias: await projetos.tecnologias(id, receita.tecnologias), commit },
-      ),
+      conhecimento: async ({ id }, receita, commit) => entregaPara(id, await projetos.tecnologias(id, receita.tecnologias), commit),
     },
     aoObterCodigo: (salaId, commit) => salas.registrarCommit(salaId, commit),
     aoConhecerEndereco: (salaId, endereco) => {
@@ -112,6 +116,25 @@ try {
     terminarAnotacoes: (id, prazoMs) => anotacoes.terminar(id, prazoMs),
   });
   salas.aoEncerrar((id) => anotacoes.esquecer(id));
+  const preparos = new Preparos({
+    banco, projetos, conhecimento, trocas, limites: configuracao.preparo,
+    vm: new VmDoPreparo({
+      incus, obterCodigo, empacotarAgente: prova.empacotarAgente, segredosDeTeste: prova.segredosDeTeste,
+      token: (id) => tokenDoAgente(segredo, id),
+      responde: (host, id) => clienteDoAgente(host, id).responde(),
+      usarImagem: (projetoId, usar) => trocas.usarImagem(projetoId, usar),
+      lerReceita: (projetoId) => projetos.receita(projetoId),
+      conhecimento: async ({ id }, commit) => entregaPara(id, await projetos.tecnologias(id), commit, true),
+    }),
+    provar: (projeto, entrega, desistir, aoAvancar) => provar({ ...prova, aoAvancar }, projeto, entrega, desistir),
+    reservarVaga: (projetoId, gravar) => salas.reservarPreparo(projetoId, gravar),
+    cliente: (id, host) => clienteDoAgente(host, id),
+    portao: {
+      manter: (id, host) => conexoesDoPortao.manter(id, { host, porta: PORTA_DO_AGENTE }),
+      parar: (id) => conexoesDoPortao.parar(id),
+      fecharConta: (id) => portao.fecharConta(id),
+    },
+  });
   const espelho = new Espelho({
     banco, projetos, salas, gerente, pastaDeDados,
     github: {
@@ -125,7 +148,7 @@ try {
     salas, token: (salaId) => tokenDoAgente(segredo, salaId), receber: (socket, salaId) => portao.receber(socket, salaId),
   });
   const servidor = criarServidor({
-    salas, projetos, chat, usuarios, conhecimento, sessoes, verificarProntidao, lerDemonstracao, pastaPublica: PASTA_PUBLICA,
+    salas, projetos, chat, usuarios, conhecimento, preparos, sessoes, verificarProntidao, lerDemonstracao, pastaPublica: PASTA_PUBLICA,
     usou: (salaId) => ciclo.usou(salaId), porQueNaoGuardou: (salaId) => ciclo.porQueNaoGuardou(salaId),
     conferirPermissao: (projetoId, conferido) => espelho.conferirPermissao(projetoId, conferido), conferirCadastro,
   });
@@ -137,7 +160,7 @@ try {
     pararTrocas();
     anotacoes.parar();
   };
-  encerrarComSinal({ pararPrazos: pararDeRepetir, servidor, conexoes: conexoesDoPortao, portao, espelho, banco });
+  encerrarComSinal({ pararPrazos: pararDeRepetir, servidor, conexoes: conexoesDoPortao, portao, espelho, preparos, banco });
   await escutar(servidor, porta);
   console.log(`plataforma ouvindo na porta ${porta}`);
   if ((await projetos.listar()).length === 0) {
@@ -151,6 +174,9 @@ try {
   // Sem esperar: apagar uma imagem leva minutos, e a sala que precisar de uma troca que parou no meio a termina antes.
   pararTrocas = trocas.iniciar();
   pararPrazos = ciclo.iniciar();
+  await preparos.iniciar().catch((erro: unknown) => {
+    console.error(`A fila dos preparos não começou: reinicie a plataforma. ${mensagemDe(erro)}`);
+  });
   void espelho.iniciar(); // antes das conversas, que podem trazer mudanças de quando a plataforma estava parada
   // A conversa continua na sala mesmo com a plataforma parada: busca logo o que faltou guardar.
   try {

@@ -110,6 +110,24 @@ export const COMANDO_DE_ATUALIZACAO = [
   `git -C ${PASTA_DO_PROJETO} update-ref refs/sala/inicio "$inicio"`,
 ].join('\n');
 
+/**
+ * O pacote já está em `PACOTE_NA_VM`. A imagem base traz o código compilado: ele é extraído à parte, e só o que mudou é
+ * reescrito. `passo` cerca cada comando.
+ */
+export async function atualizarCodigo(
+  incus: ClienteIncus, nome: string, ajuste: string | undefined, passo: (acao: () => Promise<unknown>) => Promise<unknown> = (acao) => acao(),
+): Promise<void> {
+  const { nome: usuario } = USUARIO_DA_SALA;
+  await passo(() => incus.executarComSucesso(
+    nome,
+    `rm -rf ${PASTA_DA_CHEGADA} && install -d -o ${usuario} -g ${usuario} ${PASTA_DA_CHEGADA} && ` + comandoDeExtracao(PASTA_DA_CHEGADA, PASTA_DA_CHEGADA),
+  ));
+  if (ajuste) await enviarAjuste(incus, nome, ajuste, passo);
+  await passo(() => incus.executarComSucesso(nome, COMANDO_DE_ATUALIZACAO, { comoSala: true, pasta: PASTA_DO_PROJETO }))
+    .catch((erro: unknown) => { throw explicarAjuste(erro); });
+  await passo(() => incus.executarComSucesso(nome, ajuste ? REMOCAO_COM_O_AJUSTE : REMOCAO_DA_CHEGADA));
+}
+
 // Sem `machine-id`, cada clone gera o seu; com o mesmo, todos pediriam o mesmo endereço à rede.
 const LIMPEZA = 'apt-get clean && truncate -s 0 /etc/machine-id && rm -f /var/lib/dbus/machine-id';
 
@@ -145,6 +163,8 @@ export const PREPARO_COMUM = [
   'git config --system core.fsync committed',
 ];
 
+const PRAZO_PARA_DESLIGAR_MS = 60_000;
+const PRAZO_PARA_GRAVAR_MS = 15_000;
 const COM_O_NODE = `PATH=${PASTA_DO_NODE}/bin:$PATH`;
 
 // A imagem em uso, a candidata, que ainda precisa passar na prova, e a que deixou de ser usada, até ser apagada.
@@ -223,12 +243,25 @@ export async function construirImagemBase(
   aoAvancar('limpando a VM');
   await incus.executarComSucesso(nome, LIMPEZA);
   aoAvancar('parando a VM');
-  await incus.parar(nome);
+  await desligar(incus, nome);
   await incus.voltarAPlacaDoPerfil(nome); // antes do snapshot, de que saem as salas
   aoAvancar('criando o snapshot');
   await incus.criarSnapshot(nome, SNAPSHOT_PRONTO);
   aoAvancar('imagem construída');
   return versao;
+}
+
+/** Um serviço instalado pela receita pode segurar o desligamento para sempre. */
+async function desligar(incus: ClienteIncus, nome: string): Promise<void> {
+  try {
+    await incus.desligarNoPrazo(nome, PRAZO_PARA_DESLIGAR_MS);
+  } catch (erro) {
+    const parou = async () => (await incus.listar()).find((instancia) => instancia.nome === nome)?.status === 'Stopped';
+    if (await parou()) return;
+    await incus.executar(nome, 'sync', { limiteMs: PRAZO_PARA_GRAVAR_MS }).catch(() => {});
+    await incus.desligarAForca(nome, PRAZO_PARA_DESLIGAR_MS).catch(() => {});
+    if (!(await parou())) throw erro;
+  }
 }
 
 /** Quem desiste não espera o GitHub, e o pacote que chegar depois é apagado. */

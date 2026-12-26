@@ -270,6 +270,57 @@ describe('capacidade', () => {
     await expect(montar(gerente, { ativas: 1 }).salas.abrir(ana, 'demo')).rejects.toThrow(CHEIA);
   });
 
+  describe('com um preparo', () => {
+    const inserirPreparo = (id: string, estado: string, projetoId = 'demo') => banco.consultar(
+      `INSERT INTO preparos (id, projeto_id, tipo, estado, repositorio, branch, modelo, teto_usd) VALUES ($1, $2, 'completo', $3, 'r', 'main', 'm', 10)`,
+      [id, projetoId, estado]);
+    const comecar = (id: string) => async (dentro: Banco) => (
+      (await dentro.consultar(`UPDATE preparos SET estado = 'explorando' WHERE id = $1 RETURNING id`, [id])).length > 0);
+    afterEach(async () => void await banco.consultar('DELETE FROM preparos'));
+
+    it.each(['explorando', 'provando', 'estudando'])('%s, ocupa uma vaga mesmo sem VM; com a dele no Incus, continua sendo uma', async (estado) => {
+      await inserirPreparo('0000000f', estado);
+      const gerente = new GerenteFalso();
+      gerente.ocupantesSemSala = ['preparo:demo'];
+      for (const cada of [new GerenteFalso(), gerente]) {
+        await expect(montar(cada, { ativas: 1 }).salas.abrir(ana, 'demo')).rejects.toThrow(CHEIA);
+        await montar(cada, { ativas: 2 }).salas.abrir(ana, 'demo');
+        await banco.consultar('TRUNCATE salas CASCADE');
+      }
+    });
+
+    it.each(['na-fila', 'aguardando', 'pronto', 'interrompido'])('%s, não ocupa', async (estado) => {
+      await inserirPreparo('0000000f', estado);
+      await montar(new GerenteFalso(), { ativas: 1 }).salas.abrir(ana, 'demo');
+    });
+
+    it('a reserva dele só acontece com vaga, e uma sala ao mesmo tempo não a toma', async () => {
+      await inserirPreparo('0000000f', 'na-fila');
+      const cheia = montar(comEstados({ estado: 'pronta' }), { ativas: 1 }).salas;
+      expect(await cheia.reservarPreparo('demo', comecar('0000000f'))).toBe(false);
+      const { salas } = montar(new GerenteFalso(), { ativas: 1 });
+      const [reservou, abriu] = await Promise.allSettled([salas.reservarPreparo('demo', comecar('0000000f')), salas.abrir(ana, 'demo')]);
+      expect([reservou.status === 'fulfilled' && reservou.value, abriu.status === 'fulfilled'].filter(Boolean)).toHaveLength(1);
+    });
+
+    it('é um por vez, também contra o de outro processo; o que sobrou do próprio não o impede', async () => {
+      await inserirPreparo('0000000f', 'na-fila');
+      const gerente = new GerenteFalso();
+      gerente.ocupantesSemSala = ['preparo:demo-b'];
+      expect(await montar(gerente).salas.reservarPreparo('demo', comecar('0000000f'))).toBe(false);
+      gerente.ocupantesSemSala = ['preparo:demo'];
+      expect(await montar(gerente, { ativas: 1 }).salas.reservarPreparo('demo', comecar('0000000f'))).toBe(true);
+    });
+
+    it('com um em andamento, os clientes ficam com as outras duas', async () => {
+      await inserirPreparo('0000000f', 'provando');
+      const { salas } = montar();
+      await salas.abrir(ana, 'demo');
+      await salas.abrir(bia, 'demo');
+      await expect(salas.abrir(bia, 'demo')).rejects.toThrow(CHEIA);
+    });
+  });
+
   it('a falha que nem chegou a criar a VM não ocupa vaga', async () => {
     const gerente = new GerenteFalso([novaSala({ estado: 'falhou' })]);
     const panorama = gerente.panorama.bind(gerente);
@@ -556,7 +607,7 @@ describe('com o gerente de verdade, num Incus falso', () => {
   function subir(incus: ReturnType<typeof incusFalso>, obterCodigo?: () => Promise<{ arquivoTar: string; commit: string }>) {
     const gerente = new GerenteIncus({
       incus: incus.cliente,
-      lerReceita: ({ receita }) => lerReceita({ arquivo: join(raiz, receita) }),
+      lerReceita: ({ receita }) => lerReceita({ arquivo: join(raiz, receita!) }),
       obterCodigo: obterCodigo ?? (async () => {
         const arquivoTar = join(raiz, `${randomBytes(4).toString('hex')}.tar.gz`);
         writeFileSync(arquivoTar, 'pacote');

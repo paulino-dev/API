@@ -7,7 +7,7 @@ describe('carregarConfiguracao', () => {
   it('lê as variáveis, sem levar as chaves, que ficam no banco', () => {
     const c = carregarConfiguracao({
       ...ambienteMinimo, API_PORTA: '9090', API_DADOS: '/var/api', API_USUARIO: 'dono@exemplo.com', API_SENHA: 'segredo',
-      API_SALAS_ATIVAS: '2', API_SALAS_TOTAL: '5', API_PAUSA_APOS_MIN: '10', API_ENCERRAR_APOS_DIAS: '2', GITHUB_TOKEN: 't', ANTHROPIC_API_KEY: 'chave',
+      API_SALAS_ATIVAS: '2', API_SALAS_TOTAL: '5', API_PAUSA_APOS_MIN: '10', API_ENCERRAR_APOS_DIAS: '2', API_PREPARO_TETO_USD: '5', API_PREPARO_HORAS: '1', GITHUB_TOKEN: 't', ANTHROPIC_API_KEY: 'chave',
     });
     expect(c).toEqual({
       porta: 9090,
@@ -16,6 +16,7 @@ describe('carregarConfiguracao', () => {
       banco: 'postgres://banco',
       limites: { ativas: 2, total: 5 },
       prazos: { pausaAposMin: 10, encerrarAposDias: 2 },
+      preparo: { tetoUsd: 5, horas: 1 },
     });
   });
 
@@ -23,12 +24,17 @@ describe('carregarConfiguracao', () => {
     const c = carregarConfiguracao(ambienteMinimo);
     expect(c.limites).toEqual({ ativas: 3, total: 8 });
     expect(c.prazos).toEqual({ pausaAposMin: 30, encerrarAposDias: 7 });
+    expect(c.preparo).toEqual({ tetoUsd: 10, horas: 2 });
     expect(c.porta).toBe(8080);
     expect(c.pastaDeDados).toBe('./dados');
   });
 
   it('API_USUARIO e API_SENHA podem faltar: só o banco diz se ainda são necessárias', () => {
     expect(carregarConfiguracao(ambienteMinimo).primeiroAdministrador).toEqual({});
+  });
+
+  it.each([['API_PREPARO_TETO_USD', '1001'], ['API_PREPARO_TETO_USD', '0'], ['API_PREPARO_HORAS', '25'], ['API_PREPARO_HORAS', '1.5']])('recusa %s=%s', (nome, valor) => {
+    expect(() => carregarConfiguracao({ ...ambienteMinimo, [nome]: valor })).toThrow(nome);
   });
 
   it.each([undefined, ''])('recusa a falta de API_BANCO, com %j, citando a variável na mensagem', (valor) => {

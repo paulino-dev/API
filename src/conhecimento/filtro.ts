@@ -26,12 +26,20 @@ export function motivoDaRecusa(anotacao: Anotacao, contexto: { projeto: Projeto;
 
   const originais = textosDe(anotacao).map(emNfc);
   const textos = originais.flatMap((texto) => [texto, compativel(texto)]);
-  if (textos.some((texto) => FORMATOS_DE_CHAVE.some((formato) => formato.test(texto)))) return 'A anotação traz algo com o formato de uma chave de acesso.';
+  if (textos.some(temFormatoDeChave)) return 'A anotação traz algo com o formato de uma chave de acesso.';
   if (contexto.segredos.some((segredo) => textos.some((texto) => trazSegredo(texto, segredo)))) return 'A anotação traz o valor de um segredo do projeto.';
   if (sobre === 'tecnico' && originais.some(criarCitador(contexto.projeto))) {
     return 'Uma anotação técnica não pode citar o nome do projeto, o do repositório nem o identificador.';
   }
   return undefined;
+}
+
+const temFormatoDeChave = (texto: string) => FORMATOS_DE_CHAVE.some((formato) => formato.test(texto));
+
+/** De um texto qualquer: ele tem o formato de uma chave ou traz o valor de um dos segredos. */
+export function trazChaveOuSegredo(texto: string, segredos: string[]): boolean {
+  const formas = [emNfc(texto), compativel(texto)];
+  return formas.some((forma) => temFormatoDeChave(forma) || segredos.some((segredo) => trazSegredo(forma, segredo)));
 }
 
 /** Como o texto é guardado: conferir outra forma deixaria passar o que só aparece depois. */

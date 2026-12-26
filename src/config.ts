@@ -1,5 +1,6 @@
 import type { Prazos } from './salas/ciclo-de-vida.js';
 import type { Limites } from './salas/salas.js';
+import { TETO_MAXIMO_USD } from './teto.js';
 
 export interface Configuracao {
   porta: number;
@@ -8,6 +9,7 @@ export interface Configuracao {
   pastaDeDados: string;
   limites: Limites;
   prazos: Prazos;
+  preparo: { tetoUsd: number; horas: number }; // de cada preparo de projeto; o teto pode ser outro no projeto
 }
 
 const PORTA_PADRAO = 8080;
@@ -16,6 +18,9 @@ const SALAS_ATIVAS_PADRAO = 3;
 const SALAS_NO_TOTAL_PADRAO = 8;
 const PAUSA_APOS_MIN_PADRAO = 30;
 const ENCERRAR_APOS_DIAS_PADRAO = 7;
+const TETO_DO_PREPARO_USD_PADRAO = 10;
+const HORAS_DO_PREPARO_PADRAO = 2;
+const MAXIMO_DE_HORAS = 24;
 
 /** Os projetos e as chaves deles ficam no banco. */
 export function carregarConfiguracao(ambiente: NodeJS.ProcessEnv): Configuracao {
@@ -32,6 +37,10 @@ export function carregarConfiguracao(ambiente: NodeJS.ProcessEnv): Configuracao 
       pausaAposMin: lerQuantidade(ambiente, 'API_PAUSA_APOS_MIN', PAUSA_APOS_MIN_PADRAO),
       encerrarAposDias: lerQuantidade(ambiente, 'API_ENCERRAR_APOS_DIAS', ENCERRAR_APOS_DIAS_PADRAO),
     },
+    preparo: {
+      tetoUsd: lerQuantidade(ambiente, 'API_PREPARO_TETO_USD', TETO_DO_PREPARO_USD_PADRAO, TETO_MAXIMO_USD),
+      horas: lerQuantidade(ambiente, 'API_PREPARO_HORAS', HORAS_DO_PREPARO_PADRAO, MAXIMO_DE_HORAS),
+    },
   };
 }
 
@@ -41,12 +50,13 @@ export function exigirVariavel(ambiente: NodeJS.ProcessEnv, nome: string): strin
   return valor;
 }
 
-function lerQuantidade(ambiente: NodeJS.ProcessEnv, nome: string, padrao: number): number {
+function lerQuantidade(ambiente: NodeJS.ProcessEnv, nome: string, padrao: number, maximo = Number.MAX_SAFE_INTEGER): number {
   const valor = ambiente[nome];
   if (!valor) return padrao;
   const quantidade = Number(valor);
-  if (!/^\d+$/.test(valor) || quantidade < 1 || !Number.isSafeInteger(quantidade)) {
-    throw new Error(`${nome} inválida: "${valor}". Informe um número inteiro a partir de 1.`);
+  if (!/^\d+$/.test(valor) || quantidade < 1 || quantidade > maximo) {
+    const faixa = maximo === Number.MAX_SAFE_INTEGER ? 'a partir de 1' : `de 1 a ${maximo}`;
+    throw new Error(`${nome} inválida: "${valor}". Informe um número inteiro ${faixa}.`);
   }
   return quantidade;
 }

@@ -120,7 +120,8 @@ Se passar, a imagem e a receita novas substituem as antigas de uma vez: a imagem
 - **Falta algo que só a pessoa sabe**, como qual das aplicações do repositório abrir: o agente pergunta, o preparo fica `aguardando resposta`, e o administrador responde na própria tela. A VM é desligada, sem perder o disco nem a conversa, e libera a vaga e a fila; a espera sobrevive a um reinício da plataforma. Depois de 7 dias sem resposta, a VM é apagada e o preparo termina em `não conseguiu`. A tela avisa para nunca informar senha ou chave de produção. O agente substitui serviço externo por simulação sempre que der.
 - **Chegou ao limite**: US$ 10 ou 2 horas de trabalho, sem contar a espera por resposta. **[proposta]** O projeto fica `não conseguiu`, com um resumo do que foi tentado e do que falta. O que aprendeu fica guardado, e "Tentar de novo" parte disso. O limite em dólares pode ser mudado no projeto. Os números devem ser revistos depois da primeira medição.
 - **Não é um site que rode em Linux**: o agente diz isso cedo, e o projeto fica `não conseguiu`, com o motivo.
-- **A plataforma caiu enquanto o agente trabalhava**: o preparo fica como interrompido e oferece "Tentar de novo". Nenhuma VM fica para trás.
+- **A plataforma caiu enquanto o agente trabalhava**: o preparo fica como interrompido e oferece "Tentar de novo". Nenhuma VM fica para trás. Se a queda foi no estudo, depois da troca, ele fica `pronto`, com um aviso: a receita já passou na prova. A resposta que ainda esperava a vez na fila é pedida de novo, para nada voltar a gastar sozinho. **[proposta]**
+- **Falta espaço em disco para a prova**: o preparo termina em `não conseguiu` e diz quanto falta. O motivo não volta ao agente, que não teria o que corrigir na receita. **[proposta]**
 
 O gasto do preparo aparece separado do das salas e entra no total do projeto. Roda um preparo por vez, ocupando uma das vagas de sala ativa; os outros esperam na fila.
 

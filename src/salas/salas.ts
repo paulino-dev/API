@@ -5,7 +5,7 @@ import { ateDesistir, comLimite } from '../com-limite.js';
 import type { Projeto, Projetos } from '../projetos/projetos.js';
 import { eTetoValido, TETO_INVALIDO } from '../teto.js';
 import type { Usuario } from '../usuarios/usuarios.js';
-import { eIdDeSala, resumirFalha, temAlteracoes } from './configuracao-da-sala.js';
+import { eIdDeSala, eVagaDePreparo, resumirFalha, temAlteracoes, vagaDoPreparo } from './configuracao-da-sala.js';
 import { Destinos } from './destinos.js';
 import type { Endereco, GerenteDeSalas, Panorama, Sala, SalaPronta } from './gerente.js';
 
@@ -666,11 +666,31 @@ export class Salas {
   private async reservar(id: string, projeto: Projeto, usuario: Usuario, panorama: Panorama, inicio: number): Promise<void> {
     await this.comTrava(async (banco) => {
       if (!(await this.haVaga(banco, panorama, inicio))) throw new ErroDeCapacidade();
+      // Quem lê o token e a conta só tem o id. Sorteado de novo na próxima tentativa.
+      if ((await banco.consultar('SELECT 1 FROM preparos WHERE id = $1', [id])).length > 0) throw new ErroDeCapacidade();
       await banco.consultar(
         'INSERT INTO salas (id, projeto_id, usuario_id, branch, teto_usd, modelo, repositorio) VALUES ($1, $2, $3, $4, $5, $6, $7)',
         [id, projeto.id, usuario.id, projeto.branch, projeto.tetoPorSalaUsd, projeto.modelo, projeto.repositorio],
       );
     });
+  }
+
+  /**
+   * A vaga do preparo sai das mesmas das salas. `gravar` a ocupa no banco, sob a mesma trava, e diz se ocupou: ela é dele
+   * enquanto constar como em andamento, mesmo sem VM. É um preparo por vez, também contra o `npm run imagem-base`.
+   */
+  async reservarPreparo(projetoId: string, gravar: (banco: Banco) => Promise<boolean>): Promise<boolean> {
+    const inicio = ++this.relogio;
+    const panorama = await this.consultar();
+    const minha = vagaDoPreparo(projetoId);
+    if (panorama.ocupantes.some((ocupante) => eVagaDePreparo(ocupante) && ocupante !== minha)) return false;
+    let reservou = false;
+    await this.comTrava(async (banco) => {
+      const outros = { ...panorama, ocupantes: panorama.ocupantes.filter((ocupante) => ocupante !== minha) };
+      reservou = (await this.haVaga(banco, outros, inicio)) && (await gravar(banco));
+    });
+    this.recente = undefined;
+    return reservou;
   }
 
   /** A trava faz as aberturas e as retomadas simultâneas contarem uma de cada vez, já com a vaga da anterior. */
@@ -687,7 +707,10 @@ export class Salas {
     const comEstado = new Map(panorama.salas.map(({ sala }) => [sala.id, sala.estado]));
     const existentes = idsDe(panorama);
     const reservadas = (await this.lerIdsAbertos(banco)).filter((aberta) => !existentes.has(aberta));
-    const ocupam = [...panorama.ocupantes, ...reservadas];
+    const preparos = await banco.consultar<{ projetoId: string }>(
+      `SELECT projeto_id AS "projetoId" FROM preparos WHERE estado IN ('explorando', 'provando', 'estudando')`,
+    );
+    const ocupam = [...new Set([...panorama.ocupantes, ...reservadas, ...preparos.map(({ projetoId }) => vagaDoPreparo(projetoId))])];
     const mudou = (id: string) => this.mudancas.has(id) && (this.mudancas.get(id) ?? Infinity) > inicio;
     // Sem estado: reservada, ou sendo criada ou removida no Incus.
     const emUso = ocupam.filter((id) => id !== retomada && (['criando', 'pronta', undefined].includes(comEstado.get(id)) || mudou(id)));

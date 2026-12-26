@@ -30,6 +30,7 @@ export function montarPreparo({ banco, projetos, incus, pastaDeDados }: {
       empacotarAgente: (destino) => empacotarAgente(executarProcesso, destino),
       segredosDeTeste: (projetoId) => projetos.segredosDeTeste(projetoId),
       verificarProntidao,
+      conferirReceita: (projetoId, receita) => projetos.conferirReceita(projetoId, receita),
       servico: (host, token) => new ClienteDaProva({ host, porta: PORTA_DO_AGENTE }, token),
     },
   };

@@ -4,6 +4,8 @@ const NOMES = /SENHA|TOKEN|KEY|API_BANCO/; // das variáveis cujo valor não pod
 const FORMAS: [RegExp, string][] = [
   [/\bsk-ant-[\w-]+/g, '***'],
   [/\b(?:gh[a-z]_|github_pat_)\w+/g, '***'],
+  [/\bA[KS]IA[A-Z0-9]{8,}/g, '***'],
+  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[^]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '***'],
   [/(\w:\/\/)[^\s/@]+@/g, '$1***@'],
   [/\b(Basic|Bearer)\s+[\w.+/=-]+/gi, '$1 ***'],
 ];

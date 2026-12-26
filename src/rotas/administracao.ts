@@ -8,14 +8,16 @@ import type { AcessoConferido } from '../github/acesso.js';
 import { eObjeto } from '../json.js';
 import { conferirComLimite, type LimiteDeTentativas } from '../limite-de-tentativas.js';
 import { MODELOS } from '../portao/precos.js';
+import { ErroDePreparo, type Preparos } from '../preparo/preparos.js';
 import type { conferirCadastro } from '../projetos/conferencia.js';
 import { ErroDeSegredoIlegivel } from '../projetos/erro.js';
 import { ErroDeProjeto, type DadosDoProjeto, type Projetos } from '../projetos/projetos.js';
 import { responderJson } from '../resposta-json.js';
-import { eIdDeSala } from '../salas/configuracao-da-sala.js';
+import { eIdDeSala, resumirFalha } from '../salas/configuracao-da-sala.js';
 import { ErroDeAcesso, ErroDeTeto, SALA_NAO_ENCONTRADA, type SalaAberta, type Salas } from '../salas/salas.js';
 import { ErroDeProtecao, ErroDeUsuario, ErroDeUsuarioInexistente, type Usuario, type Usuarios } from '../usuarios/usuarios.js';
 import { ROTAS_DO_CONHECIMENTO } from './conhecimento.js';
+import { ROTAS_DO_PREPARO } from './preparo.js';
 import type { Acesso } from './sessao.js';
 
 export interface DependenciasDaAdministracao {
@@ -23,6 +25,7 @@ export interface DependenciasDaAdministracao {
   projetos: Pick<Projetos, 'criar' | 'alterar' | 'aConferir' | 'listar' | 'receitas' | 'vincular' | 'desvincular' | 'porCliente'>;
   usuarios: Usuarios;
   conhecimento: Conhecimento;
+  preparos: Pick<Preparos, 'pedir' | 'responder' | 'cancelar' | 'situacoes' | 'gastoPorProjeto'>;
   chat: Pick<Chat, 'lerGuardada'>;
   limite: LimiteDeTentativas;
   acesso: Acesso;
@@ -48,14 +51,19 @@ const LIMITE_DA_PERMISSAO_MS = 5000; // a conferência continua depois, e a list
 /** O que começa por `:` é um id. Quem deixa só o administrador chegar aqui é o servidor, pelo prefixo do endereço. */
 export const ROTAS_DA_ADMINISTRACAO: Record<string, Record<string, Tratar>> = {
   ...ROTAS_DO_CONHECIMENTO,
+  ...ROTAS_DO_PREPARO,
   projetos: {
-    async GET({ projetos, salas }) {
-      const [lista, gastos, imagens] = await Promise.all([projetos.listar(), salas.gastoPorProjeto(), salas.imagensProntas()]);
+    async GET({ projetos, salas, preparos }) {
+      const [lista, gastos, imagens, situacoes, gastosDosPreparos] = await Promise.all([
+        projetos.listar(), salas.gastoPorProjeto(), salas.imagensProntas(), preparos.situacoes(), preparos.gastoPorProjeto(),
+      ]);
       return {
         dados: {
           projetos: lista.map((projeto) => ({
             ...projeto,
-            gastoUsd: gastos.get(projeto.id) ?? 0,
+            gastoUsd: gastos.get(projeto.id) ?? 0, // só o das salas
+            gastoDoPreparoUsd: gastosDosPreparos.get(projeto.id) ?? 0,
+            preparo: situacoes.get(projeto.id), // falta no que nunca foi preparado pelo agente
             imagemBase: !imagens ? 'desconhecida' : imagens.includes(projeto.id) ? 'pronta' : 'ausente',
           })),
           opcoes: { receitas: projetos.receitas(), modelos: MODELOS },
@@ -66,8 +74,9 @@ export const ROTAS_DA_ADMINISTRACAO: Record<string, Record<string, Tratar>> = {
       const { projetos, conferirPermissao } = d;
       const { recusado, avisos, acesso } = await conferirAntesDeSalvar(d, dados);
       if (recusado) return recusado;
-      const { id } = await projetos.criar(dados as unknown as DadosDoProjeto);
+      const { id, ativo } = await projetos.criar(dados as unknown as DadosDoProjeto);
       await comLimite(LIMITE_DA_PERMISSAO_MS, () => conferirPermissao(id, acesso), () => {});
+      if (ativo) avisos.push(...await comecarPreparo(d, id));
       return { status: 201, dados: { id, ...(avisos.length > 0 && { avisos }) } };
     },
   },
@@ -76,6 +85,7 @@ export const ROTAS_DA_ADMINISTRACAO: Record<string, Record<string, Tratar>> = {
       const { recusado, avisos: daConferencia, acesso } = await conferirAntesDeSalvar(d, dados, id);
       if (recusado) return recusado;
       const { avisos: dosSegredos = [] } = await d.projetos.alterar(id!, dados);
+      if (dados.ativo === false) await cancelarPreparo(d, id!);
       const avisos = [...dosSegredos, ...daConferencia];
       await comLimite(LIMITE_DA_PERMISSAO_MS, () => d.conferirPermissao(id!, acesso), () => {});
       if (avisos.length > 0) return { dados: { avisos } };
@@ -199,6 +209,23 @@ async function conferirAntesDeSalvar(
   return { avisos: problemas.map(({ erro }) => erro), acesso: conferido };
 }
 
+/** O projeto já está salvo: o que impedir o preparo vira aviso, e o administrador pode pedi-lo depois. */
+async function comecarPreparo({ preparos }: DependenciasDaAdministracao, id: string): Promise<string[]> {
+  try {
+    await preparos.pedir(id, 'completo');
+    return [];
+  } catch (erro) {
+    if (!(erro instanceof ErroDePreparo)) console.error('O preparo do projeto %s não pôde ser pedido: %s', id, resumirFalha(erro));
+    return [`O projeto foi salvo, mas o preparo não começou. ${erro instanceof ErroDePreparo ? erro.message : 'Peça-o de novo na lista de projetos.'}`];
+  }
+}
+
+async function cancelarPreparo({ preparos }: DependenciasDaAdministracao, id: string): Promise<void> {
+  await preparos.cancelar(id).catch((erro: unknown) => {
+    if (!(erro instanceof ErroDePreparo)) throw erro; // não havia nenhum
+  });
+}
+
 /** Os que são para quem administra corrigir; os outros seguem para o servidor. */
 function recusaDoErro(erro: unknown): Resposta {
   if (erro instanceof ErroDeSegredoIlegivel) return recusa(409, erro.message);
@@ -210,6 +237,7 @@ function recusaDoErro(erro: unknown): Resposta {
   if (erro instanceof ErroDeProtecao) return recusa(409, erro.message, erro.campo);
   if (erro instanceof ErroDeUsuario) return recusa(400, erro.message, erro.campo);
   if (erro instanceof ErroDeConhecimento) return recusa(erro.status, erro.message);
+  if (erro instanceof ErroDePreparo) return recusa(erro.status, erro.message, erro.campo);
   if (erro instanceof ErroDeTeto) return recusa(400, erro.message, 'tetoUsd');
   throw erro;
 }

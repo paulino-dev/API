@@ -45,6 +45,11 @@ export function lerNomeDoPreparo(nome: string): { projetoId: string; id: string 
   return projetoId && id ? { projetoId, id } : undefined;
 }
 
+const VAGA_DO_PREPARO = 'preparo:';
+/** Entre os que ocupam a máquina, o preparo do projeto, com qualquer VM dele. Não se confunde com o id de uma sala. */
+export const vagaDoPreparo = (projetoId: string) => `${VAGA_DO_PREPARO}${projetoId}`;
+export const eVagaDePreparo = (ocupante: string) => ocupante.startsWith(VAGA_DO_PREPARO);
+
 // O `status` do Incus.
 export const LIGADA = 'Running';
 export const CONGELADA = 'Frozen';

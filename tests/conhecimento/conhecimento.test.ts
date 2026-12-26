@@ -35,11 +35,14 @@ beforeEach(async () => {
     for (const n of [1, 2]) {
       await banco.consultar(`INSERT INTO salas (id, projeto_id, usuario_id, branch, teto_usd) VALUES ($1, $2, $3, 'main', 10)`, [`${projeto}${n}`, projeto, id]);
     }
+    await banco.consultar(
+      `INSERT INTO preparos (id, projeto_id, tipo, repositorio, branch, modelo, teto_usd) VALUES ($1, $2, 'completo', 'r', 'main', 'm', 10)`,
+      [projeto === 'pomar' ? 'abcdef01' : 'abcdef02', projeto]);
   }
 });
 
 const daSala = (projetoId = 'pomar', n = 1, commit = 'c1'): Origem => ({ projetoId, salaId: `${projetoId}${n}`, branch: 'main', commit });
-const doPreparo = (projetoId = 'pomar', commit = 'c1'): Origem => ({ projetoId, preparoId: 'abcdef01', branch: 'main', commit });
+const doPreparo = (projetoId = 'pomar', commit = 'c1'): Origem => ({ projetoId, preparoId: projetoId === 'pomar' ? 'abcdef01' : 'abcdef02', branch: 'main', commit });
 const produto = (n: number, assunto: string, texto = 'texto'): Anotacao => ({ n, sobre: 'produto', assunto, texto });
 const tecnico = (n: number, assunto: string, funcionou = 'passos', tecnologias: Tecnologia[] = [{ nome: '.NET', versao: '10' }]): Anotacao => (
   { n, sobre: 'tecnico', tipo: 'problema', tecnologias, assunto, funcionou }
@@ -132,6 +135,14 @@ describe('receber', () => {
     expect((await tudo()).produto).toEqual([]);
   });
 
+  it('o preparo tem o próprio cursor: o que já chegou não volta, nem depois de apagado; e o de outro projeto é recusado', async () => {
+    await receber(doPreparo(), produto(1, 'a'), produto(2, 'b'));
+    await banco.consultar('DELETE FROM conhecimento_do_produto');
+    await receber(doPreparo(), produto(1, 'a'), produto(2, 'b'), produto(3, 'c'));
+    expect((await conhecimento.doProduto('pomar')).map(({ assunto }) => assunto)).toEqual(['c']);
+    await expect(receber({ ...doPreparo(), preparoId: 'abcdef02' }, produto(4, 'd'))).rejects.toThrow(/preparo abcdef02/);
+  });
+
   it('o nome que muda enquanto a entrega espera a vez dela já vale no filtro', async () => {
     let entrega: Promise<unknown> | undefined;
     await banco.transacao(async (dentro) => {
@@ -190,7 +201,7 @@ describe('entre projetos', () => {
     expect(guardada).toMatchObject({ nosOutros: 'anterior', liberada: { funcionou: 'v1' } });
     await conhecimento.liberar(guardada!.id);
     expect(await paraOutro()).toEqual(['v2']);
-    await receber(doPreparo(), tecnico(1, 'a', 'v3'));
+    await receber(doPreparo(), tecnico(2, 'a', 'v3'));
     expect(await paraOutro()).toEqual(['v3']);
   });
 
@@ -309,7 +320,7 @@ describe('administração', () => {
     const { id } = await unico();
     await conhecimento.corrigir(id, { funcionou: 'v1 corrigida' });
     expect(await paraOutro()).toEqual(['v1 corrigida']);
-    await receber(doPreparo('pomar', 'c2'), tecnico(1, 'a', 'v2'));
+    await receber(doPreparo('pomar', 'c2'), tecnico(2, 'a', 'v2'));
     expect(await paraOutro()).toEqual(['v1 corrigida']); // nem o preparo passa por cima da correção
     await conhecimento.responderProposta(id, true);
     expect(await paraOutro()).toEqual(['v2']);

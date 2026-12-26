@@ -2190,13 +2190,17 @@ describe('GerenteIncus: a imagem e a prova', () => {
       de.instalar('prova-x-0000000c', configPronta); // sem a marca, não é desta plataforma
       de.instalar('api-nova-x', { 'user.api.imagem': 'v1' });
       de.instalar('api-nova-y', {});
+      de.instalar('preparo-x-0000000d', { 'user.api.preparo': '1' }); // o mesmo projeto: uma vaga só
+      de.instalar('preparo-w-0000000e', { 'user.api.preparo': '1' });
+      de.instalar('preparo-v-0000000f', {});
+      de.instancias.set('preparo-u-0000000f', { status: 'Stopped', config: { 'user.api.preparo': '1' } }); // espera uma resposta
       de.instancias.set('api-nova-z', { status: 'Stopped', config: { 'user.api.imagem': 'v1' } }); // construída, só ocupa disco
     };
     const salas = montar();
     instalar(salas);
     const { salas: vistas, ocupantes } = await salas.gerente.consultar();
     expect(vistas.map(({ sala }) => sala.id)).toEqual([ID]);
-    expect(ocupantes.sort()).toEqual(['0000000a', '0000000b', ID, 'api-nova-x'].sort());
+    expect(ocupantes.sort()).toEqual([ID, 'preparo:x', 'preparo:w'].sort());
     await salas.gerente.recuperar();
     await salas.gerente.destruir('0000000a');
     expect(salas.instancias.has('prova-x-0000000a')).toBe(true);

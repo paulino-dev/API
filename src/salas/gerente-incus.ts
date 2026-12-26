@@ -26,8 +26,10 @@ import {
   DESLIGADA,
   lerInstancia,
   lerNomeDaProva,
+  lerNomeDoPreparo,
   LIGADA,
   MARCA_DA_PROVA,
+  MARCA_DO_PREPARO,
   marcaDaPartida,
   MARCA_DO_PORTAO,
   nomeDaInstancia,
@@ -37,6 +39,7 @@ import {
   resumirFalha,
   temAlteracoes,
   type InstanciaDeSala,
+  vagaDoPreparo,
 } from './configuracao-da-sala.js';
 import { DADOS_NA_VM, enviarDadosFicticios, exigirDadosFicticios } from './dados-ficticios.js';
 import type {
@@ -50,19 +53,13 @@ import type {
   SalaPronta,
 } from './gerente.js';
 import {
+  atualizarCodigo,
   CHAVE_DA_IMAGEM,
-  COMANDO_DE_ATUALIZACAO,
-  comandoDeExtracao,
-  enviarAjuste,
-  explicarAjuste,
   lerNomeDaImagem,
   nomeDaImagem,
   PACOTE_NA_VM,
-  PASTA_DA_CHEGADA,
   PASTA_DO_PROJETO,
   projetoDaImagemPronta,
-  REMOCAO_COM_O_AJUSTE,
-  REMOCAO_DA_CHEGADA,
   SNAPSHOT_PRONTO,
 } from './imagem-base.js';
 import { USUARIO_DA_SALA, type ClienteIncus, type InstanciaIncus } from './incus.js';
@@ -216,7 +213,7 @@ export class GerenteIncus implements GerenteDeSalas {
       salas.push({ sala: structuredClone(sala) });
       if (!ocupantes.includes(id) && (sala.estado !== 'falhou' || instanciaCriada)) ocupantes.push(id);
     }
-    if (!this.d.prova) ocupantes.push(...instancias.flatMap((item) => ocupanteDoPreparo(item) ?? []));
+    if (!this.d.prova) ocupantes.push(...new Set(instancias.flatMap((item) => ocupanteDoPreparo(item) ?? [])));
     return { salas, ocupantes, imagens: [...new Set(instancias.flatMap((item) => projetoDaImagemPronta(item) ?? []))] };
   }
 
@@ -498,21 +495,8 @@ export class GerenteIncus implements GerenteDeSalas {
     await this.gravarTempo(montagem, 'codigo', inicio);
   }
 
-  // A imagem base já traz o código compilado: o pacote vai à parte, e só o que mudou é reescrito.
   private async atualizarCodigo(montagem: Montagem, nome: string, ajuste?: string): Promise<void> {
-    const { nome: usuario } = USUARIO_DA_SALA;
-    await this.passo(montagem, () =>
-      this.incus.executarComSucesso(
-        nome,
-        `rm -rf ${PASTA_DA_CHEGADA} && install -d -o ${usuario} -g ${usuario} ${PASTA_DA_CHEGADA} && ` +
-          comandoDeExtracao(PASTA_DA_CHEGADA, PASTA_DA_CHEGADA),
-      ),
-    );
-    if (ajuste) await enviarAjuste(this.incus, nome, ajuste, (acao) => this.passo(montagem, acao));
-    await this.passo(montagem, () =>
-      this.incus.executarComSucesso(nome, COMANDO_DE_ATUALIZACAO, { comoSala: true, pasta: PASTA_DO_PROJETO }),
-    ).catch((erro: unknown) => { throw explicarAjuste(erro); });
-    await this.passo(montagem, () => this.incus.executarComSucesso(nome, ajuste ? REMOCAO_COM_O_AJUSTE : REMOCAO_DA_CHEGADA));
+    await atualizarCodigo(this.incus, nome, ajuste, (acao) => this.passo(montagem, acao));
   }
 
   private async montarServicos(montagem: Montagem, receita: Receita): Promise<void> {
@@ -860,12 +844,15 @@ export function comandoDasPortas(alvos: { host: string; porta: number }[]): stri
   );
 }
 
-/** O que uma construção ou uma prova ocupa da máquina. As duas nunca estão ligadas ao mesmo tempo. */
-function ocupanteDoPreparo({ nome, status, config }: InstanciaIncus): string | undefined {
+/** O preparo de um projeto ocupa uma vaga só, com a VM do agente, a da imagem ou a da prova. A do agente, desligada, nenhuma. */
+export function ocupanteDoPreparo({ nome, status, config }: InstanciaIncus): string | undefined {
   const prova = lerNomeDaProva(nome);
-  if (prova) return !config || config[MARCA_DA_PROVA[0]] ? prova.id : undefined;
-  const candidata = lerNomeDaImagem(nome)?.papel === 'nova' && (!config || config[CHAVE_DA_IMAGEM]) && status !== DESLIGADA;
-  return candidata ? nome : undefined;
+  if (prova) return !config || config[MARCA_DA_PROVA[0]] ? vagaDoPreparo(prova.projetoId) : undefined;
+  if (status === DESLIGADA) return undefined;
+  const imagem = lerNomeDaImagem(nome);
+  if (imagem?.papel === 'nova' && (!config || config[CHAVE_DA_IMAGEM])) return vagaDoPreparo(imagem.projetoId);
+  const preparo = lerNomeDoPreparo(nome);
+  return preparo && (!config || config[MARCA_DO_PREPARO[0]]) ? vagaDoPreparo(preparo.projetoId) : undefined;
 }
 
 function comEndereco({ ipv4, aplicacao, comPortao }: InstanciaDeSala, sala: Sala): SalaComEndereco {

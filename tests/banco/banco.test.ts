@@ -38,7 +38,7 @@ describe('migrações', () => {
   it('a primeira subida cria as tabelas da plataforma; a segunda não repete nada', async () => {
     const primeiro = await abrir();
     expect(await tabelas(primeiro)).toEqual([
-      'clientes_do_projeto', 'conhecimento_do_produto', 'conhecimento_tecnico', 'migracoes', 'projetos', 'salas', 'sessoes', 'usuarios',
+      'clientes_do_projeto', 'conhecimento_do_produto', 'conhecimento_tecnico', 'migracoes', 'preparos', 'projetos', 'salas', 'sessoes', 'usuarios',
     ]);
     const antes = await primeiro.consultar('SELECT * FROM migracoes');
     expect(await (await abrir()).consultar('SELECT * FROM migracoes')).toEqual(antes);

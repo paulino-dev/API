@@ -25,9 +25,10 @@ export interface Projeto {
   nome: string;
   repositorio: string;
   branch: string;
-  receita: string;
+  receita?: string;                   // o arquivo; sem ele, só a que um preparo escrever
   modelo: string;
   tetoPorSalaUsd: number;
+  tetoDoPreparoUsd?: number;          // sem ele, vale o da configuração
   dadosFicticios?: string;            // caminho do .sql aplicado em toda sala nova
   demonstracao?: string;              // caminho do demonstracao.json
   ativo: boolean;
@@ -40,31 +41,34 @@ export interface ProjetoParaAdmin extends Projeto {
   segredosDeTeste: string[];          // só os nomes
 }
 
-export interface DadosDoProjeto extends Omit<Projeto, 'ativo' | 'dadosFicticios' | 'demonstracao'> {
+export interface DadosDoProjeto extends Omit<Projeto, 'ativo' | 'dadosFicticios' | 'demonstracao' | 'tetoDoPreparoUsd'> {
   ativo?: boolean;                    // ao criar, verdadeiro
   dadosFicticios?: string | null;     // ao alterar, `null` ou vazio retira
   demonstracao?: string | null;
+  tetoDoPreparoUsd?: number | null;   // `null` volta ao da configuração
   github?: string;                    // chave vazia conta como omitida: nunca apaga a que existe
   anthropic?: string;
   segredosDeTeste?: Record<string, string | null>; // só os que mudam: vazio mantém o valor, e `null` tira o segredo
 }
 
-type Linha = Omit<Projeto, 'dadosFicticios' | 'demonstracao' | 'tetoPorSalaUsd'> & {
+type Linha = Omit<Projeto, 'receita' | 'dadosFicticios' | 'demonstracao' | 'tetoPorSalaUsd' | 'tetoDoPreparoUsd'> & {
+  receita: string | null;
   dadosFicticios: string | null;
   demonstracao: string | null;
   tetoPorSalaUsd: string;             // o `pg` devolve numeric como texto
+  tetoDoPreparoUsd: string | null;
 };
 type ReceitaAprendida = { aprendida: unknown; demonstracaoAprendida: string | null };
 type LinhaComChaves = Linha & { github: string | null; anthropic: string | null; permissao: Permissao | null } & SegredosGuardados;
 
 const COLUNAS = `projetos.id, projetos.nome, projetos.repositorio, projetos.branch, projetos.receita, projetos.modelo,
-  projetos.teto_por_sala_usd AS "tetoPorSalaUsd", projetos.dados_ficticios AS "dadosFicticios", projetos.demonstracao,
+  projetos.teto_por_sala_usd AS "tetoPorSalaUsd", projetos.teto_do_preparo_usd AS "tetoDoPreparoUsd", projetos.dados_ficticios AS "dadosFicticios", projetos.demonstracao,
   projetos.ativo`;
 const COLUNAS_DAS_CHAVES = `projetos.chave_do_github AS github, projetos.chave_da_anthropic AS anthropic,
   projetos.permissao_do_github AS permissao, projetos.segredos_de_teste AS segredos, projetos.segredos_antigos AS antigos`;
 const ORDEM = 'ORDER BY lower(projetos.nome), projetos.id';
 
-const OBRIGATORIOS = ['id', 'nome', 'repositorio', 'branch', 'receita', 'modelo', 'tetoPorSalaUsd'] as const;
+const OBRIGATORIOS = ['id', 'nome', 'repositorio', 'branch', 'modelo', 'tetoPorSalaUsd'] as const;
 const FORMATO_DO_ID = /^[a-z0-9-]{1,20}$/; // entra no nome da instância Incus
 const LIMITE_DO_NOME = 100;
 const LIMITE_DA_BRANCH = 200;
@@ -106,7 +110,7 @@ export class Projetos {
 
   async criar(d: DadosDoProjeto): Promise<Projeto> {
     const valores = { ...this.conferirNovo(d), ...this.mudarOsSegredos(d).valores };
-    this.conferirComAReceita(valores.receita!, valores.dados_ficticios);
+    this.conferirComAReceita(valores.receita, valores.dados_ficticios);
     const colunas = Object.keys(valores);
     try {
       const [linha] = await this.banco.consultar<Linha>(
@@ -258,7 +262,10 @@ export class Projetos {
   async receita(id: string, banco = this.banco): Promise<Receita> {
     const linha = await this.lerAprendida(id, banco);
     if (!linha) throw naoEncontrado();
-    if (linha.aprendida === null) return this.lerReceita(linha.receita);
+    if (linha.aprendida === null) {
+      if (linha.receita === null) throw new ErroDeProjeto(`O projeto "${id}" ainda não foi preparado.`);
+      return this.lerReceita(linha.receita);
+    }
     const demonstracao = this.abrirDemonstracao(id, linha.demonstracaoAprendida);
     return { ...lerReceita({ dados: linha.aprendida }), ...(demonstracao && { demonstracao }) };
   }
@@ -304,9 +311,9 @@ export class Projetos {
     } catch (erro) {
       throw new ErroDeProjeto((erro as Error).message, 'receita');
     }
-    const repetida = senhaRepetida(lida);
-    if (repetida) throw new ErroDeProjeto(repetida, 'receita');
     const { projeto, segredos } = await this.comSegredos(id, banco);
+    const repetida = senhaRepetida(lida) ?? this.senhaDoArquivoRepetida(projeto, lida);
+    if (repetida) throw new ErroDeProjeto(repetida, 'receita');
     const textos = JSON.stringify(lida);
     // No JSON, as aspas e as barras de um segredo aparecem com escape: é uma das formas dele.
     if (segredos.some((segredo) => formasDe(segredo).some((forma) => textos.includes(forma)))) {
@@ -314,6 +321,18 @@ export class Projetos {
     }
     conferirDadosFicticios(projeto, lida);
     return lida;
+  }
+
+  /** As dos usuários que o administrador cadastrou em arquivo, que também não podem estar nos comandos. */
+  private senhaDoArquivoRepetida({ demonstracao: arquivo }: Projeto, receita: Receita): string | undefined {
+    if (!arquivo) return undefined;
+    let demonstracao: Demonstracao;
+    try {
+      demonstracao = lerDemonstracao(join(this.raiz, arquivo));
+    } catch {
+      return undefined; // quem monta a sala já avisa que o arquivo não serve
+    }
+    return senhaRepetida({ ...receita, demonstracao });
   }
 
   /** As do projeto. As que a receita informar tomam o lugar das guardadas. */
@@ -402,7 +421,8 @@ export class Projetos {
       ...(d.branch !== undefined && { branch: exigirBranch(d.branch) }),
       ...(d.receita !== undefined && { receita: this.exigirReceita(d.receita) }),
       ...(d.modelo !== undefined && { modelo: exigirModelo(d.modelo) }),
-      ...(d.tetoPorSalaUsd !== undefined && { teto_por_sala_usd: exigirTeto(d.tetoPorSalaUsd) }),
+      ...(d.tetoPorSalaUsd !== undefined && { teto_por_sala_usd: exigirTeto(d.tetoPorSalaUsd, 'tetoPorSalaUsd') }),
+      ...(d.tetoDoPreparoUsd !== undefined && { teto_do_preparo_usd: d.tetoDoPreparoUsd === null ? null : exigirTeto(d.tetoDoPreparoUsd, 'tetoDoPreparoUsd') }),
       ...(d.dadosFicticios !== undefined && { dados_ficticios: this.arquivoOpcional(d.dadosFicticios, 'dadosFicticios') }),
       ...(d.demonstracao !== undefined && { demonstracao: this.exigirDemonstracao(d.demonstracao) }),
       ...(d.ativo !== undefined && { ativo: exigirAtivo(d.ativo) }),
@@ -454,13 +474,15 @@ export class Projetos {
     return this.comoErroDoCampo('receita', caminho, (arquivo) => lerReceita({ arquivo }));
   }
 
-  private conferirComAReceita(receita: string, dadosFicticios: string | null | undefined, aprendida?: unknown): void {
-    const doArquivo = this.lerReceita(receita);
-    conferirDadosFicticios({ receita, ...(dadosFicticios && { dadosFicticios }) }, aprendida ? lerReceita({ dados: aprendida }) : doArquivo);
+  /** Sem receita nenhuma, não há o que conferir: o preparo a escreve para os dados que o projeto tiver. */
+  private conferirComAReceita(receita: string | null | undefined, dadosFicticios: string | null | undefined, aprendida?: unknown): void {
+    const doArquivo = receita ? this.lerReceita(receita) : undefined;
+    const usada = aprendida ? lerReceita({ dados: aprendida }) : doArquivo;
+    if (usada) conferirDadosFicticios({ ...(receita && { receita }), ...(dadosFicticios && { dadosFicticios }) }, usada);
   }
 
-  private async lerAprendida(id: string, banco = this.banco): Promise<ReceitaAprendida & { receita: string } | undefined> {
-    const [linha] = await banco.consultar<ReceitaAprendida & { receita: string }>(
+  private async lerAprendida(id: string, banco = this.banco): Promise<ReceitaAprendida & { receita: string | null } | undefined> {
+    const [linha] = await banco.consultar<ReceitaAprendida & { receita: string | null }>(
       `SELECT receita, receita_aprendida AS aprendida, demonstracao_aprendida AS "demonstracaoAprendida" FROM projetos WHERE id = $1`, [id],
     );
     return linha;
@@ -504,7 +526,7 @@ export class Projetos {
  * é versionada e os dados fictícios são de cada máquina.
  */
 export function conferirDadosFicticios(
-  { dadosFicticios, receita }: Pick<Projeto, 'dadosFicticios' | 'receita'>,
+  { dadosFicticios, receita = 'a que o preparo escreveu' }: Pick<Projeto, 'dadosFicticios' | 'receita'>,
   { aplicarDados }: Pick<Receita, 'aplicarDados'>,
 ): void {
   if (dadosFicticios && !aplicarDados) {
@@ -518,9 +540,10 @@ export function conferirDadosFicticios(
 }
 
 function paraProjeto(linha: Linha): Projeto {
-  const { id, nome, repositorio, branch, receita, modelo, tetoPorSalaUsd, dadosFicticios, demonstracao, ativo } = linha;
+  const { id, nome, repositorio, branch, receita, modelo, tetoPorSalaUsd, tetoDoPreparoUsd, dadosFicticios, demonstracao, ativo } = linha;
   return {
-    id, nome, repositorio, branch, receita, modelo, tetoPorSalaUsd: Number(tetoPorSalaUsd),
+    id, nome, repositorio, branch, ...(receita !== null && { receita }), modelo, tetoPorSalaUsd: Number(tetoPorSalaUsd),
+    ...(tetoDoPreparoUsd !== null && { tetoDoPreparoUsd: Number(tetoDoPreparoUsd) }),
     ...(dadosFicticios !== null && { dadosFicticios }),
     ...(demonstracao !== null && { demonstracao }),
     ativo,
@@ -608,8 +631,8 @@ function exigirModelo(valor: unknown): string {
   return modelo;
 }
 
-function exigirTeto(valor: unknown): number {
-  if (!eTetoValido(valor)) throw new ErroDeProjeto(TETO_INVALIDO, 'tetoPorSalaUsd');
+function exigirTeto(valor: unknown, campo: 'tetoPorSalaUsd' | 'tetoDoPreparoUsd'): number {
+  if (!eTetoValido(valor)) throw new ErroDeProjeto(TETO_INVALIDO, campo);
   return valor;
 }
 

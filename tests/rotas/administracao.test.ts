@@ -23,6 +23,7 @@ import { Sessoes } from '../../src/usuarios/sessoes.js';
 import { Usuarios, type Usuario } from '../../src/usuarios/usuarios.js';
 import { abrirSessao, criarEsquemaDeTeste, type EsquemaDeTeste } from '../apoio/banco-de-teste.js';
 import { GerenteFalso, novaSala } from '../apoio/gerente-falso.js';
+import { preparosParados } from '../apoio/preparos-parados.js';
 import { CHAVES, criarRaizDeTeste, DADOS } from '../apoio/projeto-de-teste.js';
 import { ContasFalsas, ConversaFalsa, pedido, subirServico, TOKEN } from '../apoio/servico-falso.js';
 
@@ -92,7 +93,7 @@ async function subir(gerente = new GerenteFalso(), outras: Partial<DependenciasD
   const pastaDeDados = mkdtempSync(join(raiz, 'dados-'));
   const salas = new Salas({ banco, projetos, gerente, limites: { ativas: 3, total: 8 }, pastaDeDados });
   const servidor = criarServidor({
-    salas, projetos, usuarios, conhecimento: new Conhecimento(banco, projetos), sessoes, usou: () => {}, porQueNaoGuardou: () => undefined, verificarProntidao: async () => 200,
+    salas, projetos, usuarios, conhecimento: new Conhecimento(banco, projetos), preparos: preparosParados(banco, projetos), sessoes, usou: () => {}, porQueNaoGuardou: () => undefined, verificarProntidao: async () => 200,
     conferirPermissao: async () => undefined, conferirCadastro: async () => ({ problemas: [] }),
     lerDemonstracao: () => { throw new Error('sem demonstração'); }, pastaPublica: join(raiz, 'public'),
     chat: new Chat({ pastaDeDados, contas: new ContasFalsas(), conectar: () => { throw new Error('sem agente'); } }), ...outras,
@@ -137,7 +138,8 @@ describe('acesso', () => {
     expect(rotas.map((rota) => rota.join(' ')).sort()).toEqual([
       'DELETE conhecimento/:anotacao', 'DELETE projetos/:projeto/clientes/:usuario', 'GET conhecimento', 'GET projetos', 'GET salas', 'GET salas/:sala/conversa', 'GET usuarios',
       'PATCH conhecimento/:anotacao', 'PATCH projetos/:projeto', 'PATCH salas/:sala', 'PATCH usuarios/:usuario',
-      'POST conhecimento/:anotacao/liberar', 'POST conhecimento/:anotacao/proposta', 'POST projetos', 'POST usuarios',
+      'POST conhecimento/:anotacao/liberar', 'POST conhecimento/:anotacao/proposta', 'POST projetos',
+      'POST projetos/:projeto/preparo', 'POST projetos/:projeto/preparo/cancelar', 'POST projetos/:projeto/preparo/resposta', 'POST usuarios',
       'PUT projetos/:projeto/clientes/:usuario',
     ]);
   });
@@ -150,7 +152,7 @@ describe('acesso', () => {
     const tudo = async () => JSON.stringify([
       await banco.consultar('SELECT * FROM conhecimento_tecnico'),
       await banco.consultar('SELECT * FROM usuarios ORDER BY id'), await banco.consultar('SELECT * FROM projetos'),
-      await banco.consultar('SELECT * FROM clientes_do_projeto'), await banco.consultar('SELECT id, teto_usd FROM salas'),
+      await banco.consultar('SELECT * FROM clientes_do_projeto'), await banco.consultar('SELECT * FROM preparos'), await banco.consultar('SELECT id, teto_usd FROM salas'),
     ]);
     const antes = await tudo();
     const corpo = metodo === 'GET' ? undefined : { nome: 'Invadido', ativo: false, tetoUsd: 99, funcionou: 'invadido', aceitar: false, revisao: 1 };
@@ -196,6 +198,68 @@ describe('acesso', () => {
     expect(semCabecalhos(await pedir('POST', 'usuarios', corpo))).toEqual(comErro(400, 'O pedido é inválido.'));
   });
 
+  describe('preparo', () => {
+    const doProjeto = async (pedir: Awaited<ReturnType<typeof subir>>['pedir'], id = 'demo') => (
+      (await pedir('GET', 'projetos')).dados.projetos.find((projeto: { id: string }) => projeto.id === id));
+
+    it('cadastrar põe na fila; o que já existia, o alterado e o inativo, não', async () => {
+      const { receita: _, ...novo } = { ...DADOS, ...CHAVES, id: 'novo', nome: 'Novo' };
+      const { pedir } = await subir();
+      expect(await doProjeto(pedir)).not.toHaveProperty('preparo');
+      expect(semCabecalhos(await pedir('POST', 'projetos', novo))).toEqual({ status: 201, dados: { id: 'novo' } });
+      expect(await doProjeto(pedir, 'novo')).toMatchObject({ gastoUsd: 0, gastoDoPreparoUsd: 0, preparo: { tipo: 'completo', estado: 'na-fila', posicaoNaFila: 1, tetoUsd: 10 } });
+      await pedir('PATCH', 'projetos/demo', { nome: 'Outro nome' });
+      expect(await doProjeto(pedir)).not.toHaveProperty('preparo');
+      await pedir('POST', 'projetos', { ...novo, id: 'parado', ativo: false });
+      expect(await doProjeto(pedir, 'parado')).not.toHaveProperty('preparo');
+    });
+
+    it('sem as chaves, o projeto é salvo, e um aviso diz por que o preparo não começou', async () => {
+      const { pedir } = await subir();
+      const { status, dados } = await pedir('POST', 'projetos', { ...DADOS, id: 'novo' });
+      expect(status).toBe(201);
+      expect(dados.avisos).toEqual([expect.stringMatching(/preparo não começou.*chave do GitHub/)]);
+    });
+
+    it('pede, responde e cancela; o que não cabe é recusado com o motivo', async () => {
+      const { pedir } = await subir();
+      const pedido = await pedir('POST', 'projetos/demo/preparo', {});
+      expect(pedido).toMatchObject({ status: 202, dados: { id: expect.stringMatching(/^[0-9a-f]{8}$/) } });
+      expect((await pedir('POST', 'projetos/demo/preparo', { tipo: 'completo' })).dados).toEqual(pedido.dados);
+      expect((await pedir('POST', 'projetos/demo/preparo', { tipo: 'x' })).status).toBe(400);
+      expect((await pedir('POST', 'projetos/nada/preparo', {})).status).toBe(404);
+      expect((await pedir('POST', 'projetos/demo/preparo/resposta', { texto: 'oi' })).status).toBe(409);
+      await banco.consultar(`UPDATE preparos SET estado = 'aguardando', pergunta = 'Qual?', perguntado_em = now()`);
+      expect((await doProjeto(pedir)).preparo).toMatchObject({ estado: 'aguardando', pergunta: 'Qual?', venceEm: expect.any(String) });
+      const recusada = await pedir('POST', 'projetos/demo/preparo/resposta', { texto: CHAVES.anthropic });
+      expect(recusada).toMatchObject({ status: 400, dados: { campo: 'texto', erro: expect.stringContaining('Segredos de teste') } });
+      expect((await pedir('POST', 'projetos/demo/preparo/resposta', { texto: 'A de vendas.' })).status).toBe(204);
+      expect((await doProjeto(pedir)).preparo).toMatchObject({ estado: 'na-fila' });
+      expect(JSON.stringify((await doProjeto(pedir)).preparo)).not.toContain('A de vendas.');
+      expect((await pedir('POST', 'projetos/demo/preparo/cancelar', {})).status).toBe(204);
+      expect((await pedir('POST', 'projetos/demo/preparo/cancelar', {})).status).toBe(409);
+      expect((await doProjeto(pedir)).preparo).toMatchObject({ estado: 'interrompido' });
+    });
+
+    it('o estudo precisa de uma imagem pronta', async () => {
+      const gerente = new GerenteFalso();
+      const { pedir } = await subir(gerente);
+      expect((await pedir('POST', 'projetos/demo/preparo', { tipo: 'estudo' })).status).toBe(202);
+      await pedir('POST', 'projetos/demo/preparo/cancelar', {});
+      const panorama = gerente.panorama.bind(gerente);
+      gerente.panorama = (salas) => ({ ...panorama(salas), imagens: [] });
+      const { pedir: semImagem } = await subir(gerente);
+      expect(await semImagem('POST', 'projetos/demo/preparo', { tipo: 'estudo' })).toMatchObject({ status: 409, dados: { erro: expect.stringMatching(/Prepare-o/) } });
+    });
+
+    it('desativar o projeto cancela o preparo', async () => {
+      const { pedir } = await subir();
+      await pedir('POST', 'projetos/demo/preparo', {});
+      expect((await pedir('PATCH', 'projetos/demo', { ativo: false })).status).toBe(204);
+      expect((await doProjeto(pedir)).preparo).toMatchObject({ estado: 'interrompido' });
+    });
+  });
+
   it('corpo grande demais: 413', async () => {
     const { pedir } = await subir();
     expect((await pedir('POST', 'usuarios', { nome: 'x'.repeat(300_000) })).status).toBe(413);
@@ -227,6 +291,7 @@ describe('projetos', () => {
     const lista = await pedir('GET', 'projetos');
     expect(lista.dados.projetos.find(({ id }: { id: string }) => id === 'novo')).toEqual({
       ...DADOS, id: 'novo', nome: '<b>Novo</b>', ativo: true, chaves: { github: '…ab12', anthropic: '…cd34' }, segredosDeTeste: [], gastoUsd: 0, imagemBase: 'ausente',
+      gastoDoPreparoUsd: 0, preparo: expect.objectContaining({ estado: 'na-fila' }),
     });
     expect(lista.dados.opcoes).toEqual({
       receitas: ['receitas/incompleta.json', 'receitas/loja.json', 'receitas/sem-dados.json'], modelos: ['claude-opus-5-6', 'claude-haiku-5-5'],

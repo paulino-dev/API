@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as esperar } from 'node:timers/promises';
 import type { EntregaDeConhecimento } from '../../agente/src/protocolo.ts';
@@ -7,6 +7,7 @@ import { comLimite } from '../com-limite.js';
 import { senhasDaDemonstracao } from '../demonstracao.js';
 import { comPastaTemporaria } from '../pasta-temporaria.js';
 import type { Projeto } from '../projetos/projetos.js';
+import type { Receita } from '../receita.js';
 import {
   ENVIOS, INICIO_DO_AGENTE, INSTALACAO_DO_AGENTE, montarAmbienteDoPreparo, PREPARO_DO_ENVIO, UNIDADE_DO_AGENTE,
 } from '../salas/agente.js';
@@ -17,7 +18,8 @@ import {
 } from '../salas/configuracao-da-sala.js';
 import { enviarDadosFicticios, exigirDadosFicticios } from '../salas/dados-ficticios.js';
 import {
-  criarRascunho, obterCodigoOuDesistir, PASTA_DO_PROJETO, prepararAgente, PREPARO_COMUM, receberCodigo,
+  atualizarCodigo, criarRascunho, nomeDaImagem, obterCodigoOuDesistir, PACOTE_NA_VM, PASTA_DO_PROJETO, prepararAgente, PREPARO_COMUM, receberCodigo,
+  SNAPSHOT_PRONTO,
 } from '../salas/imagem-base.js';
 import { USUARIO_DA_SALA, type ClienteIncus, type InstanciaIncus } from '../salas/incus.js';
 import { ocultarSegredos } from '../seguranca/ocultar.js';
@@ -31,12 +33,26 @@ export interface DependenciasDaVm {
   segredosDeTeste: (projetoId: string) => Promise<Record<string, string>>;
   token: (id: string) => string;
   responde: (host: string, id: string) => Promise<boolean>;
+  /** Com a imagem do projeto parada no lugar, e a receita com que ela foi construída. */
+  usarImagem: <T>(projetoId: string, usar: () => Promise<T>) => Promise<T>;
+  lerReceita: (projetoId: string) => Promise<Receita>;
   conhecimento?: (projeto: Projeto, commit: string) => Promise<EntregaDeConhecimento>; // o que o agente já começa sabendo
   prazos?: { intervaloMs?: number; servicoMs?: number; vmMs?: number; paradaMs?: number; remocaoMs?: number };
 }
 
 /** `emTransicao`: o Incus ainda a cria ou remove, e não há como saber se é da plataforma. */
 export interface PreparoListado { projetoId: string; id: string; ligada: boolean; emTransicao?: true }
+
+export interface OpcoesDaCriacao { desistir?: AbortSignal; aoAvancar?: (mensagem: string) => void }
+
+interface Montagem {
+  incus: ClienteIncus; // desiste junto
+  nome: string;
+  desistir: AbortSignal;
+  aoAvancar: (mensagem: string) => void;
+  segredos: Record<string, string>;
+  senhas: string[]; // as que não podem aparecer numa mensagem; quem monta acrescenta as que descobrir
+}
 
 const IMAGEM = 'images:ubuntu/24.04';
 const LIMITE_DA_VM_MS = 180_000;
@@ -68,20 +84,8 @@ export class VmDoPreparo {
   constructor(private readonly d: DependenciasDaVm) {}
 
   /** Leva minutos. Se falhar, ou se quem pediu desistir, a VM é apagada. */
-  async criar(
-    projeto: Projeto, id: string,
-    { desistir = new AbortController().signal, aoAvancar = () => {} }: { desistir?: AbortSignal; aoAvancar?: (mensagem: string) => void } = {},
-  ): Promise<{ host: string; commit: string }> {
-    if (!eIdDeSala(id)) throw new Error('O identificador do preparo é inválido.');
-    const nome = nomeDoPreparo(projeto.id, id);
-    const incus = this.d.incus.ateDesistir(desistir);
-    await exigirDadosFicticios(projeto.dadosFicticios);
-    const senhas = senhasDaDemonstracao(projeto.demonstracao);
-    const segredos = await this.d.segredosDeTeste(projeto.id);
-    if (await this.achar(nome)) throw new Error(`Já existe uma VM ${nome}.`);
-    await conferirEspaco(incus, 1);
-
-    try {
+  criar(projeto: Projeto, id: string, opcoes: OpcoesDaCriacao = {}): Promise<{ host: string; commit: string }> {
+    return this.montar(projeto, id, opcoes, senhasDaDemonstracao(projeto.demonstracao), async ({ incus, nome, desistir, aoAvancar, segredos, senhas }) => {
       aoAvancar('criando a VM do preparo');
       await incus.lancarVm(IMAGEM, nome, Object.fromEntries([MARCA_DO_PREPARO]), { semSePassarPorOutra: true });
       await incus.aguardarAgente(nome, LIMITE_DA_VM_MS, desistir);
@@ -99,9 +103,58 @@ export class VmDoPreparo {
       if (projeto.dadosFicticios) await enviarDadosFicticios(incus, nome, projeto.dadosFicticios);
 
       await prepararAgente(incus, nome, this.d.empacotarAgente, aoAvancar);
-      await this.instalarAgente(incus, nome, projeto, id, commit, segredos);
+      return { commit };
+    });
+  }
+
+  /** Uma cópia da imagem que as salas usam, com o código mais novo, para estudar o projeto sem prepará-lo de novo. */
+  async criarDaImagem(projeto: Projeto, id: string, opcoes: OpcoesDaCriacao = {}): Promise<{ host: string; commit: string; receita: Receita }> {
+    return this.montar(projeto, id, opcoes, [], async ({ incus, nome, desistir, aoAvancar, segredos, senhas }) => {
+      aoAvancar('copiando a imagem do projeto');
+      const receita = await this.d.usarImagem(projeto.id, async () => {
+        const lida = await this.d.lerReceita(projeto.id);
+        const origem = `${nomeDaImagem('base', projeto.id)}/${SNAPSHOT_PRONTO}`;
+        await incus.copiar(origem, nome, Object.fromEntries([MARCA_DO_PREPARO]), { semSePassarPorOutra: true });
+        return lida;
+      });
+      senhas.push(...senhasDaDemonstracao(projeto.demonstracao, receita.demonstracao));
+      aoAvancar('ligando a VM');
+      await incus.iniciar(nome);
+      await incus.aguardarAgente(nome, LIMITE_DA_VM_MS, desistir);
+      await incus.executarComSucesso(nome, SUDO_COMPLETO);
+
+      aoAvancar('obtendo o código');
+      const { arquivoTar, commit } = await obterCodigoOuDesistir(() => this.d.obterCodigo(projeto), desistir);
+      try {
+        await incus.enviarArquivo(nome, arquivoTar, PACOTE_NA_VM);
+      } finally {
+        await rm(arquivoTar, { force: true });
+      }
+      await atualizarCodigo(incus, nome, receita.ajuste);
+      await enviarAmbienteDaAplicacao(incus, nome, receita, segredos, senhas);
+      if (projeto.dadosFicticios) await enviarDadosFicticios(incus, nome, projeto.dadosFicticios);
+      return { commit, receita };
+    });
+  }
+
+  /** O que é igual nas duas: conferir antes, pôr o agente no ar depois, e não deixar a VM se algo falhar. */
+  private async montar<T extends { commit: string }>(
+    projeto: Projeto, id: string, { desistir = new AbortController().signal, aoAvancar = () => {} }: OpcoesDaCriacao, senhas: string[],
+    fazer: (m: Montagem) => Promise<T>,
+  ): Promise<T & { host: string }> {
+    if (!eIdDeSala(id)) throw new Error('O identificador do preparo é inválido.');
+    const nome = nomeDoPreparo(projeto.id, id);
+    const incus = this.d.incus.ateDesistir(desistir);
+    await exigirDadosFicticios(projeto.dadosFicticios);
+    const segredos = await this.d.segredosDeTeste(projeto.id);
+    if (await this.achar(nome)) throw new Error(`Já existe uma VM ${nome}.`);
+    await conferirEspaco(incus, 1);
+
+    try {
+      const feita = await fazer({ incus, nome, desistir, aoAvancar, segredos, senhas });
+      await this.instalarAgente(incus, nome, projeto, id, feita.commit, segredos);
       aoAvancar('iniciando o agente');
-      return { host: await this.iniciarAgente(incus, nome, id, desistir), commit };
+      return { ...feita, host: await this.iniciarAgente(incus, nome, id, desistir) };
     } catch (erro) {
       await this.remover(projeto.id, id).catch((falha: unknown) => {
         console.error('A VM %s não pôde ser apagada: %s', nome, resumirFalha(falha));
@@ -112,8 +165,13 @@ export class VmDoPreparo {
     }
   }
 
-  /** Devolve o endereço, que pode ser outro, com o serviço do agente já respondendo. */
-  async ligar(projetoId: string, id: string, desistir: AbortSignal = new AbortController().signal): Promise<string> {
+  /**
+   * Devolve o endereço, que pode ser outro, com o serviço do agente já respondendo. `renovar`: depois de uma espera, o agente
+   * recebe o que o projeto tem agora, como um segredo de teste que ele pediu.
+   */
+  async ligar(
+    projetoId: string, id: string, desistir: AbortSignal = new AbortController().signal, renovar?: { projeto: Projeto; commit: string },
+  ): Promise<string> {
     return this.naVez(nomeDoPreparo(projetoId, id), async () => {
       const { nome, status } = await this.exigir(projetoId, id);
       const incus = this.d.incus.ateDesistir(desistir);
@@ -122,6 +180,13 @@ export class VmDoPreparo {
         if (status !== DESLIGADA) await this.forcarParada(projetoId, id);
         await incus.iniciar(nome);
         await incus.aguardarAgente(nome, this.d.prazos?.vmMs ?? LIMITE_DA_VM_MS, desistir);
+      }
+      if (renovar) {
+        const { projeto, commit } = renovar;
+        const segredos = await this.d.segredosDeTeste(projetoId);
+        await incus.executarComSucesso(nome, `systemctl stop ${UNIDADE_DO_AGENTE} 2>/dev/null || true`);
+        await enviarAmbienteDaAplicacao(incus, nome, { variaveis: {} }, segredos, senhasDaDemonstracao(projeto.demonstracao));
+        await this.instalarAgente(incus, nome, projeto, id, commit, segredos);
       }
       return this.iniciarAgente(incus, nome, id, desistir);
     });

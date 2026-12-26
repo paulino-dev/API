@@ -23,6 +23,7 @@ import { criarServidor, type DependenciasDoServidor } from '../src/servidor.js';
 import { Sessoes } from '../src/usuarios/sessoes.js';
 import { Usuarios, type Usuario } from '../src/usuarios/usuarios.js';
 import { abrirSessao, criarEsquemaDeTeste, type EsquemaDeTeste } from './apoio/banco-de-teste.js';
+import { preparosParados } from './apoio/preparos-parados.js';
 import { GerenteFalso, novaSala } from './apoio/gerente-falso.js';
 import { criarRaizDeTeste, DADOS } from './apoio/projeto-de-teste.js';
 import { DEMONSTRACAO, TELA_E_API } from './apoio/receitas-de-exemplo.js';
@@ -148,7 +149,7 @@ async function subir(
   await banco.consultar('UPDATE sessoes SET sala_ativa = $2 WHERE usuario_id = $1', [ana.id, gerente.salas[0]?.id ?? null]);
   const salas = new Salas({ banco, projetos, gerente, prazoDaConsultaMs, limites: { ativas: 3, total: 8, ...limites }, pastaDeDados: join(raiz, 'dados') });
   return escutar(criarServidor({
-    salas, projetos, verificarProntidao, pastaPublica, chat: semAgente(), usuarios, sessoes, conhecimento: new Conhecimento(banco, projetos), usou: () => {}, porQueNaoGuardou: () => undefined,
+    salas, projetos, verificarProntidao, pastaPublica, chat: semAgente(), usuarios, sessoes, conhecimento: new Conhecimento(banco, projetos), preparos: preparosParados(banco, projetos), usou: () => {}, porQueNaoGuardou: () => undefined,
     conferirPermissao: async () => undefined, conferirCadastro: async () => ({ problemas: [] }),
     lerDemonstracao: (caminho) => lerDemonstracao(join(raizDosProjetos, caminho)), ...outras,
   }));
@@ -1696,7 +1697,7 @@ describe('pausa', () => {
     const salas = new Salas({ banco, projetos, gerente, limites: { ativas: 3, total: 8, ...limites }, pastaDeDados: raiz });
     const usos: string[] = [];
     const servidor = await escutar(criarServidor({
-      salas, projetos, verificarProntidao: async () => 200, pastaPublica, chat, usuarios, sessoes, conhecimento: new Conhecimento(banco, projetos), lerDemonstracao,
+      salas, projetos, verificarProntidao: async () => 200, pastaPublica, chat, usuarios, sessoes, conhecimento: new Conhecimento(banco, projetos), preparos: preparosParados(banco, projetos), lerDemonstracao,
       usou: (id) => usos.push(id), porQueNaoGuardou: () => undefined, conferirPermissao: async () => undefined,
       conferirCadastro: async () => ({ problemas: [] }),
     }));

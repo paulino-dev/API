@@ -46,6 +46,8 @@ describe('ocultarSegredos', () => {
 
   it('sem valores, continua tirando o que tem forma de credencial', () => {
     expect(ocultarSegredos('https://ana:segredo@x.invalid ghp_abc123 Bearer abc sk-ant-x1')).toBe('https://***@x.invalid *** Bearer *** ***');
+    const [inicio, fim] = ['BEGIN', 'END'].map((parte) => `-----${parte} RSA PRIVATE KEY-----`);
+    expect(ocultarSegredos(`a AKIA${'X1'.repeat(8)} b\n${inicio}\nabc\n${fim}\nc ${inicio}\ncortada`)).toBe('a *** b\n***\nc ***');
   });
 });
 

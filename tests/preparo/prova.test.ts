@@ -258,13 +258,13 @@ describe('o espaço em disco', () => {
   const GIB = 2 ** 30;
   it('sem o das cópias que a prova faz, para antes de criar qualquer VM', async () => {
     incus.armazenamento.usado = 991 * GIB;
-    await reprovar('imagem', /são precisos 10 GiB livres.*há 9 GiB/);
+    await reprovar('espaco', /são precisos 10 GiB livres.*há 9 GiB/);
     expect(incus.chamadas.every(([operacao]) => operacao === 'query')).toBe(true);
   });
 
   it('pede o de cada cópia quando o armazenamento as faz inteiras', async () => {
     incus.armazenamento = { driver: 'dir', total: 1000 * GIB, usado: 971 * GIB };
-    await reprovar('imagem', /são precisos 30 GiB livres.*há 29 GiB/);
+    await reprovar('espaco', /são precisos 30 GiB livres.*há 29 GiB/);
   });
 
   it.each<[string, string, Resultado]>([

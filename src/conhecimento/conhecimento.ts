@@ -279,19 +279,17 @@ export class Conhecimento {
   }
 }
 
-/** O preparo ainda não tem onde guardar o cursor: o dele começa sempre do zero. */
 async function lerCursor(banco: Banco, { projetoId, salaId, preparoId }: Origem): Promise<number> {
   if ((salaId === undefined) === (preparoId === undefined)) throw new Error('A origem de uma anotação é uma sala ou um preparo.');
-  if (salaId === undefined) return 0;
-  const [sala] = await banco.consultar<{ ultima: number }>(
-    'SELECT ultima_anotacao AS ultima FROM salas WHERE id = $1 AND projeto_id = $2', [salaId, projetoId],
+  const [origem] = await banco.consultar<{ ultima: number }>(
+    `SELECT ultima_anotacao AS ultima FROM ${salaId === undefined ? 'preparos' : 'salas'} WHERE id = $1 AND projeto_id = $2`, [salaId ?? preparoId, projetoId],
   );
-  if (!sala) throw new Error(`A sala ${salaId} não é do projeto "${projetoId}".`);
-  return sala.ultima;
+  if (!origem) throw new Error(`${salaId === undefined ? `O preparo ${preparoId}` : `A sala ${salaId}`} não é do projeto "${projetoId}".`);
+  return origem.ultima;
 }
 
-async function gravarCursor(banco: Banco, { salaId }: Origem, ultima: number): Promise<void> {
-  if (salaId !== undefined) await banco.consultar('UPDATE salas SET ultima_anotacao = $2 WHERE id = $1', [salaId, ultima]);
+async function gravarCursor(banco: Banco, { salaId, preparoId }: Origem, ultima: number): Promise<void> {
+  await banco.consultar(`UPDATE ${salaId === undefined ? 'preparos' : 'salas'} SET ultima_anotacao = $2 WHERE id = $1`, [salaId ?? preparoId, ultima]);
 }
 
 /**

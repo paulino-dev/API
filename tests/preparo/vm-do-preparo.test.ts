@@ -7,7 +7,7 @@ import type { Projeto } from '../../src/projetos/projetos.js';
 import { VmDoPreparo, type DependenciasDaVm } from '../../src/preparo/vm-do-preparo.js';
 import type { Resultado } from '../../src/comando.js';
 import { PREPARO_COMUM } from '../../src/salas/imagem-base.js';
-import { DEMONSTRACAO } from '../apoio/receitas-de-exemplo.js';
+import { AJUSTE, DEMONSTRACAO, SEM_RECARGA } from '../apoio/receitas-de-exemplo.js';
 import { sucesso } from '../apoio/executor-falso.js';
 import { incusFalso } from '../apoio/incus-falso.js';
 
@@ -18,6 +18,7 @@ const ID = '0a1b2c3d';
 const NOME = `preparo-loja-${ID}`;
 const MARCA = { 'user.api.preparo': '1' };
 const SEGREDO = 'segredo-inventado-do-projeto';
+const RECEITA = { ...SEM_RECARGA, ajuste: AJUSTE, variaveis: { MODO: 'dev' }, demonstracao: DEMONSTRACAO };
 const falha = (erro: string): Resultado => ({ codigo: 1, saida: '', erro });
 
 let pasta: string;
@@ -51,6 +52,8 @@ const abrir = (extras: Partial<DependenciasDaVm> = {}) => new VmDoPreparo({
   segredosDeTeste: async () => ({ SENHA_DO_PACOTE: SEGREDO }),
   token: (id) => `token-de-${id}`,
   responde,
+  usarImagem: (_projetoId, usar) => usar(),
+  lerReceita: async () => RECEITA,
   conhecimento: async () => ({ anotacoes: [{ assunto: 'Site em PHP' }] } as never),
   prazos: { intervaloMs: 1, servicoMs: 30, paradaMs: 30, remocaoMs: 30 },
   ...extras,
@@ -155,6 +158,41 @@ describe('criar', () => {
   });
 });
 
+describe('criarDaImagem', () => {
+  beforeEach(() => void incus.instancias.set('api-base-loja', { status: 'Stopped', config: {}, snapshots: ['pronta'] }));
+
+  it('copia a imagem com ela reservada, já com a marca, e leva o código, o ambiente e o agente', async () => {
+    const passos: string[] = [];
+    const feita = await abrir({
+      async usarImagem(projetoId, usar) {
+        passos.push(`reservou ${projetoId}`);
+        const usado = await usar();
+        passos.push(`copiou: ${incus.chamadas.some(([operacao]) => operacao === 'copy')}, ligou: ${incus.chamadas.some(([operacao]) => operacao === 'start')}`);
+        return usado;
+      },
+    }).criarDaImagem(projeto, ID);
+    expect(feita).toEqual({ host: '10.77.0.23', commit: 'a'.repeat(40), receita: RECEITA });
+    expect(passos).toEqual(['reservou loja', 'copiou: true, ligou: false']);
+    expect(incus.chamadas.find(([operacao]) => operacao === 'copy')).toEqual(expect.arrayContaining(['api-base-loja/pronta', NOME, 'user.api.preparo=1', 'eth0,security.ipv4_filtering=true']));
+    expect(incus.chamadas.some(([operacao]) => operacao === 'launch')).toBe(false);
+    expect(comandos()).not.toContain(PREPARO_COMUM[1]);
+    const ordem = ['NOPASSWD: ALL', 'refs/sala/origem', 'systemd-run --unit api-agente'].map(posicao);
+    expect(ordem).not.toContain(-1);
+    expect(ordem).toEqual([...ordem].sort((a, b) => a - b));
+    expect(enviado('ajuste.patch')).toBe(AJUSTE);
+    expect(enviado('api-app.env')).toMatch(/^MODO="dev"$/m);
+    expect(enviado('api-agente.env')).toMatch(/^API_AGENTE_MODO="preparo"$/m);
+    expect(pacotes.some(existsSync)).toBe(false);
+    expect(JSON.stringify(incus.chamadas)).not.toMatch(new RegExp(`${SEGREDO}|senha-de-mentira-1`));
+  });
+
+  it('se falhar, apaga a cópia, e a mensagem sai sem as senhas; a imagem fica', async () => {
+    interceptar = (a) => (a.at(-1)!.includes('NOPASSWD: ALL') ? falha('falhou com senha-de-mentira-1') : undefined);
+    await expect(abrir().criarDaImagem(projeto, ID)).rejects.toThrow('falhou com ***');
+    expect([...incus.instancias.keys()]).toEqual(['api-base-loja']);
+  });
+});
+
 describe('ligar e desligar', () => {
   beforeEach(() => void incus.instancias.set(NOME, { status: 'Running', config: MARCA, ipv4: '10.77.0.40' }));
 
@@ -168,6 +206,17 @@ describe('ligar e desligar', () => {
     expect(await vm.ligar('loja', ID)).toBe('10.77.0.41');
     expect(comandos().at(-1)).toMatch(/systemctl is-active --quiet api-agente \|\|.*systemd-run --unit api-agente/s);
     expect(responde).toHaveBeenCalledWith('10.77.0.41', ID);
+  });
+
+  it('depois de uma espera, o agente recebe os segredos cadastrados nesse tempo; sem ela, nada é enviado', async () => {
+    const vm = abrir();
+    await vm.ligar('loja', ID);
+    expect(incus.enviados).toEqual([]);
+    await vm.ligar('loja', ID, undefined, { projeto, commit: 'c1' });
+    expect(enviado('api-app.env')).toMatch(new RegExp(`^SENHA_DO_PACOTE="${SEGREDO}"$`, 'm'));
+    expect(enviado('api-agente.env')).toContain('API_AGENTE_SEGREDO_SENHA_DO_PACOTE');
+    expect(posicao('systemctl stop api-agente')).toBeLessThan(comandos().findLastIndex((comando) => comando.includes('systemd-run --unit api-agente')));
+    expect(posicao('systemctl stop api-agente')).toBeGreaterThan(-1);
   });
 
   /** A VM ignora o pedido para desligar. `aoForcar`: o que acontece quando ela é forçada. */
