@@ -201,6 +201,7 @@ export class Chat {
         if (conectado) protegido(() => this.d.aoPoderAnotar?.(salaId));
       },
       receber: (evento) => {
+        if (evento.tipo === 'pontos') return; // é para a plataforma, e não para as telas
         if (!('n' in evento)) return this.enfileirar(conversa, evento);
         if (evento.n > conversa.recebido) {
           conversa.recebido = evento.n;
@@ -295,7 +296,7 @@ export class Chat {
       const { evento, guardar } = conversa.fila.shift()!;
       if (evento.tipo === 'atividade') conversa.atividade = evento;
       else if (evento.tipo === 'parcial') conversa.parcial = evento;
-      else if (evento.tipo !== 'entrar') {
+      else if ('n' in evento) {
         if (guardar) conversa.historico.eventos.push(evento);
         if (evento.tipo !== 'publicada' && evento.tipo !== 'desfeita') conversa.parcial = undefined;
         if (evento.tipo === 'pedido' || evento.tipo === 'fim') conversa.atividade = undefined;

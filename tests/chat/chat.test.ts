@@ -92,6 +92,15 @@ describe('Chat', () => {
     expect(gravados()).toEqual([pedido(1), fim(2)]);
   });
 
+  it('o aviso de que há pontos novos na VM não chega às telas nem ao histórico', async () => {
+    const tela = abrirTela(novoChat().chat);
+    await vi.waitFor(() => expect(conversa.assinantes.size).toBe(1));
+    conversa.emitir(pedido(1), { tipo: 'pontos' }, fim(2));
+    await vi.waitFor(() => expect(tela.eventos).toHaveLength(2));
+    expect(tela.eventos).toEqual([pedido(1), fim(2)]);
+    expect(gravados()).toEqual([pedido(1), fim(2)]);
+  });
+
   it('avisa que o código mudou a cada publicação e a cada "desfazer", só uma vez, e uma falha de quem é avisado não perde o evento', async () => {
     const [publicada, desfeita] = (['publicada', 'desfeita'] as const).map((tipo, i): EventoGuardado => ({ n: i + 2, quando: 'q', tipo }));
     const mudou = vi.fn((_id: string) => { throw new Error('quebrou'); });

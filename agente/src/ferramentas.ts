@@ -4,14 +4,20 @@ import { LIMITES, TIPOS, type Anotacoes, type NovaAnotacao } from './anotacoes.t
 import { comandoDoRegistro, executar } from './aplicacao.ts';
 import type { Captura } from './captura.ts';
 import { consultar } from './conhecimento.ts';
+import { descreverAfetados } from './ferramentas-dos-pontos.ts';
+import type { Imagens } from './imagens.ts';
+import { LIMITES_DOS_PONTOS, type Pontos } from './pontos.ts';
 import type { Atividade, Conhecida } from './protocolo.ts';
 import type { AmbienteDaPublicacao, Publicador, ResultadoDaPublicacao, ResultadoDeDesfazer } from './publicacao.ts';
 
 /**
  * O que a conversa precisa saber: o que está sendo feito, o que mudou de verdade para o cliente, o que a tela dele deve fazer e
- * como terminou a volta de uma publicação interrompida.
+ * como terminou a volta de uma publicação interrompida. `pontos`: a plataforma tem o que buscar.
  */
-export type Aviso = Atividade | 'publicada' | 'desfeita' | { entrar: string } | { voltou: boolean };
+export type Aviso = Atividade | 'publicada' | 'desfeita' | 'pontos' | { entrar: string } | { voltou: boolean };
+
+/** O que guarda as mudanças publicadas e as desfeitas, com as imagens. */
+export type Mudancas = Pick<Imagens, 'conferir' | 'comecar'> & Pick<Pontos, 'desfeita'>;
 
 const LIMITE_DO_REGISTRO_MS = 15_000;
 // Uma publicação que volta atrás compila, mexe no banco e espera a aplicação subir duas vezes. Com o maior prazo que a
@@ -26,7 +32,8 @@ export function criarFerramentas(
   captura: Captura,
   perfis: () => string[], // dos usuários de demonstração
   avisar: (aviso: Aviso) => void,
-  doConhecimento: ReturnType<typeof definirFerramentasDeConhecimento>,
+  mudancas: Mudancas,
+  outras: NonNullable<Parameters<typeof createSdkMcpServer>[0]['tools']>, // as do conhecimento e as dos pontos
   executarComando?: AmbienteDaPublicacao['executar'],
   apoio?: { nome: string }[],
 ): McpSdkServerConfigWithInstance {
@@ -34,7 +41,7 @@ export function criarFerramentas(
     name: 'sala',
     alwaysLoad: true,
     timeout: LIMITE_DA_FERRAMENTA_MS,
-    tools: [...definirFerramentas(publicador, captura, perfis, avisar, executarComando, apoio), ...doConhecimento],
+    tools: [...definirFerramentas(publicador, captura, perfis, avisar, mudancas, executarComando, apoio), ...outras],
   });
 }
 
@@ -89,6 +96,7 @@ export function definirFerramentas(
   captura: Captura,
   perfis: () => string[], // dos usuários de demonstração
   avisar: (aviso: Aviso) => void,
+  mudancas: Mudancas,
   executarComando: AmbienteDaPublicacao['executar'] = executar,
   apoio?: { nome: string }[], // os outros processos da aplicação
 ) {
@@ -96,12 +104,27 @@ export function definirFerramentas(
     tool(
       'publicar',
       'Compila o rascunho e o leva para a aplicação que o cliente vê. É o único caminho até a tela dele.',
-      { resumo: z.string().describe('O que mudou para o cliente, em uma frase') },
-      async ({ resumo }) => {
+      {
+        resumo: z.string().describe('O que mudou para o cliente, em uma frase'),
+        telas: z.array(z.object({ caminho: z.string(), largura: z.enum(['computador', 'celular']) })).optional().describe(
+          `As páginas que mudam, de 0 a ${LIMITES_DOS_PONTOS.telas}, com o caminho começando com /: a equipe vê como eram e como ficaram`,
+        ),
+      },
+      async ({ resumo, telas = [] }) => {
+        try {
+          mudancas.conferir(telas);
+        } catch (erro) {
+          return texto(`Nada foi publicado. ${mensagemDe(erro)}`, true);
+        }
         avisar('publicando');
         try {
-          const resultado = await publicador.publicar(resumo, () => avisar('voltando'));
-          if (resultado.situacao === 'publicada') avisar('publicada');
+          const { antes, terminar } = mudancas.comecar(telas);
+          const resultado = await publicador.publicar(resumo, { aoVoltar: () => avisar('voltando'), ...(antes && { antesDeTrocar: antes }) });
+          if (resultado.situacao === 'publicada') {
+            avisar('publicada'); // antes das imagens: a mudança já está na tela
+            const numero = await terminar(resultado.commit, resumo);
+            return texto(`Publicado${numero ? ` como mudança ${numero}` : ''}. A mudança já está na tela do cliente.`);
+          }
           if (resultado.situacao === 'interrompida' && resultado.volta !== 'nada-mudou') avisar({ voltou: resultado.volta === 'voltou' });
           return relatarPublicacao(resultado);
         } catch (erro) {
@@ -120,9 +143,11 @@ export function definirFerramentas(
       async () => {
         avisar('desfazendo');
         try {
+          const commit = await publicador.commitPublicado();
           const resultado = await publicador.desfazer();
-          if (resultado === 'desfeita') avisar('desfeita');
-          return relatarDesfazer(resultado);
+          if (resultado !== 'desfeita') return relatarDesfazer(resultado);
+          avisar('desfeita');
+          return texto([DESFEITO, guardarDesfeita(mudancas, commit)].filter(Boolean).join('\n\n'));
         } catch (erro) {
           return texto(
             `Não foi possível desfazer. Diga ao cliente que a equipe precisa olhar.\n\n${mensagemDe(erro)}`,
@@ -179,10 +204,20 @@ export function definirFerramentas(
   ];
 }
 
-function relatarPublicacao(resultado: ResultadoDaPublicacao) {
+const DESFEITO = 'Desfeito. A versão anterior já está na tela do cliente, e o rascunho está igual a ela.';
+
+/** Devolve o que dizer dos pontos afetados. O que foi desfeito continua desfeito mesmo que isto falhe. */
+function guardarDesfeita(mudancas: Mudancas, commit: string): string {
+  try {
+    return descreverAfetados(mudancas.desfeita(commit));
+  } catch (erro) {
+    console.error('A mudança desfeita não pôde ser guardada:', mensagemDe(erro));
+    return '';
+  }
+}
+
+function relatarPublicacao(resultado: Exclude<ResultadoDaPublicacao, { situacao: 'publicada' }>) {
   switch (resultado.situacao) {
-    case 'publicada':
-      return texto('Publicado. A mudança já está na tela do cliente.');
     case 'sem-mudanca':
       return texto('Não há nada a publicar: o rascunho está igual ao que já está na tela.');
     case 'nao-compila':
@@ -207,10 +242,8 @@ function relatarPublicacao(resultado: ResultadoDaPublicacao) {
   }
 }
 
-function relatarDesfazer(resultado: ResultadoDeDesfazer) {
+function relatarDesfazer(resultado: Exclude<ResultadoDeDesfazer, 'desfeita'>) {
   switch (resultado) {
-    case 'desfeita':
-      return texto('Desfeito. A versão anterior já está na tela do cliente, e o rascunho está igual a ela.');
     case 'nada-a-desfazer':
       return texto('Não há mudança publicada nesta sala para desfazer.');
     case 'falhou':

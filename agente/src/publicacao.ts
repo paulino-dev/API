@@ -1,5 +1,6 @@
 import { Acompanhamento, type PrazosDoAcompanhamento, type Relogio } from './acompanhamento.ts';
 import { CODIGO_DO_PRAZO, comandoDoRegistro } from './aplicacao.ts';
+import { noPrazo } from './prazo.ts';
 import { criarFiltro, protegidos } from './segredos.ts';
 
 export interface AmbienteDaPublicacao {
@@ -23,7 +24,7 @@ export interface AmbienteDaPublicacao {
 }
 
 export type ResultadoDaPublicacao =
-  | { situacao: 'publicada' }
+  | { situacao: 'publicada'; commit: string }
   | { situacao: 'sem-mudanca' }
   | { situacao: 'nao-compila'; erros: string }
   // `voltou`: o código anterior foi restaurado e a aplicação voltou a responder.
@@ -32,6 +33,13 @@ export type ResultadoDaPublicacao =
   | { situacao: 'interrompida'; volta: 'nada-mudou' | 'voltou' }
   | { situacao: 'interrompida'; volta: 'nao-voltou'; registro: string };
 
+export interface EtapasDaPublicacao {
+  aoVoltar?: () => void; // a mudança não serviu, e a volta à versão anterior vai começar
+  // Já compilou, e a aplicação ainda está na versão anterior. Nem uma falha nem a demora dele impedem a publicação; `desistir`
+  // avisa que ela não espera mais.
+  antesDeTrocar?: (desistir: AbortSignal) => Promise<void>;
+}
+
 const INICIO_DA_SALA = 'refs/sala/inicio';
 // O git diz onde fica: o de uma worktree não está no .git dela.
 const DESTRAVAR = 'trava=$(git rev-parse --git-path index.lock) && rm -f -- "$trava"';
@@ -39,6 +47,7 @@ const COMO_SALA = '-c user.name=sala -c user.email=sala@sala.invalid';
 
 const LIMITE_DO_GIT_MS = 60_000;
 const LIMITE_DA_COMPILACAO_MS = 180_000;
+const LIMITE_DO_ANTES_MS = 45_000;
 const LIMITE_DO_BANCO_MS = 180_000; // também compila
 const LIMITE_DO_REGISTRO_MS = 15_000;
 const LINHAS_DE_ERRO = 20;
@@ -69,12 +78,12 @@ export class Publicador {
 
   /**
    * Lança, com a aplicação como estava, se a mudança não puder ser levada ao projeto: falha do git, mudança local no
-   * projeto ou repositório dentro do rascunho. `aoVoltar`: a mudança não serviu, e a volta à versão anterior vai começar.
+   * projeto ou repositório dentro do rascunho.
    */
-  publicar(resumo: string, aoVoltar: () => void = () => {}): Promise<ResultadoDaPublicacao> {
+  publicar(resumo: string, etapas: EtapasDaPublicacao = {}): Promise<ResultadoDaPublicacao> {
     const parada = new AbortController();
     this.publicacoes.add(parada);
-    return this.emFila(() => this.levar(resumo, parada.signal, aoVoltar)).finally(() => this.publicacoes.delete(parada));
+    return this.emFila(() => this.levar(resumo, parada.signal, etapas)).finally(() => this.publicacoes.delete(parada));
   }
 
   /**
@@ -85,7 +94,7 @@ export class Publicador {
     for (const parada of this.publicacoes) parada.abort();
   }
 
-  private async levar(resumo: string, desistir: AbortSignal, aoVoltar: () => void): Promise<ResultadoDaPublicacao> {
+  private async levar(resumo: string, desistir: AbortSignal, { aoVoltar, antesDeTrocar }: EtapasDaPublicacao): Promise<ResultadoDaPublicacao> {
     if (desistir.aborted) return { situacao: 'interrompida', volta: 'nada-mudou' };
     const { projeto, rascunho, receita } = this.ambiente;
     await this.exigirProjetoLimpo();
@@ -97,6 +106,11 @@ export class Publicador {
       const compilacao = await this.executarDaReceita(receita.compilar, LIMITE_DA_COMPILACAO_MS, {}, desistir);
       if (desistir.aborted) return { situacao: 'interrompida', volta: 'nada-mudou' };
       if (compilacao.codigo !== 0) return { situacao: 'nao-compila', erros: resumirErros(compilacao) };
+    }
+    if (antesDeTrocar) {
+      await noPrazo(antesDeTrocar, LIMITE_DO_ANTES_MS, desistir)
+        .catch((erro: unknown) => console.error('Falha antes de trocar a versão:', this.limpar(mensagemDe(erro))));
+      if (desistir.aborted) return { situacao: 'interrompida', volta: 'nada-mudou' };
     }
 
     // Criado a partir da árvore compilada, o commit junta num só os que o agente tenha feito por conta própria.
@@ -110,8 +124,8 @@ export class Publicador {
     const desde = this.aplicacao.agora();
     await this.git(projeto, `merge -q --ff-only ${commit}`);
 
-    if (await this.conferir(reiniciar, desde, anterior, desistir)) return { situacao: 'publicada' };
-    aoVoltar();
+    if (await this.conferir(reiniciar, desde, anterior, desistir)) return { situacao: 'publicada', commit };
+    aoVoltar?.();
     const interrompida = desistir.aborted;
     const { voltou, registro } = await this.voltarDaFalha(commit, anterior, reiniciar, interrompida);
     if (!interrompida) return { situacao: 'nao-subiu', registro, voltou };
@@ -135,6 +149,11 @@ export class Publicador {
       }
       return resultado;
     });
+  }
+
+  /** O que `desfazer` tiraria da aplicação, se for desta sala. */
+  commitPublicado(): Promise<string> {
+    return this.emFila(() => this.publicado());
   }
 
   descartarRascunho(): Promise<void> {

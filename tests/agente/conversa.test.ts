@@ -224,6 +224,46 @@ describe('pedido', () => {
   });
 });
 
+describe('pontos definidos', () => {
+  it('quem escreveu o pedido vai no evento, e a lista chega a quem a guarda antes de o agente começar', async () => {
+    const passos: unknown[] = [];
+    roteiros = [async function* () { passos.push('começou'); yield inicio(); yield sucesso(0.1); }, simples(0.2)];
+    const conversa = await abrir({ aoPedir: (pontos) => void passos.push(pontos) });
+    const pontos = { lista: [], proximo: 4 };
+    expect(conversa.pedir('um', 1, { pontos, autor: `Bia ${TOKEN}` })).toBe('aceito');
+    await terminar(conversa);
+    await pedir(conversa, 'dois');
+    expect(passos).toEqual([pontos, 'começou', undefined]);
+    const eventos = doTipo(historico(conversa), 'pedido');
+    expect(eventos[0]).toMatchObject({ texto: 'um', autor: 'Bia [removido]' });
+    expect(eventos[1]).not.toHaveProperty('autor');
+    expect((await abrir()).pedidos).toEqual(eventos); // também depois de o serviço reiniciar
+  });
+
+  it('cada operação nova avisa a plataforma, sem ficar no histórico', async () => {
+    const conversa = await abrir();
+    const { eventos } = acompanhar(conversa);
+    conversa.avisar('pontos');
+    expect(eventos).toEqual([{ tipo: 'pontos' }]);
+    expect(historico(conversa)).toEqual([]);
+  });
+
+  it('interromper e encerrar avisam uma vez quem espera por capturas', async () => {
+    for (const acao of ['interromper', 'encerrar'] as const) {
+      const aoParar = vi.fn();
+      roteiros = [ateInterromper(0.1)];
+      const conversa = await abrir({ aoParar });
+      conversa.interromper(); // sem pedido em andamento, não há o que parar
+      const antes = doTipo(historico(conversa), 'fim').length;
+      conversa.pedir('um', 1);
+      expect(aoParar).not.toHaveBeenCalled();
+      void conversa[acao]();
+      await terminar(conversa, antes);
+      expect(aoParar).toHaveBeenCalledOnce();
+    }
+  });
+});
+
 describe('interrupção', () => {
   it.each([['com resultado', 0.1], ['sem resultado', undefined]])(
     '%s: termina como interrompido, descarta o rascunho e o próximo pedido retoma', async (_caso, total) => {

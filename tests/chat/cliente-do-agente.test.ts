@@ -246,7 +246,7 @@ describe('ClienteDoAgente: eventos', () => {
       pedido(1), { n: 2, quando, tipo: 'publicada' }, { n: 3, quando, tipo: 'desfeita' },
       { n: 4, quando, tipo: 'resposta', texto: '' }, { ...fim, n: 5 }, { ...fim, n: 6, situacao: 'concluido', aviso: undefined },
       { tipo: 'parcial', texto: 'Vou' }, { tipo: 'atividade', atividade: 'pensando' },
-      { tipo: 'entrar', perfil: 'Diretor' },
+      { tipo: 'entrar', perfil: 'Diretor' }, { ...pedido(7), autor: 'Bia' }, { tipo: 'pontos' },
     ];
     const invalidos = [
       { n: 1, quando, tipo: 'pedido' }, { n: 1, quando, tipo: 'resposta', texto: { segredo: 1 } },
@@ -255,7 +255,7 @@ describe('ClienteDoAgente: eventos', () => {
       { ...fim, custoUsd: '1' }, { ...fim, custoDaSalaUsd: null }, { ...fim, duracaoMs: undefined },
       { tipo: 'parcial', texto: 7 }, { tipo: 'atividade', atividade: 'segredo' }, { tipo: 'atividade' },
       { tipo: 'entrar' }, { tipo: 'entrar', perfil: { segredo: 1 } },
-      { n: 1, quando, tipo: 'constructor' },
+      { n: 1, quando, tipo: 'constructor' }, { ...pedido(1), autor: { segredo: 1 } }, { n: 1, quando, tipo: 'pontos' },
     ];
     const infinito = JSON.stringify(fim).replace('0.5', '1e999');
     const linhas = [...invalidos.map((e) => JSON.stringify(e)), infinito, ...validos.map((e) => JSON.stringify(e))];

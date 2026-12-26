@@ -42,7 +42,7 @@ const eUmDe = (opcoes: object, valor: unknown) => typeof valor === 'string' && O
 const eGuardado = ({ n, quando }: Campos) => Number.isSafeInteger(n) && (n as number) > 0 && eTexto(quando);
 
 const VALIDACOES: Record<Evento['tipo'], (evento: Campos) => boolean> = {
-  pedido: (e) => eGuardado(e) && eTexto(e.texto),
+  pedido: (e) => eGuardado(e) && eTexto(e.texto) && (e.autor === undefined || eTexto(e.autor)),
   resposta: (e) => eGuardado(e) && eTexto(e.texto),
   publicada: eGuardado,
   desfeita: eGuardado,
@@ -52,6 +52,7 @@ const VALIDACOES: Record<Evento['tipo'], (evento: Campos) => boolean> = {
   parcial: (e) => e.n === undefined && eTexto(e.texto),
   atividade: (e) => e.n === undefined && eUmDe(ATIVIDADES, e.atividade),
   entrar: (e) => e.n === undefined && eTexto(e.perfil),
+  pontos: (e) => e.n === undefined,
 };
 
 /** O agente respondeu, e pedir de novo não adiantaria. */

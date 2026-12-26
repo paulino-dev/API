@@ -11,7 +11,7 @@ import type { OpcoesDoServidor } from '../../agente/src/servidor.ts';
 // O ponto de entrada inteiro, sem abrir porta, navegador nem o SDK.
 const feitos = vi.hoisted(() => ({
   capturas: [] as unknown[], ferramentas: [] as unknown[][], conversas: [] as unknown[], servidores: [] as string[], portas: [] as string[],
-  preparos: [] as unknown[], opcoesDoServidor: [] as unknown[], esquecidos: [] as true[],
+  falsa: { pedidos: [] as unknown[], avisos: [] as unknown[] }, preparos: [] as unknown[], opcoesDoServidor: [] as unknown[], esquecidos: [] as true[],
 }));
 class ServidorFalso extends EventEmitter {
   listen() { queueMicrotask(() => this.emit('listening')); return this; }
@@ -32,7 +32,9 @@ vi.mock('../../agente/src/preparo.ts', () => ({
   },
   CapturaDoPreparo: class {}, criarFerramentasDoPreparo: () => ({ name: 'preparo' }),
 }));
-vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: () => { throw new Error('o SDK não pode ser usado'); } }));
+vi.mock('@anthropic-ai/claude-agent-sdk', async (importar) => ({
+  ...(await importar<object>()), query: () => { throw new Error('o SDK não pode ser usado'); },
+}));
 vi.mock('../../agente/src/captura.ts', () => ({
   lerDemonstracao: () => undefined,
   CapturaDoNavegador: class { constructor(opcoes: unknown) { feitos.capturas.push(opcoes); } },
@@ -40,7 +42,9 @@ vi.mock('../../agente/src/captura.ts', () => ({
 vi.mock('../../agente/src/ferramentas.ts', () => ({
   definirFerramentasDeConhecimento: () => [], criarFerramentas: (...argumentos: unknown[]) => (feitos.ferramentas.push(argumentos), { name: 'sala' }),
 }));
-vi.mock('../../agente/src/conversa.ts', () => ({ Conversa: { abrir: async (opcoes: unknown) => (feitos.conversas.push(opcoes), {}) } }));
+vi.mock('../../agente/src/conversa.ts', () => ({ Conversa: { abrir: async (opcoes: unknown) => (feitos.conversas.push(opcoes), {
+  get pedidos() { return feitos.falsa.pedidos; }, avisar: (aviso: unknown) => feitos.falsa.avisos.push(aviso),
+}) } }));
 
 const APOIO = [{ nome: 'api', porta: 3001, caminhos: ['/api', '/imagens'] }, { nome: 'fila', porta: 3002 }];
 let pasta: string;
@@ -58,7 +62,8 @@ beforeEach(() => {
     API_AGENTE_TOKEN: 'token', API_AGENTE_MODELO: 'modelo', API_AGENTE_DADOS: pasta,
     API_AGENTE_RECEITA: JSON.stringify({ instrucoes: 'siga', porta: 5173, prontidao: { caminho: '/', status: 200 }, apoio: APOIO }),
   })) vi.stubEnv(nome, valor);
-  for (const lista of Object.values(feitos)) lista.length = 0;
+  for (const lista of Object.values(feitos)) if (Array.isArray(lista)) lista.length = 0;
+  feitos.falsa = { pedidos: [], avisos: [] };
   vi.resetModules();
 });
 afterEach(() => {
@@ -76,12 +81,33 @@ it('os processos de apoio chegam à captura, ao registro que o agente lê e às 
   await iniciar();
   expect(saidas).not.toHaveBeenCalled();
   expect(feitos.capturas).toEqual([expect.objectContaining({ porta: 5173, apoio: APOIO } satisfies Partial<ConstructorParameters<typeof CapturaDoNavegador>[0]>)]);
-  expect((feitos.ferramentas[0] as Parameters<typeof criarFerramentas>)[6]).toEqual(APOIO);
+  expect((feitos.ferramentas[0] as Parameters<typeof criarFerramentas>)[7]).toEqual(APOIO);
   const { instrucoes } = feitos.conversas[0] as OpcoesDaConversa;
   expect(instrucoes).toContain('`/api`, `/imagens`');
   expect(feitos).toMatchObject({ servidores: ['conversa'], portas: ['local'], preparos: [] }); // a prova e o preparo só existem quando pedidos
   expect(feitos.conversas[0]).toMatchObject({ ferramentas: { name: 'sala' }, publicador: expect.anything() });
   expect(feitos.opcoesDoServidor[0]).not.toHaveProperty('desfecho');
+});
+
+it('numa sala, os pontos ligam o pedido, as ferramentas, a conversa e as rotas', async () => {
+  await iniciar();
+  const [, , , , mudancas, outras] = feitos.ferramentas[0] as Parameters<typeof criarFerramentas>;
+  expect(outras.map(({ name }) => name)).toContain('registrar_ponto');
+  const { aoPedir, aoParar } = feitos.conversas[0] as OpcoesDaConversa;
+  const { pontos, imagem } = feitos.opcoesDoServidor[0] as OpcoesDoServidor;
+  feitos.falsa.pedidos = [{ texto: 'mais um telefone', autor: 'Bia' }];
+  aoPedir!(undefined); // de uma plataforma que não manda a lista
+  expect(await mudancas.comecar([]).terminar('c1', 'Telefone')).toBe(1);
+  expect(mudancas.desfeita('c1')).toEqual([]);
+  expect(pontos!(0)).toEqual([
+    { n: 1, tipo: 'mudanca', numero: 1, commit: 'c1', resumo: 'Telefone', pedido: 'mais um telefone', pedidoDe: 'Bia', telas: [] }, { n: 2, tipo: 'desfeita', commit: 'c1' }]);
+  expect(feitos.falsa.avisos).toEqual(['pontos', 'pontos']);
+  expect(imagem!(1, 0, 'antes')).toBeUndefined();
+  aoPedir!({ lista: [], proximo: 6 });
+  const registrar = outras.find(({ name }) => name === 'registrar_ponto')!;
+  await registrar.handler({ titulo: 't', descricao: 'd', frase: 'telefone' } as never, undefined);
+  expect(pontos!(2)).toMatchObject([{ tipo: 'registrar', numero: 6 }]);
+  expect(() => aoParar!()).not.toThrow();
 });
 
 it('no modo de prova, só existe o serviço da prova: nem conversa, nem portão, nem ferramentas', async () => {
@@ -109,6 +135,7 @@ it('no modo de preparo, a conversa é a do preparo, sem nada do que é de uma sa
   expect(ambiente).toMatchObject({ BASH_DEFAULT_TIMEOUT_MS: '600000', BASH_MAX_TIMEOUT_MS: '1800000' });
   aoPedir!();
   expect(feitos.esquecidos).toEqual([true]);
+  for (const daSala of ['pontos', 'imagem']) expect(feitos.opcoesDoServidor[0]).not.toHaveProperty(daSala);
   const { desfecho, limiteDoTexto } = feitos.opcoesDoServidor[0] as OpcoesDoServidor;
   expect(desfecho!()).toEqual({ tipo: 'pergunta', pergunta: 'Qual?' });
   expect(limiteDoTexto).toBe(16_000);

@@ -9,7 +9,7 @@
 //                         `preparo`, o agente que descobre como rodar o projeto (ver preparo.ts)
 //   API_AGENTE_PREPARO    só no `preparo`, em que não há receita: JSON com o que o projeto já tem, { dadosFicticios, demonstracao }
 //   API_AGENTE_SEGREDO_*  opcionais; os segredos de teste do projeto, um em cada, que também saem do ambiente
-//   API_AGENTE_DADOS      opcional; pasta do estado, das anotações, do demonstracao.json e do conhecimento.json
+//   API_AGENTE_DADOS      opcional; pasta do estado, das anotações, dos pontos e das imagens, do demonstracao.json e do conhecimento.json
 //                         (padrão: /srv/agente-dados)
 // PLAYWRIGHT_BROWSERS_PATH, lida pelo playwright, diz onde está o Chromium.
 // A chave da Anthropic e o teto da sala não vêm para cá: ficam na plataforma, que atende as chamadas do agente.
@@ -25,8 +25,11 @@ import { lerConfiguracao, type Configuracao } from './configuracao.ts';
 import { lerConhecimento } from './conhecimento.ts';
 import { Conversa } from './conversa.ts';
 import { criarFerramentas, definirFerramentasDeConhecimento } from './ferramentas.ts';
+import { definirFerramentasDosPontos } from './ferramentas-dos-pontos.ts';
+import { Imagens } from './imagens.ts';
 import { LIMITE_DO_PEDIDO_NO_PREPARO, montarInstrucoesDoPreparo } from './instrucoes-do-preparo.ts';
 import { montarInstrucoes } from './instrucoes.ts';
+import { Pontos } from './pontos.ts';
 import { ambienteDoSdk, criarPortaLocal } from './portao.ts';
 import { CapturaDoPreparo, criarFerramentasDoPreparo, Preparo } from './preparo.ts';
 import { criarServidorDaProva, Prova } from './prova.ts';
@@ -98,11 +101,19 @@ async function servirSala(configuracao: Exclude<Configuracao, { modo: 'preparo' 
       const { codigo, saida } = await executar(comando, opcoes);
       return { codigo, saida: limpar(saida) }; // a aplicação pode ter escrito um no registro
     };
+    const ocultos = [token, ...protegidos(segredos)];
+    const pontos = new Pontos({ pasta: pastaDeDados, pedidos: () => conversa.pedidos, segredos: ocultos, avisar: () => conversa.avisar('pontos') });
+    const imagens = new Imagens({ pasta: pastaDeDados, captura, pontos, segredos: ocultos });
     const conversa: Conversa = await Conversa.abrir({
       consultar: query,
       publicador,
       ferramentas: criarFerramentas(
-        publicador, captura, perfis, (aviso) => conversa.avisar(aviso), definirFerramentasDeConhecimento(anotacoes, conhecidas),
+        publicador, captura, perfis, (aviso) => conversa.avisar(aviso),
+        {
+          conferir: (telas) => imagens.conferir(telas), comecar: (telas) => imagens.comecar(telas),
+          desfeita: (commit) => pontos.desfeita(commit),
+        },
+        [...definirFerramentasDeConhecimento(anotacoes, conhecidas), ...definirFerramentasDosPontos(pontos)],
         executarSemSegredos, receita.apoio,
       ),
       modelo,
@@ -110,11 +121,14 @@ async function servirSala(configuracao: Exclude<Configuracao, { modo: 'preparo' 
       pastaDeEstado: pastaDeDados,
       instrucoes: montarInstrucoes(receita.instrucoes, conhecidas, Object.keys(segredos).sort(), receita.apoio?.flatMap(({ caminhos = [] }) => caminhos)),
       ambiente: ambienteDoSdk(ambienteDoAgente, portao.porta),
-      segredos: [token, ...protegidos(segredos)],
+      segredos: ocultos,
+      aoPedir: (lista) => { if (lista) pontos.receber(lista); }, // uma plataforma antiga não a manda
+      aoParar: () => imagens.desistir(),
     });
 
     const servidor = criarServidorDoAgente(conversa, token, {
-      aceitarPortao: portao.aceitar, anotacoes: (desde) => anotacoes.desde(desde),
+      aceitarPortao: portao.aceitar, anotacoes: (desde) => anotacoes.desde(desde), pontos: (desde) => pontos.desde(desde),
+      imagem: (mudanca, tela, momento) => imagens.ler(mudanca, tela, momento),
     });
     return { servidor, parar: () => conversa.encerrar() };
   }

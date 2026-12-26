@@ -25,6 +25,7 @@ let sinais: () => string; // o que o registro mostra desde a mudança ou o rein�
 let agora: number;
 let aoRenovar: () => void; // antes de renovar as datas dos arquivos
 
+const PUBLICADA = { situacao: 'publicada', commit: expect.stringMatching(/^[0-9a-f]{40}$/) };
 const ok = (saida = ''): Resposta => ({ codigo: 0, saida });
 
 function noShell(comando: string, { pasta, ambiente, limiteMs }: Opcoes): Promise<Resposta> {
@@ -126,7 +127,7 @@ describe('publicar', () => {
   it('leva uma mudança simples ao projeto, sem reiniciar', async () => {
     gravar(rascunho, 'tela.txt', 'título novo\n');
     gravar(rascunho, 'nova.txt', 'nova\n');
-    expect(await criar().publicar('Troca o título')).toEqual({ situacao: 'publicada' });
+    expect(await criar().publicar('Troca o título')).toEqual(PUBLICADA);
     expect(ler(projeto, 'tela.txt')).toBe('título novo\n');
     expect(ler(projeto, 'nova.txt')).toBe('nova\n');
     expect(await git(projeto, 'branch --show-current')).toBe('do-cliente');
@@ -145,7 +146,7 @@ describe('publicar', () => {
       noReinicio = existe(projeto, MIGRATION);
       return ok();
     };
-    expect(await criar().publicar('Campo novo')).toEqual({ situacao: 'publicada' });
+    expect(await criar().publicar('Campo novo')).toEqual(PUBLICADA);
     expect(vezes(REINICIO)).toBe(1);
     expect(noReinicio).toBe(true);
   });
@@ -188,7 +189,7 @@ describe('publicar', () => {
       return ok();
     };
     const publicador = criar();
-    expect(await publicador.publicar('x')).toEqual({ situacao: 'publicada' });
+    expect(await publicador.publicar('x')).toEqual(PUBLICADA);
     expect(ler(projeto, 'tela.txt')).toBe('compilado');
     expect(existe(projeto, 'nova.txt')).toBe(false);
     expect(ler(rascunho, 'tela.txt')).toBe('depois');
@@ -210,7 +211,7 @@ describe('publicar', () => {
     await commitDoAgente('dois');
     gravar(rascunho, 'nova.txt', 'três');
     const publicador = criar();
-    expect(await publicador.publicar('Tudo')).toEqual({ situacao: 'publicada' });
+    expect(await publicador.publicar('Tudo')).toEqual(PUBLICADA);
     expect(await git(projeto, `log --format=%s ${inicio}..HEAD`)).toBe('Tudo');
     expect(vezes(REINICIO)).toBe(1);
     expect(await publicador.desfazer()).toBe('desfeita');
@@ -234,7 +235,7 @@ describe('publicar', () => {
     await commitDoAgente('rascunho');
     await git(rascunho, 'merge lado').catch(() => {});
     gravar(rascunho, 'tela.txt', 'resolvido');
-    expect(await criar().publicar('Junta')).toEqual({ situacao: 'publicada' });
+    expect(await criar().publicar('Junta')).toEqual(PUBLICADA);
     expect(ler(projeto, 'tela.txt')).toBe('resolvido');
     await tudoVoltouAo(await cabeca(projeto));
   });
@@ -250,7 +251,7 @@ describe('publicar', () => {
     await publicador.publicar('😀'.repeat(300));
     expect(await git(projeto, 'log -1 --format=%B')).toBe('😀'.repeat(200));
     gravar(rascunho, 'tela.txt', '3');
-    expect(await publicador.publicar(' \n ')).toEqual({ situacao: 'publicada' });
+    expect(await publicador.publicar(' \n ')).toEqual(PUBLICADA);
     expect(await git(projeto, 'log -1 --format=%B')).not.toBe('');
   });
 
@@ -274,7 +275,7 @@ describe('publicar', () => {
     expect(ler(rascunho, 'nova.txt')).toBe('do rascunho');
     expect(await cabeca(projeto)).toBe(inicio);
     rmSync(join(projeto, 'nova.txt'));
-    expect(await publicador.publicar('x')).toEqual({ situacao: 'publicada' });
+    expect(await publicador.publicar('x')).toEqual(PUBLICADA);
   });
 });
 
@@ -295,7 +296,7 @@ describe('repositório git dentro do rascunho', () => {
     expect(existe(rascunho, 'copia')).toBe(false);
     expect(await publicador.haMudancaNaoPublicada()).toBe(false);
     gravar(rascunho, 'tela.txt', 'x');
-    expect(await publicador.publicar('x')).toEqual({ situacao: 'publicada' });
+    expect(await publicador.publicar('x')).toEqual(PUBLICADA);
   });
 
   it('mesmo com commit do agente no rascunho; sem o .git de dentro, os arquivos são publicados', async () => {
@@ -306,7 +307,7 @@ describe('repositório git dentro do rascunho', () => {
     const publicador = criar();
     await expect(publicador.publicar('x')).rejects.toThrow('copia');
     rmSync(join(rascunho, 'copia/.git'), { recursive: true });
-    expect(await publicador.publicar('x')).toEqual({ situacao: 'publicada' });
+    expect(await publicador.publicar('x')).toEqual(PUBLICADA);
     expect(ler(projeto, 'copia/a.txt')).toBe('a');
     await tudoVoltouAo(await cabeca(projeto));
   });
@@ -643,7 +644,7 @@ describe('index.lock deixado por um git encerrado', () => {
     await publicador.destravar();
     expect(restantes()).toEqual([]);
     expect(ler(rascunho, 'tela.txt')).toBe('título novo\n');
-    expect(await publicador.publicar('Troca')).toEqual({ situacao: 'publicada' });
+    expect(await publicador.publicar('Troca')).toEqual(PUBLICADA);
   });
 
   it('sem trava, não faz nada', async () => {
@@ -664,7 +665,7 @@ describe('index.lock deixado por um git encerrado', () => {
     const publicador = criar();
     await expect(publicador.publicar('Troca')).rejects.toThrow('não terminou');
     expect(restantes()).toEqual([]);
-    expect(await publicador.publicar('Troca')).toEqual({ situacao: 'publicada' });
+    expect(await publicador.publicar('Troca')).toEqual(PUBLICADA);
   });
 
   it('o git que falha por outro motivo não tira a trava, que pode ser de um git em andamento', async () => {
@@ -751,7 +752,7 @@ describe('receita sem sinais', () => {
     gravar(rascunho, 'tela.txt', 'novo');
     let segundos = 0;
     responde = () => ++segundos > 20;
-    expect(await semRecarga().publicar('x')).toEqual({ situacao: 'publicada' });
+    expect(await semRecarga().publicar('x')).toEqual(PUBLICADA);
     expect(segundos).toBeGreaterThan(20);
     expect(chamadas.map((c) => c.comando).filter((c) => c in simulados && !c.startsWith('systemctl'))).toEqual([REINICIO]);
     expect(ler(projeto, 'tela.txt')).toBe('novo');
@@ -805,7 +806,7 @@ it.each([['com sinais', { sinais: SINAIS, reiniciarQuando: 'tela' }], ['sem sina
   const relogio = { agora: () => Date.now(), esperar: async (ms: number) => void vi.setSystemTime(Date.now() + ms) };
   const publicador = criar({}, undefined, { ...receita, prontidao: { limiteSegundos: 400 } }, relogio);
   gravar(rascunho, 'tela.txt', 'novo');
-  expect(await publicador.publicar('x')).toEqual({ situacao: 'publicada' });
+  expect(await publicador.publicar('x')).toEqual(PUBLICADA);
   gravar(rascunho, 'tela.txt', 'quebrado');
   expect(await publicador.publicar('y')).toMatchObject({ situacao: 'nao-subiu', voltou: true });
   expect(await publicador.desfazer()).toBe('desfeita');
@@ -828,7 +829,7 @@ describe('interromper', () => {
       return comSinais();
     };
     const comeco = agora;
-    expect(await publicador.publicar('x', () => eventos.push('voltando'))).toEqual({ situacao: 'interrompida', volta: 'voltou' });
+    expect(await publicador.publicar('x', { aoVoltar: () => eventos.push('voltando') })).toEqual({ situacao: 'interrompida', volta: 'voltou' });
     expect(eventos).toEqual(['voltando']);
     expect(segundosDesde(comeco)).toBeLessThan(15);
     await tudoVoltouAo(inicio);
@@ -886,7 +887,7 @@ describe('interromper', () => {
     const publicador = criar();
     simulados.compilar = () => (publicador.interromper(), ok());
     const voltou = vi.fn();
-    expect(await publicador.publicar('x', voltou)).toEqual({ situacao: 'interrompida', volta: 'nada-mudou' });
+    expect(await publicador.publicar('x', { aoVoltar: voltou })).toEqual({ situacao: 'interrompida', volta: 'nada-mudou' });
     expect(voltou).not.toHaveBeenCalled();
     expect(await cabeca(projeto)).toBe(inicio);
     expect(vezes(REINICIO)).toBe(0);
@@ -898,7 +899,7 @@ describe('interromper', () => {
     const primeira = publicador.publicar('x');
     publicador.interromper();
     expect(await primeira).toEqual({ situacao: 'interrompida', volta: 'nada-mudou' });
-    expect(await publicador.publicar('x')).toEqual({ situacao: 'publicada' });
+    expect(await publicador.publicar('x')).toEqual(PUBLICADA);
   });
 
   it('a espera pela versão anterior não é cortada', async () => {
@@ -913,5 +914,69 @@ describe('interromper', () => {
     expect(await publicador.publicar('x')).toEqual({ situacao: 'interrompida', volta: 'voltou' });
     expect(subindo).toBeGreaterThan(60);
     await tudoVoltouAo(inicio);
+  });
+});
+
+describe('antes de trocar a versão', () => {
+  const naTela = () => ler(projeto, 'tela.txt');
+  beforeEach(() => gravar(rascunho, 'tela.txt', 'x'));
+  afterEach(() => vi.useRealTimers());
+
+  it('roda depois de compilar, com o projeto ainda na versão anterior, e a publicação espera por ele', async () => {
+    const passos: string[] = [];
+    simulados.compilar = () => (passos.push('compilou'), ok());
+    const publicador = criar();
+    const resultado = await publicador.publicar('x', { antesDeTrocar: async () => {
+      passos.push(naTela());
+      await new Promise((resolver) => setTimeout(resolver, 20));
+      passos.push(naTela());
+    } });
+    expect(passos).toEqual(['compilou', 'título\n', 'título\n']);
+    expect(resultado).toEqual({ situacao: 'publicada', commit: await cabeca(projeto) });
+    expect(await publicador.commitPublicado()).toBe(await cabeca(projeto));
+    expect(naTela()).toBe('x');
+  });
+
+  it.each([['lançar', () => { throw new Error('navegador caiu'); }], ['rejeitar', async () => { throw new Error('navegador caiu'); }]])(
+    'se ele %s, a publicação segue', async (_caso, antesDeTrocar) => {
+      expect(await criar().publicar('x', { antesDeTrocar: antesDeTrocar as () => Promise<void> })).toEqual(PUBLICADA);
+      expect(console.error).toHaveBeenCalledWith(expect.any(String), 'navegador caiu');
+    });
+
+  it('se passar de 45 s, é avisado de que acabou o tempo, e a publicação segue', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let avisado: AbortSignal | undefined;
+    const antesDeTrocar = (desistir: AbortSignal) => {
+      avisado = desistir;
+      vi.advanceTimersByTime(44_999);
+      expect(desistir.aborted).toBe(false);
+      vi.advanceTimersByTime(1);
+      return new Promise<void>(() => {});
+    };
+    expect(await criar().publicar('x', { antesDeTrocar })).toEqual(PUBLICADA);
+    expect(avisado?.aborted).toBe(true);
+  });
+
+  it('não roda se não compilar nem se não houver mudança', async () => {
+    const antesDeTrocar = vi.fn(async () => {});
+    simulados.compilar = () => ({ codigo: 1, saida: 'x: error' });
+    await criar().publicar('x', { antesDeTrocar });
+    gravar(rascunho, 'tela.txt', 'título\n');
+    await criar().publicar('x', { antesDeTrocar });
+    expect(antesDeTrocar).not.toHaveBeenCalled();
+  });
+
+  it('interrompida durante ele, nada muda, e ninguém espera ele terminar', async () => {
+    const publicador = criar();
+    let avisado: AbortSignal | undefined;
+    const antesDeTrocar = (desistir: AbortSignal) => {
+      avisado = desistir;
+      publicador.interromper();
+      return new Promise<void>(() => {});
+    };
+    expect(await publicador.publicar('x', { antesDeTrocar })).toEqual({ situacao: 'interrompida', volta: 'nada-mudou' });
+    expect(avisado?.aborted).toBe(true);
+    expect(await cabeca(projeto)).toBe(inicio);
+    expect(ler(rascunho, 'tela.txt')).toBe('x');
   });
 });

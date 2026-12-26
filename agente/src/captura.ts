@@ -3,8 +3,11 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 import { portaDe, type RotaDoApoio } from './rotas.ts';
 
 export interface Captura {
-  tela(caminho: string, largura: 'computador' | 'celular'): Promise<Buffer>;
+  tela(caminho: string, largura: 'computador' | 'celular', opcoes?: OpcoesDaTela): Promise<Buffer>;
 }
+
+/** `fiel`: a página como está nesta versão da aplicação, sem o que o navegador guardou da outra; lança se ela responder com erro. */
+export interface OpcoesDaTela { fiel?: boolean }
 
 /**
  * `sobreposicao`: o aviso de erro que o servidor de desenvolvimento pôs sobre a página. `carregando`: ela ainda buscava alguma
@@ -55,6 +58,7 @@ interface Visita {
   semEntrar?: boolean;
   usuario?: number; // entra com ele, numa sessão só para isto
   leitura?: boolean;
+  semCache?: boolean;
 }
 
 interface Chegada { status?: number; carregando: boolean }
@@ -77,13 +81,16 @@ export class CapturaDoNavegador implements Captura {
     this.rotas = (opcoes.apoio ?? []).flatMap(({ porta, caminhos }) => (caminhos ? [{ porta, caminhos }] : []));
   }
 
-  async tela(caminho: string, largura: 'computador' | 'celular'): Promise<Buffer> {
-    return this.visitar(caminho, { largura }, (pagina) => pagina.screenshot());
+  async tela(caminho: string, largura: 'computador' | 'celular', { fiel = false }: OpcoesDaTela = {}): Promise<Buffer> {
+    return this.visitar(caminho, { largura, semCache: fiel }, async (pagina, { status = 200 }) => {
+      if (fiel && status >= 400) throw new Error(`a página respondeu ${status}.`);
+      return pagina.screenshot();
+    });
   }
 
   /** `semEntrar`: como quem acabou de chegar. */
   async ler(caminho: string, { semEntrar = false }: { semEntrar?: boolean } = {}): Promise<PaginaLida> {
-    return this.visitar(caminho, { semEntrar, leitura: true }, lerPagina);
+    return this.visitar(caminho, { semEntrar, leitura: true, semCache: true }, lerPagina);
   }
 
   /** O que o usuário de demonstração com esta posição vê na página inicial, depois de entrar. */
@@ -154,7 +161,7 @@ export class CapturaDoNavegador implements Captura {
     const contexto = (this.comLogin ??= await this.novoContexto(navegador));
     const pagina = await contexto.newPage();
     try {
-      if (visita.leitura) await semCache(contexto, pagina);
+      if (visita.semCache) await semCache(contexto, pagina);
       return await this.irPara(pagina, endereco, visita, usar, demonstracao, jaEntrou);
     } finally {
       await pagina.close();

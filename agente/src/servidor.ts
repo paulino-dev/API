@@ -2,16 +2,23 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
 import type { DesfechoDoPreparo } from './entrega.ts';
-import type { Anotacao, Evento } from './protocolo.ts';
+import type { Momento } from './imagens.ts';
+import { lerPontosDoPedido, LIMITES_DOS_PONTOS } from './pontos.ts';
+import type { Anotacao, Evento, OperacaoDePonto, PontosDoPedido } from './protocolo.ts';
+
+/** O que pode vir com um pedido. `autor`: quem o escreveu, se não foi quem abriu a sala. */
+export interface ExtrasDoPedido { pontos?: PontosDoPedido; autor?: string }
 
 export interface ConversaDoServico {
-  pedir(texto: string, saldoUsd: number): 'aceito' | 'ocupado' | 'teto';
+  pedir(texto: string, saldoUsd: number, extras?: ExtrasDoPedido): 'aceito' | 'ocupado' | 'teto';
   interromper(): void;
   assinar(desde: number, receber: (evento: Evento) => void): () => void; // entrega antes os guardados com n > desde
 }
 
 export interface OpcoesDoServidor {
   anotacoes?: (desde: number) => Anotacao[]; // as primeiras com n > desde
+  pontos?: (desde: number) => OperacaoDePonto[]; // só numa sala, como a seguinte; as primeiras com n > desde
+  imagem?: (mudanca: number, tela: number, momento: Momento) => Buffer | undefined; // em PNG; `tela`: a posição, a partir de 0
   desfecho?: () => DesfechoDoPreparo | null; // só no preparo: como terminou o último pedido
   limiteDoTexto?: number; // de um pedido, em caracteres
   intervaloDaLinhaVaziaMs?: number;
@@ -25,6 +32,8 @@ export const PORTA_DO_AGENTE = 5190;
 const INTERVALO_DA_LINHA_VAZIA_MS = 15_000; // mantém a conexão aberta quando não há eventos
 const LIMITE_DO_PENDENTE = 1024 * 1024;
 const LIMITE_DO_CORPO = 64 * 1024;
+const LIMITE_DO_PEDIDO = 512 * 1024; // com a lista de pontos
+const LIMITE_DO_AUTOR = 200;
 const LIMITE_DO_TEXTO = 8000; // milhares inteiros, como a mensagem o diz
 
 const RECUSAS = {
@@ -35,11 +44,13 @@ const RECUSAS = {
 /** Só a plataforma fala com este HTTP. Quem escolhe o endereço e escuta é quem chama. */
 export function criarServidorDoAgente(conversa: ConversaDoServico, token: string, opcoes: OpcoesDoServidor = {}): Server {
   const intervalo = opcoes.intervaloDaLinhaVaziaMs ?? INTERVALO_DA_LINHA_VAZIA_MS;
-  const { desfecho, limiteDoTexto = LIMITE_DO_TEXTO } = opcoes;
+  const { desfecho, pontos, imagem, limiteDoTexto = LIMITE_DO_TEXTO } = opcoes;
   const rotas: Rotas = {
     ...(desfecho && { '/desfecho': { metodo: 'GET', atender: (_req, res) => entregarJson(res, desfecho()) } }),
     '/eventos': { metodo: 'GET', atender: (_req, res, consulta) => transmitir(res, consulta.get('desde') ?? '0') },
-    '/anotacoes': { metodo: 'GET', atender: (_req, res, consulta) => entregarAnotacoes(res, consulta.get('desde') ?? '0') },
+    '/anotacoes': { metodo: 'GET', atender: (_req, res, consulta) => entregarDesde(res, consulta, opcoes.anotacoes ?? (() => [])) },
+    ...(pontos && { '/pontos': { metodo: 'GET', atender: (_req, res, consulta) => entregarDesde(res, consulta, pontos) } }),
+    ...(imagem && { '/imagens': { metodo: 'GET', atender: (_req, res, consulta) => entregarImagem(res, consulta, imagem) } }),
     '/pedidos': { metodo: 'POST', atender: receberPedido },
     '/interromper': {
       metodo: 'POST',
@@ -51,14 +62,19 @@ export function criarServidorDoAgente(conversa: ConversaDoServico, token: string
   };
 
   async function receberPedido(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const corpo = await lerCorpo(req);
+    const corpo = await lerCorpo(req, LIMITE_DO_PEDIDO);
     if (corpo === undefined) return recusar(res, 413, 'O pedido é grande demais.');
-    const { texto, saldoUsd } = lerCampos(corpo);
+    const { texto, saldoUsd, pontos: lista, autor } = lerCampos(corpo);
     if (typeof texto !== 'string' || !texto.trim() || texto.length > limiteDoTexto) {
       return recusar(res, 400, `Envie um texto de 1 a ${limiteDoTexto / 1000}.000 caracteres.`);
     }
     if (typeof saldoUsd !== 'number' || !Number.isFinite(saldoUsd)) return recusar(res, 400, 'Envie o saldo da sala.');
-    const resultado = conversa.pedir(texto, saldoUsd);
+    const pontosDoPedido = lista === undefined ? undefined : lerPontosDoPedido(lista);
+    if (lista !== undefined && !pontosDoPedido) return recusar(res, 400, 'A lista de pontos não tem a forma esperada.');
+    if (autor !== undefined && (typeof autor !== 'string' || !autor.trim() || autor.length > LIMITE_DO_AUTOR)) {
+      return recusar(res, 400, 'O nome de quem escreveu o pedido é inválido.');
+    }
+    const resultado = conversa.pedir(texto, saldoUsd, { ...(pontosDoPedido && { pontos: pontosDoPedido }), ...(autor !== undefined && { autor }) });
     if (resultado !== 'aceito') {
       const [status, erro] = RECUSAS[resultado];
       return recusar(res, status, erro);
@@ -66,9 +82,21 @@ export function criarServidorDoAgente(conversa: ConversaDoServico, token: string
     res.writeHead(202).end();
   }
 
-  function entregarAnotacoes(res: ServerResponse, desde: string): void {
+  function entregarDesde(res: ServerResponse, consulta: URLSearchParams, ler: (desde: number) => unknown[]): void {
+    const desde = consulta.get('desde') ?? '0';
     if (!eNumeroDeOrdem(desde)) return recusar(res, 400, DESDE_INVALIDO);
-    entregarJson(res, opcoes.anotacoes?.(Number(desde)) ?? []);
+    entregarJson(res, ler(Number(desde)));
+  }
+
+  function entregarImagem(res: ServerResponse, consulta: URLSearchParams, ler: NonNullable<typeof imagem>): void {
+    const [mudanca = '', tela = '', momento] = ['mudanca', 'tela', 'momento'].map((nome) => consulta.get(nome) ?? '');
+    const certa = eNumeroDeOrdem(mudanca) && Number(mudanca) > 0 && eNumeroDeOrdem(tela) && Number(tela) < LIMITES_DOS_PONTOS.telas;
+    if (!certa || (momento !== 'antes' && momento !== 'depois')) {
+      return recusar(res, 400, 'Informe `mudanca`, a partir de 1, `tela`, a posição dela a partir de 0, e `momento`, "antes" ou "depois".');
+    }
+    const png = ler(Number(mudanca), Number(tela), momento);
+    if (!png) return recusar(res, 404, 'Não há essa imagem.');
+    res.writeHead(200, { 'content-type': 'image/png', 'content-length': png.length, 'cache-control': 'no-store' }).end(png);
   }
 
   function entregarJson(res: ServerResponse, dados: unknown): void {
@@ -161,14 +189,14 @@ export function recusar(res: ServerResponse, status: number, erro: string, cabec
 }
 
 /** Devolve `undefined` se passar do limite; lê até o fim mesmo assim, para o cliente receber a resposta. */
-export async function lerCorpo(req: IncomingMessage): Promise<string | undefined> {
+export async function lerCorpo(req: IncomingMessage, limite = LIMITE_DO_CORPO): Promise<string | undefined> {
   const partes: Buffer[] = [];
   let tamanho = 0;
   for await (const parte of req as AsyncIterable<Buffer>) {
     tamanho += parte.length;
-    if (tamanho <= LIMITE_DO_CORPO) partes.push(parte);
+    if (tamanho <= limite) partes.push(parte);
   }
-  return tamanho > LIMITE_DO_CORPO ? undefined : Buffer.concat(partes).toString();
+  return tamanho > limite ? undefined : Buffer.concat(partes).toString();
 }
 
 export function lerCampos(corpo: string): Record<string, unknown> {

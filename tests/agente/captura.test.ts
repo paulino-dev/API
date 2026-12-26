@@ -208,6 +208,22 @@ it('sem processos de apoio, nenhum pedido é desviado', async () => {
   expect(navegador.desviar).toBeUndefined();
 });
 
+describe('imagem de uma mudança', () => {
+  it('é recusada se a página responde com erro, como a de uma tela que ainda não existe', async () => {
+    navegador.status = 404;
+    await expect(criar().tela('/nova', 'computador', { fiel: true })).rejects.toThrow(/404/);
+    expect(await criar().tela('/nova', 'computador')).toEqual(Buffer.from('png')); // a que o agente pede mostra o erro
+  });
+
+  it('não usa o que o navegador guardou da versão anterior', async () => {
+    const captura = criar();
+    await captura.tela('/clientes', 'computador');
+    expect(navegador.comandos).toEqual([]);
+    expect(await captura.tela('/clientes', 'computador', { fiel: true })).toEqual(Buffer.from('png'));
+    expect(navegador.comandos).toContain('Network.setCacheDisabled');
+  });
+});
+
 describe('leitura da página, para a prova', () => {
   it('sem entrar, lê o que vê quem acabou de chegar', async () => {
     navegador.status = 404;

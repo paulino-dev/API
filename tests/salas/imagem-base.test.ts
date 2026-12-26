@@ -523,7 +523,7 @@ describe('COMANDO_DE_ATUALIZACAO, com git de verdade', () => {
       executar: (comando, opcoes) => (/^(sudo )?systemctl/.test(comando) ? Promise.resolve({ codigo: 0, saida: 'active' }) : executarNoShell(comando, opcoes)),
     }, { acomodacaoMs: 0, intervaloMs: 1 });
     writeFileSync(join(sala.rascunho, 'novo.txt'), 'x');
-    expect(await publicador.publicar('Novo')).toEqual({ situacao: 'publicada' });
+    expect(await publicador.publicar('Novo')).toMatchObject({ situacao: 'publicada' });
     expect(await publicador.desfazer()).toBe('desfeita');
     expect(await publicador.desfazer()).toBe('nada-a-desfazer');
     expect(readFileSync(join(sala.projeto, 'porta.txt'), 'utf8')).toBe('8000\n');

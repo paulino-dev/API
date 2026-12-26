@@ -20,7 +20,10 @@ class ConversaFalsa implements ConversaDoServico {
   desdes: number[] = [];
   assinantes = new Set<(evento: Evento) => void>();
 
-  pedir(texto: string, saldoUsd: number) {
+  extras: unknown[] = [];
+
+  pedir(texto: string, saldoUsd: number, extras?: unknown) {
+    this.extras.push(extras);
     this.pedidos.push(texto);
     this.saldos.push(saldoUsd);
     return this.resposta;
@@ -87,7 +90,8 @@ describe('serviço do agente', () => {
   });
 
   it.each([
-    ['GET', '/saude'], ['GET', '/eventos'], ['POST', '/pedidos'], ['POST', '/interromper'], ['GET', '/anotacoes'], ['GET', '/nada'],
+    ['GET', '/saude'], ['GET', '/eventos'], ['POST', '/pedidos'], ['POST', '/interromper'], ['GET', '/anotacoes'], ['GET', '/pontos'],
+    ['GET', '/imagens?mudanca=1&tela=0&momento=antes'], ['GET', '/nada'],
   ])('exige o token em %s %s', async (method, caminho) => {
     const { url, conversa } = await subir();
     const corpo = method === 'POST' ? JSON.stringify({ texto: 'oi' }) : undefined;
@@ -116,6 +120,42 @@ describe('serviço do agente', () => {
     expect(desdes).toEqual([2, 0]);
     for (const desde of ['-1', 'x', '1.5', '99999999999999999999']) expect((await pedir(`/anotacoes?desde=${desde}`)).status).toBe(400);
     expect((await pedir('/anotacoes', { method: 'POST' })).status).toBe(405);
+  });
+
+  it('entrega as operações dos pontos posteriores a `desde`; no preparo, que não as tem, a rota não existe', async () => {
+    expect((await (await subir()).pedir('/pontos')).status).toBe(404);
+    const desdes: number[] = [];
+    const operacoes = [{ n: 3, tipo: 'remover' as const, numero: 1 }];
+    const { pedir, url } = await subir({ pontos: (desde) => (desdes.push(desde), operacoes) });
+    expect((await fetch(`${url}/pontos?desde=0`)).status).toBe(401);
+    expect(desdes).toEqual([]);
+    const res = await pedir('/pontos?desde=2');
+    expect([res.status, await res.json()]).toEqual([200, operacoes]);
+    await pedir('/pontos');
+    expect(desdes).toEqual([2, 0]);
+    for (const desde of ['-1', 'x', '1.5', '']) expect((await pedir(`/pontos?desde=${desde}`)).status).toBe(400);
+    expect((await pedir('/pontos', { method: 'POST' })).status).toBe(405);
+  });
+
+  it('entrega a imagem pedida, ou 404', async () => {
+    expect((await (await subir()).pedir('/imagens?mudanca=1&tela=0&momento=antes')).status).toBe(404);
+    const pedidas: unknown[] = [];
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 255]);
+    const { pedir, url } = await subir({ imagem: (...qual) => (pedidas.push(qual), qual[0] === 12 ? png : undefined) });
+    const certa = '/imagens?mudanca=12&tela=2&momento=depois';
+    expect((await fetch(url + certa)).status).toBe(401);
+    expect(pedidas).toEqual([]);
+    const res = await pedir(certa);
+    expect([res.status, res.headers.get('content-type')]).toEqual([200, 'image/png']);
+    expect(Buffer.from(await res.arrayBuffer())).toEqual(png);
+    expect((await pedir('/imagens?mudanca=1&tela=0&momento=antes')).status).toBe(404);
+    expect(pedidas).toEqual([[12, 2, 'depois'], [1, 0, 'antes']]);
+    for (const consulta of ['', 'mudanca=0&tela=0&momento=antes', 'mudanca=../1&tela=0&momento=antes', 'mudanca=1&momento=antes',
+      'mudanca=1&tela=3&momento=antes', 'mudanca=1&tela=-1&momento=antes', 'mudanca=1&tela=0', 'mudanca=1&tela=0&momento=durante']) {
+      expect((await pedir(`/imagens?${consulta}`)).status).toBe(400);
+    }
+    expect(pedidas).toHaveLength(2);
+    expect((await pedir(certa, { method: 'POST' })).status).toBe(405);
   });
 
   it('entrega o desfecho só no preparo, e só com o token; antes de haver um, é nulo', async () => {
@@ -189,15 +229,38 @@ describe('serviço do agente', () => {
       expect(conversa.pedidos).toEqual([]);
     });
 
+    it('leva a lista de pontos e quem escreveu, se vierem', async () => {
+      const { enviar, conversa } = await subir();
+      const pontos = {
+        lista: [{ numero: 1, situacao: 'enviado', titulo: 't', descricao: 'd', frase: 'f', mudancas: [1] }], proximo: 2,
+      };
+      expect((await enviar(JSON.stringify({ texto: 'oi', saldoUsd: 1, pontos, autor: 'Bia' }))).status).toBe(202);
+      expect((await enviar(JSON.stringify({ texto: 'oi', saldoUsd: 1 }))).status).toBe(202);
+      expect(conversa.extras).toEqual([{ pontos, autor: 'Bia' }, {}]);
+    });
+
+    it.each([['pontos', { lista: 'x', proximo: 1 }], ['pontos', null], ['autor', ''], ['autor', 7], ['autor', 'a'.repeat(201)]])(
+      'recusa com 400 %s sem forma: %j', async (campo, valor) => {
+        const { enviar, conversa } = await subir();
+        expect((await enviar(JSON.stringify({ texto: 'oi', saldoUsd: 1, [campo]: valor }))).status).toBe(400);
+        expect(conversa.pedidos).toEqual([]);
+      });
+
     it('aceita texto de 8.000 caracteres', async () => {
       const { enviar, conversa } = await subir();
       expect((await enviar(JSON.stringify({ texto: 'ç'.repeat(8000), saldoUsd: 1 }))).status).toBe(202);
       expect(conversa.pedidos).toEqual(['ç'.repeat(8000)]);
     });
 
-    it('recusa com 413 corpo acima de 64 KB', async () => {
+    it('recusa com 413 corpo acima de 512 KB, e aceita um até isso', async () => {
       const { enviar, conversa } = await subir();
-      const res = await enviar(JSON.stringify({ texto: 'oi', saldoUsd: 1, sobra: 'a'.repeat(64 * 1024) }));
+      const comSobra = (bytes: number) => {
+        const vazio = JSON.stringify({ texto: 'oi', saldoUsd: 1, sobra: '' });
+        return vazio.replace('""', `"${'a'.repeat(bytes - vazio.length)}"`);
+      };
+      expect((await enviar(comSobra(512 * 1024))).status).toBe(202);
+      conversa.pedidos = [];
+      const res = await enviar(comSobra(512 * 1024 + 1));
       expect(res.status).toBe(413);
       expect(await res.json()).toEqual({ erro: expect.any(String) });
       expect(conversa.pedidos).toEqual([]);

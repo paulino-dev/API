@@ -1,7 +1,8 @@
 import type { McpSdkServerConfigWithInstance, Query, query, SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Aviso } from './ferramentas.ts';
 import { TextoParcial } from './parcial.ts';
-import type { Atividade, Evento } from './protocolo.ts';
+import type { PedidoDaSala } from './pontos.ts';
+import type { Atividade, Evento, PontosDoPedido } from './protocolo.ts';
 import type { Publicador } from './publicacao.ts';
 import { RegistroDaConversa, type NovoEvento } from './registro.ts';
 import {
@@ -9,7 +10,7 @@ import {
   type Desfecho,
 } from './sdk.ts';
 import { criarFiltro } from './segredos.ts';
-import type { ConversaDoServico } from './servidor.ts';
+import type { ConversaDoServico, ExtrasDoPedido } from './servidor.ts';
 
 export interface OpcoesDaConversa {
   consultar: typeof query;
@@ -20,7 +21,9 @@ export interface OpcoesDaConversa {
   pastaDeEstado: string;
   instrucoes: string;
   pastaDeTrabalho?: string; // sem ela, a do rascunho
-  aoPedir?: () => void; // um pedido foi aceito e guardado, e ainda não começou; se lançar, ele termina como falho
+  // Um pedido foi aceito e guardado, e ainda não começou; se lançar, ele termina como falho. `pontos`: a lista que veio com ele.
+  aoPedir?: (pontos?: PontosDoPedido) => void;
+  aoParar?: () => void; // o pedido em andamento foi interrompido, ou o serviço vai encerrar
   ambiente: Record<string, string>; // o processo do SDK só recebe isto
   segredos: string[]; // nunca aparecem em evento nem no log
 }
@@ -88,11 +91,11 @@ export class Conversa implements ConversaDoServico {
     return conversa;
   }
 
-  pedir(texto: string, saldoUsd: number): 'aceito' | 'ocupado' | 'teto' {
+  pedir(texto: string, saldoUsd: number, { pontos, autor }: ExtrasDoPedido = {}): 'aceito' | 'ocupado' | 'teto' {
     if (this.atual || this.encerrando) return 'ocupado';
     if (saldoUsd < MENOR_ORCAMENTO_USD) return 'teto';
     // Sem conseguir gravar, lança: melhor recusar agora do que perder o pedido numa queda.
-    this.emitir(this.registro.acrescentar({ tipo: 'pedido', texto: this.limpar(texto) }, { obrigatorio: true }));
+    this.emitir(this.registro.acrescentar({ tipo: 'pedido', texto: this.limpar(texto), ...(autor && { autor: this.limpar(autor) }) }, { obrigatorio: true }));
     const pedido: Pedido = {
       saldoUsd,
       custoAntesUsd: this.registro.estado.custoDaSalaUsd,
@@ -103,7 +106,7 @@ export class Conversa implements ConversaDoServico {
       }),
     };
     this.atual = pedido;
-    this.trabalho = this.atender(pedido, texto)
+    this.trabalho = this.atender(pedido, texto, pontos)
       .catch((erro: unknown) => this.registrarFalha('Falha ao terminar o pedido', erro))
       .finally(() => {
         if (this.atual === pedido) this.atual = undefined; // já pode ser o pedido seguinte
@@ -122,6 +125,7 @@ export class Conversa implements ConversaDoServico {
     const pedido = this.atual;
     if (!pedido || pedido.interrompido) return;
     pedido.interrompido = true;
+    this.opcoes.aoParar?.();
     const { consulta } = pedido;
     if (!consulta) return;
     consulta.interrupt().catch((erro: unknown) => {
@@ -147,12 +151,18 @@ export class Conversa implements ConversaDoServico {
     return () => void this.assinantes.delete(entregar);
   }
 
+  /** Do mais antigo ao mais novo, como foram guardados. */
+  get pedidos(): readonly PedidoDaSala[] {
+    return this.registro.eventos.filter((evento) => evento.tipo === 'pedido');
+  }
+
   /** Chamado pelas ferramentas. */
   avisar(aviso: Aviso): void {
     if (typeof aviso === 'object') {
       if ('entrar' in aviso) this.emitir({ tipo: 'entrar', perfil: aviso.entrar });
       else if (this.atual) this.atual.voltou = aviso.voltou;
     } else if (aviso === 'publicada' || aviso === 'desfeita') this.guardar({ tipo: aviso });
+    else if (aviso === 'pontos') this.emitir({ tipo: 'pontos' });
     else this.mudarAtividade(aviso);
   }
 
@@ -163,9 +173,9 @@ export class Conversa implements ConversaDoServico {
     await this.trabalho;
   }
 
-  private async atender(pedido: Pedido, texto: string): Promise<void> {
+  private async atender(pedido: Pedido, texto: string, pontos?: PontosDoPedido): Promise<void> {
     const inicio = performance.now();
-    const avisado = this.avisarDoPedido();
+    const avisado = this.avisarDoPedido(pontos);
     this.mudarAtividade('pensando');
 
     // Sobre o rascunho de um pedido que não terminou, o modelo publicaria o que foi interrompido.
@@ -192,9 +202,9 @@ export class Conversa implements ConversaDoServico {
     });
   }
 
-  private avisarDoPedido(): boolean {
+  private avisarDoPedido(pontos?: PontosDoPedido): boolean {
     try {
-      this.opcoes.aoPedir?.();
+      this.opcoes.aoPedir?.(pontos);
       return true;
     } catch (erro) {
       this.registrarFalha('Falha ao começar o pedido', erro);
