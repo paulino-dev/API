@@ -221,33 +221,33 @@ export async function construirImagemBase(
     await incus.remover(nome);
   }
 
-  aoAvancar(`criando a VM a partir de ${receita.imagemBase}`);
+  aoAvancar('criando a máquina de teste');
   await incus.lancarVm(receita.imagemBase, nome, { [CHAVE_DA_IMAGEM]: versao }, { semSePassarPorOutra: true });
-  aoAvancar('aguardando o agente da VM');
+  aoAvancar('esperando a máquina de teste ligar');
   await incus.aguardarAgente(nome, LIMITE_DO_AGENTE_MS);
 
   for (const [indice, comando] of PREPARO_COMUM.entries()) {
-    aoAvancar(`preparando a VM, ${indice + 1} de ${PREPARO_COMUM.length}`);
+    aoAvancar(`preparando a máquina de teste, ${indice + 1} de ${PREPARO_COMUM.length}`);
     await incus.executarComSucesso(nome, comando);
   }
   for (const [indice, comando] of receita.preparo.entries()) {
-    aoAvancar(`executando o preparo ${indice + 1} de ${receita.preparo.length}`);
+    aoAvancar(`instalando o que a aplicação precisa, ${indice + 1} de ${receita.preparo.length}`);
     await incus.executarComSucesso(nome, comando);
   }
 
   await prepararCodigo(incus, nome, receita, () => obterCodigoOuDesistir(obterCodigo, desistir), aoAvancar, segredos, senhas);
   await prepararAgente(incus, nome, empacotarAgente, aoAvancar);
 
-  aoAvancar('configurando o registro da VM');
+  aoAvancar('configurando o registro da máquina de teste');
   await incus.executarComSucesso(nome, REGISTRO_EM_MEMORIA);
-  aoAvancar('limpando a VM');
+  aoAvancar('limpando a máquina de teste');
   await incus.executarComSucesso(nome, LIMPEZA);
-  aoAvancar('parando a VM');
+  aoAvancar('desligando a máquina de teste');
   await desligar(incus, nome);
   await incus.voltarAPlacaDoPerfil(nome); // antes do snapshot, de que saem as salas
-  aoAvancar('criando o snapshot');
+  aoAvancar('guardando a versão nova');
   await incus.criarSnapshot(nome, SNAPSHOT_PRONTO);
-  aoAvancar('imagem construída');
+  aoAvancar('versão nova montada');
   return versao;
 }
 
@@ -322,13 +322,13 @@ async function prepararCodigo(
     await incus.executarComSucesso(nome, COMANDO_DO_AJUSTE, comoSala).catch((erro: unknown) => { throw explicarAjuste(erro); });
     await incus.executarComSucesso(nome, `rm -f ${AJUSTE_NA_VM}`);
   }
-  aoAvancar('criando o rascunho');
+  aoAvancar('guardando o ponto de partida do código');
   await criarRascunho(incus, nome);
   if (receita.aquecimento.length === 0) return;
-  aoAvancar('enviando o ambiente da aplicação');
+  aoAvancar('enviando as configurações da aplicação');
   await enviarAmbienteDaAplicacao(incus, nome, receita, segredos, senhas);
   for (const [indice, comando] of receita.aquecimento.entries()) {
-    aoAvancar(`aquecendo ${indice + 1} de ${receita.aquecimento.length}`);
+    aoAvancar(`adiantando o que a aplicação faz ao ligar, ${indice + 1} de ${receita.aquecimento.length}`);
     await incus.executarComSucesso(nome, comando, { ...comoSala, arquivoDeAmbiente: ambienteDaMontagem(senhas) });
   }
   await incus.executarComSucesso(nome, `rm -f ${[...new Set([AMBIENTE_DA_APLICACAO, ambienteDaMontagem(senhas)])].join(' ')}`); // cada sala recebe o dela

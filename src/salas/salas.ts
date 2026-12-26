@@ -690,12 +690,12 @@ export class Salas {
     const inicio = ++this.relogio;
     const panorama = await this.consultar();
     if (panorama.ocupantes.includes(vagaDoPreparo(projetoId))) {
-      return { motivo: 'esperando sair a VM de um preparo anterior deste projeto', soDesteProjeto: true };
+      return { motivo: 'esperando a plataforma apagar a máquina de teste do preparo anterior deste projeto', soDesteProjeto: true };
     }
     const sobras = panorama.ocupantes.filter(eVagaDePreparo).map((ocupante) => ocupante.slice(vagaDoPreparo('').length));
     let reservou: boolean | FaltaDeVaga = {
       motivo: 'esperando uma vaga entre as salas ativas' +
-        (sobras.length > 0 ? `: sobrou a VM de um preparo de ${sobras.join(', ')}, que a plataforma está tentando apagar` : ''),
+        (sobras.length > 0 ? `: sobrou a máquina de teste de um preparo de ${sobras.join(', ')}, que a plataforma está tentando apagar` : ''),
     };
     await this.comTrava(async (banco) => {
       if (await this.haVaga(banco, panorama, inicio)) reservou = await gravar(banco);

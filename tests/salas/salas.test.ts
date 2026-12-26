@@ -311,7 +311,7 @@ describe('capacidade', () => {
       expect(await montar(gerente, { ativas: 2 }).salas.reservarPreparo('demo', comecar('0000000f'))).toBe(true);
       await banco.consultar(`UPDATE preparos SET estado = 'na-fila'`);
       gerente.ocupantesSemSala = ['preparo:demo'];
-      expect(await montar(gerente, { ativas: 3 }).salas.reservarPreparo('demo', comecar('0000000f'))).toEqual({ motivo: expect.stringMatching(/sair a VM.*deste projeto/), soDesteProjeto: true });
+      expect(await montar(gerente, { ativas: 3 }).salas.reservarPreparo('demo', comecar('0000000f'))).toEqual({ motivo: expect.stringMatching(/máquina de teste.*deste projeto/), soDesteProjeto: true });
       gerente.ocupantesSemSala = [];
       expect(await montar(gerente, { ativas: 1 }).salas.reservarPreparo('demo', comecar('0000000f'))).toBe(true);
     });

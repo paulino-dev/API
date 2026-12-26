@@ -1,4 +1,4 @@
-import { montarPreparo, preparando } from './admin-preparo.js';
+import { limitesDoPreparo, montarPreparo, preparando } from './admin-preparo.js';
 import { dataEHora, emDolares, ultimoUso } from './inicio-estado.js';
 
 // O que a administração mostra, sem tocar na página. Cada lista vira itens com a mesma forma:
@@ -29,12 +29,13 @@ export const ITEM = { textos: [], linhas: [], avisos: [], comando: '', motivo: '
 export const juntos = (partes) => partes.filter(Boolean).join(' · ');
 
 /** `cancelados`: os preparos cancelados por esta página. */
-export function montarProjetos({ projetos }, cancelados) {
+export function montarProjetos({ projetos, opcoes }, cancelados) {
+  const limites = limitesDoPreparo(opcoes);
   return projetos.map((projeto) => {
     const { id, nome, repositorio, branch, modelo, tetoPorSalaUsd, ativo, chaves, gastoUsd, permissaoDoGithub } = projeto;
     const semImagem = ativo && projeto.imagemBase === 'ausente';
     const podeConstruir = semImagem && !preparando(projeto) && Boolean(projeto.receita || projeto.receitaEmUso);
-    const preparo = montarPreparo(projeto, cancelados);
+    const preparo = montarPreparo(projeto, limites, cancelados);
     return {
       ...ITEM, id,
       estado: ativo && !semImagem ? 'ativo' : 'inativo',

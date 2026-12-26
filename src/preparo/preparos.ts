@@ -192,10 +192,10 @@ export class Preparos {
     this.prazos = { ...PRAZOS, ...d.prazos };
   }
 
-  /** Os de quem não tem os próprios. */
-  get limites(): { tetoUsd: number; horas: number } {
+  /** Para a tela. O teto é o de quem não tem o próprio. */
+  get limites(): { tetoUsd: number; horas: number; provas: number } {
     const { tetoUsd, horas } = this.d.limites;
-    return { tetoUsd, horas };
+    return { tetoUsd, horas, provas: MAXIMO_DE_PROVAS };
   }
 
   /** O que ainda não terminou é o mesmo pedido: dois não se somam. Lança `ErroDePreparo` se o projeto não puder ser preparado. */
@@ -219,17 +219,27 @@ export class Preparos {
     return { id: ativo.id };
   }
 
-  /** Volta ao fim da fila, e a conversa continua de onde parou. A resposta recusada não é guardada nem registrada. */
-  async responder(projetoId: string, texto: string): Promise<void> {
+  /**
+   * Volta ao fim da fila, e a conversa continua de onde parou. `preparo` e `pergunta`: os que a pessoa tinha na tela, que podem já
+   * não ser os de agora. A resposta recusada não é guardada nem registrada.
+   */
+  async responder(projetoId: string, { preparo, pergunta, texto }: Record<string, unknown>): Promise<void> {
     const [linha] = await this.lerLinhas(`projeto_id = $1 AND estado = 'aguardando'`, [projetoId]);
     const semPergunta = () => new ErroDePreparo('O preparo deste projeto não está esperando uma resposta.', 409);
     if (!linha) throw semPergunta();
+    if (preparo === undefined || pergunta === undefined) {
+      throw new ErroDePreparo('Esta página é de antes de uma atualização da plataforma. Copie a resposta, recarregue a página e envie de novo.', 409, 'texto');
+    }
+    if (preparo !== linha.id || pergunta !== linha.pergunta) {
+      throw new ErroDePreparo('A pergunta do agente mudou, e nada foi enviado. Copie o que quiser aproveitar, feche e toque em "Responder" de novo.', 409, 'texto');
+    }
     const { segredos } = await this.d.projetos.comSegredos(projetoId);
     const resposta = conferirResposta(texto, segredos);
     this.novos.add(linha.id);
     const [guardada] = await this.d.banco.consultar(
-      `UPDATE preparos SET estado = 'na-fila', na_fila_desde = clock_timestamp(), resposta = $2 WHERE id = $1 AND estado = 'aguardando' RETURNING id`,
-      [linha.id, resposta],
+      `UPDATE preparos SET estado = 'na-fila', na_fila_desde = clock_timestamp(), resposta = $2
+       WHERE id = $1 AND estado = 'aguardando' AND pergunta = $3 RETURNING id`,
+      [linha.id, resposta, linha.pergunta],
     );
     if (!guardada) throw semPergunta();
     this.acordar();
@@ -429,11 +439,11 @@ export class Preparos {
       this.atual!.comVaga = false;
       this.limparEmSegundoPlano(); // a VM anterior deste projeto pode ser o que falta sair, e a limpeza pula a de quem tem vaga
       [ocupado] = ocupado === undefined ? await this.d.trocas.emAndamento(this.d.banco) : [ocupado];
-      this.andamentos.set(id, ocupado !== undefined ? `esperando o \`npm run imagem-base\` de ${ocupado} terminar`
+      this.andamentos.set(id, ocupado !== undefined ? `esperando terminar uma atualização de ${ocupado} feita pelo servidor`
         : reservou ? reservou.motivo : 'esperando uma vaga entre as salas ativas');
       return ocupado === undefined && reservou && reservou.soDesteProjeto ? 'espera-a-propria-vm' : 'espera-a-vaga';
     } catch (erro) {
-      this.andamentos.set(id, erro instanceof ErroDeConsulta ? 'esperando o Incus responder' : 'a vaga não pôde ser reservada, e a plataforma vai tentar de novo');
+      this.andamentos.set(id, erro instanceof ErroDeConsulta ? 'esperando o servidor das salas responder' : 'a vaga não pôde ser reservada, e a plataforma vai tentar de novo');
       throw erro;
     }
   }
@@ -475,7 +485,7 @@ export class Preparos {
       if (!mesmoRepositorio(linha.repositorio, projeto.repositorio) || linha.branch !== projeto.branch) {
         return { estado: 'nao-conseguiu', motivo: 'O repositório ou a branch do projeto mudou durante a espera. Prepare-o de novo.' };
       }
-      this.avancar(t, 'ligando a VM de novo');
+      this.avancar(t, 'ligando a máquina de teste de novo');
       this.ligarAoAgente(t, await this.d.vm.ligar(projeto.id, linha.id, sinal, { projeto, commit: linha.commit }));
       pedido = pedidoComResposta(linha.pergunta, linha.resposta ?? '');
       await this.gravar(t, { pergunta: null, resposta: null, perguntado_em: null });
@@ -531,18 +541,17 @@ export class Preparos {
   /** Com a VM do agente desligada: ela, a da imagem e a da prova usam a mesma vaga, uma de cada vez. */
   private async provarETrocar(t: Trabalho, entrega: Entrega): Promise<ResultadoDaProva> {
     const { linha, projeto, sinal } = t;
-    this.avancar(t, 'desligando a VM do agente');
-    await this.gravar(t, { estado: 'provando' });
+    this.avancar(t, 'desligando a máquina de teste do agente');
+    await this.gravar(t, { estado: 'provando', provas: ++t.provas });
     await this.desligar(t);
     for (;;) {
       sinal.throwIfAborted();
       try {
         return await this.d.trocas.naVez(projeto.id, async () => {
-          await this.gravar(t, { provas: ++t.provas });
           const prova = await this.d.provar(projeto, entrega, sinal, (mensagem) => this.avancar(t, mensagem));
           sinal.throwIfAborted();
           if (!prova.passou) return prova;
-          this.avancar(t, 'trocando a imagem em uso');
+          this.avancar(t, 'colocando a versão nova em uso');
           await this.gravar(t, { imagem: prova.versao }); // se tudo parar logo depois da troca, é o que diz que ela valeu
           await this.d.trocas.trocar(projeto.id, entrega.receita, prova.versao);
           t.trocou = true;
@@ -550,7 +559,7 @@ export class Preparos {
         });
       } catch (erro) {
         if (!(erro instanceof ErroDePreparoEmAndamento)) throw erro;
-        this.andamentos.set(linha.id, 'esperando outra operação na imagem deste projeto terminar');
+        this.andamentos.set(linha.id, 'esperando terminar outra atualização deste projeto');
         await esperar(this.prazos.filaMs, undefined, { signal: sinal });
       }
     }
@@ -713,7 +722,7 @@ export class Preparos {
   /** Desliga a VM e só então solta a vaga e a fila. Devolve `false` se o cancelamento chegou antes. */
   private async aguardar(t: Trabalho, pergunta: string): Promise<boolean> {
     const limpa = await this.mascarar(t, pergunta, LIMITES.pergunta);
-    this.avancar(t, 'desligando a VM até a resposta chegar');
+    this.avancar(t, 'desligando a máquina de teste até a resposta chegar');
     await this.desligar(t);
     if (t.sinal.aborted) return false;
     await this.gravar(t, { estado: 'aguardando', pergunta: limpa, perguntado_em: new Date(), ...this.tempo(t) });
@@ -742,7 +751,7 @@ export class Preparos {
       estado, motivo: motivo ?? null, aviso: avisos || null, tentativas: JSON.stringify(todas.slice(0, MAXIMO_DE_TENTATIVAS)),
       pergunta: null, resposta: null, perguntado_em: null, terminado_em: new Date(), ...this.tempo(t),
     }, this.parada.signal);
-    this.andamentos.set(id, 'apagando a VM');
+    this.andamentos.set(id, 'apagando a máquina de teste');
     await this.d.vm.remover(projetoId, id).catch((erro: unknown) => {
       console.error('A VM do preparo %s não pôde ser apagada, e a plataforma vai tentar de novo: %s', id, resumirFalha(erro));
     });
@@ -805,7 +814,7 @@ export class Preparos {
   }
 
   private async religar(t: Trabalho): Promise<void> {
-    this.avancar(t, 'ligando a VM do agente de novo');
+    this.avancar(t, 'ligando a máquina de teste do agente de novo');
     this.ligarAoAgente(t, await this.d.vm.ligar(t.projeto.id, t.linha.id, t.sinal));
   }
 

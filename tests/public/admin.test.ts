@@ -31,7 +31,7 @@ const TECNICA = {
 };
 type Resposta = { status?: number; dados?: unknown; texto?: string };
 
-async function abrir(aba: string, mudar: Record<string, any> = {}, respostas: Record<string, Resposta> = {}) {
+async function abrir(aba: string, mudar: Record<string, any> = {}, respostas: Record<string, Resposta> = {}, guardados?: Map<string, string> | null) {
   const dados: Record<string, any> = {
     projetos: [PROJETO], opcoes: { receitas: ['receitas/loja.json', 'receitas/outra.json'], modelos: ['modelo-a', 'modelo-b'] },
     usuarios: [PESSOA], abertas: [SALA], encerradas: [], haMais: false, semIncus: false,
@@ -47,7 +47,7 @@ async function abrir(aba: string, mudar: Record<string, any> = {}, respostas: Re
   const pagina = montarPagina(lerPublico('admin.html'), (caminho, metodo) => {
     const pedido = `${metodo} ${caminho}`;
     return respostas[pedido] ?? fixas[pedido]?.() ?? (/^GET admin\/conhecimento(\?|$)/.test(pedido) ? conhecimento() : undefined) ?? { status: 204 };
-  }, `?aba=${aba}`);
+  }, `?aba=${aba}`, guardados);
   await import('../../public/admin.js');
   await passar();
   const { elemento, pedidos, corpos } = pagina;
@@ -135,8 +135,7 @@ describe('projetos', () => {
     await clicar(botao('Editar'));
     expect([elemento('projeto-github').value, elemento('projeto-github-dica').textContent]).toEqual(['', 'Cadastrada, termina em ab12. Deixe vazio para manter.']);
     expect([elemento('projeto-area-do-id').hidden, elemento('projeto-tetoPorSalaUsd').value]).toEqual([true, '2,5']);
-    expect(elemento('projeto-repositorio-imagem').hidden).toBe(false);
-    expect(lerPublico('admin.html')).toMatch(/id="projeto-repositorio-imagem">[^<]*"Preparar de novo"/);
+    expect([elemento('projeto-repositorio-imagem').hidden, elemento('projeto-repositorio-imagem').textContent]).toEqual([false, expect.stringContaining('"Preparar de novo"')]);
     await enviar('projeto', { nome: 'Loja nova' });
     expect(mudancas()).toEqual([['PATCH admin/projetos/loja', { nome: 'Loja nova' }]]);
   });
@@ -287,7 +286,12 @@ describe('preparo', () => {
   it('antes de cadastrar, diz que o preparo começa sozinho e quanto pode gastar, com o teto digitado', async () => {
     const { elemento, clicar, enviar, mudancas, botao } = await abrir('projetos');
     await clicar(elemento('novo-projeto'));
-    expect([elemento('projeto-preparo').hidden, elemento('projeto-salvar').textContent, elemento('projeto-receita').value]).toEqual([false, 'Cadastrar e preparar', '']);
+    expect([elemento('projeto-preparo').hidden, elemento('projeto-salvar').textContent, elemento('projeto-receita').value]).toEqual([false, 'Cadastrar', '']);
+    for (const chave of ['github', 'anthropic']) {
+      elemento(`projeto-${chave}`).value = 'chave';
+      elemento(`projeto-${chave}`).emitir('input');
+    }
+    expect(elemento('projeto-salvar').textContent).toBe('Cadastrar e preparar');
     expect(elemento('projeto-preparo').textContent).toMatch(/começa sozinho.*US\$ 10,00.*2 horas.*nunca a de produção/);
     elemento('projeto-tetoDoPreparoUsd').value = '3,5';
     elemento('projeto-tetoDoPreparoUsd').emitir('input');
@@ -381,10 +385,74 @@ describe('preparo', () => {
     expect(elemento('resposta-texto').value).toBe('a de vendas');
     delete respostas[caminho];
     await enviar('resposta');
-    expect(mudancas().at(-1)).toEqual([caminho, { texto: 'a de vendas' }]);
+    expect(mudancas().at(-1)).toEqual([caminho, { preparo: 'p1', pergunta: 'Qual <b>loja</b>?', texto: 'a de vendas' }]);
     expect(elemento('resposta').open).toBe(false);
     await clicar(botao('Responder')); // a mesma pergunta, de novo
     expect(elemento('resposta-texto').value).toBe('');
+  });
+
+  it('a sessão que acaba não perde a resposta começada; a recusada como chave nunca é guardada', async () => {
+    const caminho = 'POST admin/projetos/loja/preparo/resposta';
+    const { elemento, botao, clicar, enviar, janela, guardados, respostas } = await abrir('projetos', com(ESPERANDO));
+    const digitar = (texto: string) => {
+      elemento('resposta-texto').value = texto;
+      elemento('resposta-texto').emitir('input');
+    };
+    await clicar(botao('Responder'));
+    digitar('a de vendas');
+    janela.emitir('pagehide');
+    expect([...guardados.values()].join()).toContain('a de vendas');
+    respostas[caminho] = { status: 400, dados: { erro: 'Parece uma chave.', campo: 'texto' } };
+    await enviar('resposta');
+    expect(guardados.size).toBe(0);
+    digitar('a de vendas, sim');
+    janela.emitir('pagehide');
+    expect(guardados.size).toBe(0);
+    delete respostas[caminho];
+    await enviar('resposta');
+    janela.emitir('pagehide');
+    expect(guardados.size).toBe(0);
+  });
+
+  it('ao voltar, a resposta começada está no formulário, e enviá-la a apaga', async () => {
+    const primeira = await abrir('projetos', com(ESPERANDO));
+    await primeira.clicar(primeira.botao('Responder'));
+    primeira.elemento('resposta-texto').value = 'a de vendas';
+    primeira.elemento('resposta-texto').emitir('input');
+    primeira.janela.emitir('pagehide');
+    vi.resetModules();
+    const volta = await abrir('projetos', com(ESPERANDO), {}, primeira.guardados);
+    await volta.clicar(volta.botao('Responder'));
+    expect(volta.elemento('resposta-texto').value).toBe('a de vendas');
+    await volta.enviar('resposta');
+    volta.janela.emitir('pagehide');
+    expect(volta.guardados.size).toBe(0);
+  });
+
+  it('sem acesso ao armazenamento do navegador, a página funciona', async () => {
+    const { elemento, botao, clicar, enviar, janela, mudancas } = await abrir('projetos', com(ESPERANDO), {}, null);
+    await clicar(botao('Responder'));
+    elemento('resposta-texto').value = 'a de vendas';
+    elemento('resposta-texto').emitir('input');
+    janela.emitir('pagehide');
+    await enviar('resposta');
+    expect(mudancas()).toHaveLength(1);
+  });
+
+  it('o foco numa caixa de texto que a atualização tira passa ao título do projeto', async () => {
+    const { linhas, dados, documento } = await abrir('projetos', com(ESPERANDO));
+    const todos = (no: NoFalso): NoFalso[] => [no, ...no.children.flatMap(todos)];
+    todos(linhas()[0]!).find(({ className }) => className === 'citado')!.focus();
+    Object.assign(dados, com({}));
+    await passar(5000);
+    expect(documento.activeElement).toBe(todos(linhas()[0]!).find(({ nome }) => nome === 'h3'));
+  });
+
+  it('cancelar o que nem saiu da fila não fala em parar de gastar', async () => {
+    const { elemento, botao, clicar, confirmar } = await abrir('projetos', com({ estado: 'na-fila', posicaoNaFila: 1, gastoUsd: 0, trabalhadoMs: 0 }));
+    await clicar(botao('Cancelar'));
+    await confirmar();
+    expect(elemento('andamento').textContent).toBe('Cancelado: Loja. Ele saiu da fila.');
   });
 
   it('se a pergunta mudou enquanto se escrevia, a resposta não vai para a outra', async () => {

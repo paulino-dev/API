@@ -165,6 +165,11 @@ const comecar = async (m: ReturnType<typeof montar>, tipo: 'completo' | 'estudo'
   await m.preparos.iniciar();
   return m.preparos.pedir('loja', tipo);
 };
+/** Como a tela: diz também a que pergunta. */
+const responder = async (m: ReturnType<typeof montar>, projetoId: string, texto: string) => {
+  const { id, pergunta } = (await m.preparos.doProjeto(projetoId)) ?? {};
+  return m.preparos.responder(projetoId, { preparo: id, pergunta, texto });
+};
 const promessa = () => Promise.withResolvers<void>();
 
 describe('o caminho feliz', () => {
@@ -250,6 +255,23 @@ describe('os desvios', () => {
     await comecar(m);
     expect(await m.ate('nao-conseguiu')).toMatchObject({ motivo: expect.stringContaining('Falta espaço') });
     expect(m.pedidos).toHaveLength(1);
+  });
+
+  it('a prova já aparece com o número dela enquanto a máquina do agente desliga', async () => {
+    const m = montar([{ desfecho: ENTREGOU }, { desfecho: ENTREGOU }, {}]);
+    m.provas.push(REPROVOU);
+    const vistas: unknown[] = [];
+    const { vm } = depsDe(m);
+    const desligar = vm.desligar.bind(vm);
+    vm.desligar = async (...args) => {
+      const { estado, provas } = (await m.preparos.doProjeto('loja'))!;
+      vistas.push([estado, provas]);
+      return desligar(...args);
+    };
+    await comecar(m);
+    expect((await m.ate('pronto')).provas).toBe(2);
+    expect(vistas.slice(0, 2)).toEqual([['provando', 1], ['provando', 2]]);
+    expect(m.preparos.limites).toEqual({ tetoUsd: 10, horas: 2, provas: 3 });
   });
 
   it('no teto, encerra com o que foi tentado, e não pede mais nada', async () => {
@@ -372,7 +394,7 @@ describe('a espera por resposta', () => {
     expect(await m.preparos.conta(id)).toBeUndefined();
     await m.preparos.pedir('horta', 'completo');
     await m.ate('explorando', 'horta');
-    await m.preparos.responder('loja', 'A de vendas.');
+    await responder(m, 'loja', 'A de vendas.');
     expect(await m.preparos.doProjeto('loja')).toMatchObject({ estado: 'na-fila', posicaoNaFila: 1 });
     await m.preparos.cancelar('horta');
     expect(await m.ate('pronto')).toMatchObject({ id, gastoUsd: 3 });
@@ -388,7 +410,7 @@ describe('a espera por resposta', () => {
     await outra.preparos.iniciar();
     await outra.ate('aguardando');
     expect(outra.vms.size).toBe(1);
-    await outra.preparos.responder('loja', 'A de vendas.');
+    await responder(outra, 'loja', 'A de vendas.');
     expect((await outra.ate('pronto')).gastoUsd).toBe(3);
     expect(outra.passos).not.toContain('criar');
     expect(outra.saldos[0]).toBe(8);
@@ -397,7 +419,7 @@ describe('a espera por resposta', () => {
   it('a resposta que ainda estava na fila quando a plataforma parou é pedida de novo: nada gasta sozinho', async () => {
     const m = await ateAPergunta();
     await m.preparos.parar();
-    await m.preparos.responder('loja', 'A de vendas.');
+    await responder(m, 'loja', 'A de vendas.');
     const outra = montar([], {}, m.vms);
     await outra.preparos.iniciar();
     expect(await outra.ate('aguardando')).toMatchObject({ pergunta: 'Qual das duas aplicações?' });
@@ -416,7 +438,7 @@ describe('a espera por resposta', () => {
     '-----BEGIN RSA PRIVATE KEY-----', 'AKIAABCDEFGHIJKLMNOP', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdef',
   ])('recusa a resposta com formato de chave, sem guardá-la nem registrá-la: %s', async (texto) => {
     const m = await ateAPergunta();
-    const erro = await m.preparos.responder('loja', texto).catch((e: unknown) => e) as Error;
+    const erro = await responder(m, 'loja', texto).catch((e: unknown) => e) as Error;
     expect(erro).toMatchObject({ status: 400, campo: 'texto', message: expect.stringMatching(/segredos de teste/i) });
     expect(erro.message).not.toContain(texto);
     expect(JSON.stringify(await banco.consultar('SELECT * FROM preparos'))).not.toContain(texto);
@@ -427,9 +449,18 @@ describe('a espera por resposta', () => {
   it('recusa a vazia, a longa demais e a de quem não perguntou nada', async () => {
     const m = await ateAPergunta();
     for (const texto of ['', '  ', 'a'.repeat(4001), 'a\0b', 4 as never]) {
-      await expect(m.preparos.responder('loja', texto)).rejects.toMatchObject({ status: 400 });
+      await expect(responder(m, 'loja', texto)).rejects.toMatchObject({ status: 400 });
     }
-    await expect(m.preparos.responder('horta', 'oi')).rejects.toMatchObject({ status: 409 });
+    await expect(responder(m, 'horta', 'oi')).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('a resposta a outra pergunta, a outro preparo ou que não diz a qual é recusada, e nada muda', async () => {
+    const m = await ateAPergunta();
+    const { id, pergunta } = (await m.preparos.doProjeto('loja'))!;
+    for (const aQual of [{ preparo: id, pergunta: 'Outra?' }, { preparo: '00000000', pergunta }, {}]) {
+      await expect(m.preparos.responder('loja', { ...aQual, texto: 'A de vendas.' })).rejects.toMatchObject({ status: 409, campo: 'texto' });
+    }
+    expect(await m.preparos.doProjeto('loja')).toMatchObject({ estado: 'aguardando', pergunta });
   });
 
   it('cancelar na espera apaga a VM', async () => {
@@ -610,7 +641,7 @@ describe('sobras e comandos', () => {
     const m = montar([{ preso: true }]);
     depsDe(m).trocas.emAndamento = async () => ocupados;
     await comecar(m);
-    await vi.waitFor(async () => expect((await m.preparos.doProjeto('loja'))?.andamento).toMatch(new RegExp(`imagem-base.*${projetoId}`)));
+    await vi.waitFor(async () => expect((await m.preparos.doProjeto('loja'))?.andamento).toBe(`esperando terminar uma atualização de ${projetoId} feita pelo servidor`));
     expect(m.passos).not.toContain('criar');
     ocupados = [];
     await m.ate('explorando');
@@ -695,7 +726,7 @@ describe('sobras e comandos', () => {
     vm.desligar = async (...a) => { if (falhas-- > 0) throw new Error('presa'); return desligar(...a); };
     await comecar(m);
     await m.ate('aguardando');
-    await m.preparos.responder('loja', 'A de vendas.');
+    await responder(m, 'loja', 'A de vendas.');
     await vi.waitFor(() => expect(m.pedidos).toHaveLength(2), { timeout: 5000 });
     expect(m.passos).toContain('desligar');
     expect(vms.size).toBe(1);
@@ -727,7 +758,7 @@ describe('sobras e comandos', () => {
     await comecar(m);
     await m.ate('aguardando');
     await vi.waitFor(() => expect([...m.vms.values()]).toEqual([false]));
-    await m.preparos.responder('loja', 'A de vendas.');
+    await responder(m, 'loja', 'A de vendas.');
     await m.ate('explorando');
     await new Promise((resolver) => setTimeout(resolver, 100));
     expect([...m.vms.values()]).toEqual([true]);
@@ -779,7 +810,7 @@ describe('o projeto que muda', () => {
     await m.ate('aguardando');
     await banco.consultar(`UPDATE projetos SET modelo = 'claude-haiku-5-5' WHERE id = 'loja'`);
     const ligar = vi.spyOn(depsDe(m).vm, 'ligar');
-    await m.preparos.responder('loja', 'A de vendas.');
+    await responder(m, 'loja', 'A de vendas.');
     await m.ate('explorando');
     await vi.waitFor(() => expect(m.pedidos).toHaveLength(2));
     expect(ligar.mock.calls[0]![3]!.projeto.modelo).toBe(DADOS.modelo);
@@ -791,7 +822,7 @@ describe('o projeto que muda', () => {
     await comecar(m);
     await m.ate('aguardando');
     await mudar();
-    await m.preparos.responder('loja', 'A de vendas.');
+    await responder(m, 'loja', 'A de vendas.');
     expect((await m.ate('nao-conseguiu')).motivo).toMatch(/mudou durante a espera/);
   });
 });

@@ -21,7 +21,7 @@ describe('projetos', () => {
     id: 'loja', nome: 'Loja', repositorio: 'https://github.com/exemplo/loja.git', branch: 'main', receita: 'receitas/loja.json', modelo: 'claude-opus-5-6',
     tetoPorSalaUsd: 2.5, ativo: true, chaves: { github: '…ab12', anthropic: '…' }, gastoUsd: 12.345, imagemBase: 'pronta', comConhecimento: true,
   };
-  const montar = (campos = {}) => montarProjetos({ projetos: [{ ...projeto, ...campos }] })[0]!;
+  const montar = (campos = {}) => montarProjetos({ opcoes: undefined, projetos: [{ ...projeto, ...campos }] })[0]!;
 
   it('diz o gasto, o teto e as chaves cadastradas', () => {
     const item = montar();

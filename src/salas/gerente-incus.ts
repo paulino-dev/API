@@ -128,11 +128,14 @@ interface Montagem {
 
 class MontagemCancelada extends Error {}
 
+const MEMORIA_DA_IMAGEM_MS = 2 * 60_000; // a conferência dos prazos consulta a cada minuto
+
 export class GerenteIncus implements GerenteDeSalas {
   private readonly incus: ClienteIncus;
   private readonly agora: () => number;
   // Por id. Enquanto existir, vale mais que a configuração da instância.
   private readonly montagens = new Map<string, Montagem>();
+  private readonly imagensVistas = new Map<string, number>(); // quando a imagem pronta de cada projeto foi vista por último
   private faltaRecuperar = false; // o Incus não respondeu na subida
   private readonly emUso = new Map<string, number>(); // as salas cuja VM alguma operação está mudando, e quantas são
   private mudancasDeUso = 0; // quantas vezes uma operação dessas começou ou terminou
@@ -214,7 +217,18 @@ export class GerenteIncus implements GerenteDeSalas {
       if (!ocupantes.includes(id) && (sala.estado !== 'falhou' || instanciaCriada)) ocupantes.push(id);
     }
     if (!this.d.prova) ocupantes.push(...new Set(instancias.flatMap((item) => ocupanteDoPreparo(item) ?? [])));
-    return { salas, ocupantes, imagens: [...new Set(instancias.flatMap((item) => projetoDaImagemPronta(item) ?? []))] };
+    return { salas, ocupantes, imagens: this.imagensDe(instancias) };
+  }
+
+  /** No meio de uma troca, o Incus pode não mostrar a imagem por um instante: a vista há pouco ainda conta. */
+  private imagensDe(instancias: InstanciaIncus[]): string[] {
+    const agora = this.agora();
+    for (const item of instancias) {
+      const projetoId = projetoDaImagemPronta(item);
+      if (projetoId) this.imagensVistas.set(projetoId, agora);
+    }
+    for (const [projetoId, vistaEm] of this.imagensVistas) if (agora - vistaEm > MEMORIA_DA_IMAGEM_MS) this.imagensVistas.delete(projetoId);
+    return [...this.imagensVistas.keys()];
   }
 
   pausar(id: string): Promise<void> {

@@ -1126,6 +1126,19 @@ describe('GerenteIncus: consultar', () => {
     expect(chamadas.filter(([, alvo]) => !alvo!.endsWith('/state'))).toEqual([CONSULTA]);
   });
 
+  it('a imagem que some por um instante, no meio de uma troca, continua constando; a que sumiu de fato, não', async () => {
+    let agora = 1_000_000;
+    const { gerente, instancias } = montar({ agora: () => agora });
+    const imagens = async () => (await gerente.consultar()).imagens;
+    instancias.set('api-base-x', { status: 'Stopped', config: {} });
+    expect(await imagens()).toEqual(['x']);
+    instancias.delete('api-base-x');
+    agora += 90_000;
+    expect(await imagens()).toEqual(['x']);
+    agora += 60_000;
+    expect(await imagens()).toEqual([]);
+  });
+
   /** Uma listagem que já saiu do Incus, com o que havia então, e só chega quando `abrir` é chamada. */
   function comListagemAtrasada(opcoes: Opcoes = {}) {
     const chegada = trava();

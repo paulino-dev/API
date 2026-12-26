@@ -226,15 +226,18 @@ describe('acesso', () => {
       const { pedir } = await subir();
       const pedido = await pedir('POST', 'projetos/demo/preparo', {});
       expect(pedido).toMatchObject({ status: 202, dados: { id: expect.stringMatching(/^[0-9a-f]{8}$/) } });
+      const AQUAL = { preparo: pedido.dados.id, pergunta: 'Qual?' };
       expect((await pedir('POST', 'projetos/demo/preparo', { tipo: 'completo' })).dados).toEqual(pedido.dados);
       expect((await pedir('POST', 'projetos/demo/preparo', { tipo: 'x' })).status).toBe(400);
       expect((await pedir('POST', 'projetos/nada/preparo', {})).status).toBe(404);
-      expect((await pedir('POST', 'projetos/demo/preparo/resposta', { texto: 'oi' })).status).toBe(409);
+      expect((await pedir('POST', 'projetos/demo/preparo/resposta', { ...AQUAL, texto: 'oi' })).status).toBe(409);
       await banco.consultar(`UPDATE preparos SET estado = 'aguardando', pergunta = 'Qual?', perguntado_em = now()`);
       expect((await doProjeto(pedir)).preparo).toMatchObject({ estado: 'aguardando', pergunta: 'Qual?', venceEm: expect.any(String) });
-      const recusada = await pedir('POST', 'projetos/demo/preparo/resposta', { texto: CHAVES.anthropic });
+      const recusada = await pedir('POST', 'projetos/demo/preparo/resposta', { ...AQUAL, texto: CHAVES.anthropic });
       expect(recusada).toMatchObject({ status: 400, dados: { campo: 'texto', erro: expect.stringContaining('Segredos de teste') } });
-      expect((await pedir('POST', 'projetos/demo/preparo/resposta', { texto: 'A de vendas.' })).status).toBe(204);
+      expect(await pedir('POST', 'projetos/demo/preparo/resposta', { ...AQUAL, pergunta: 'E o banco?', texto: 'A de vendas.' })).toMatchObject({ status: 409, dados: { campo: 'texto', erro: expect.stringContaining('mudou') } });
+      expect(await pedir('POST', 'projetos/demo/preparo/resposta', { texto: 'A de vendas.' })).toMatchObject({ status: 409, dados: { erro: expect.stringContaining('recarregue') } });
+      expect((await pedir('POST', 'projetos/demo/preparo/resposta', { ...AQUAL, texto: 'A de vendas.' })).status).toBe(204);
       expect((await doProjeto(pedir)).preparo).toMatchObject({ estado: 'na-fila' });
       expect(JSON.stringify((await doProjeto(pedir)).preparo)).not.toContain('A de vendas.');
       expect((await pedir('POST', 'projetos/demo/preparo/cancelar', {})).status).toBe(204);
@@ -311,7 +314,7 @@ describe('projetos', () => {
     });
     expect(lista.dados.opcoes).toEqual({
       receitas: ['receitas/incompleta.json', 'receitas/loja.json', 'receitas/sem-dados.json'], modelos: ['claude-opus-5-6', 'claude-haiku-5-5'],
-      preparo: { tetoUsd: 10, horas: 2 },
+      preparo: { tetoUsd: 10, horas: 2, provas: 3 },
     });
     for (const chave of Object.values(CHAVES)) expect(JSON.stringify([criado, lista])).not.toContain(chave);
   });

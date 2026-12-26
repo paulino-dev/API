@@ -140,7 +140,7 @@ esac
   let saida = '';
   for (const fluxo of [processo.stdout, processo.stderr]) fluxo.on('data', (dados) => (saida += dados));
   const fim = once(processo, 'close');
-  await vi.waitFor(() => expect(saida).toContain('preparando a VM, 2 de'), 40_000);
+  await vi.waitFor(() => expect(saida).toContain('preparando a máquina de teste, 2 de'), 40_000);
   processo.kill(sinal);
   if (sinal === 'SIGHUP') { // o terminal que se fecha manda mais de um, e não recebe mais nada
     processo.stdout.destroy();

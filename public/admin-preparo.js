@@ -7,13 +7,13 @@ import { dataEHora, emDolares } from './inicio-estado.js';
 
 const EM_ANDAMENTO = ['na-fila', 'explorando', 'provando', 'estudando', 'aguardando'];
 const FALHOU = ['nao-conseguiu', 'interrompido'];
-const PROVAS = 3;
+const NADA_GASTO = 'Nada foi gasto.';
 const ANTERIOR = 'Os clientes continuam usando a versão anterior.';
 const ESTUDO_NAO_MUDA = 'O estudo não muda o que os clientes usam.';
 
 export const preparando = (projeto) => EM_ANDAMENTO.includes(projeto.preparo?.estado);
 
-/** Os de quem não tem o próprio teto. A plataforma de antes não os diz. */
+/** O teto é o de quem não tem o próprio. A plataforma de antes não os diz, nem quantas são as `provas`. */
 export function limitesDoPreparo(opcoes) {
   return { tetoUsd: 10, horas: 2, ...opcoes?.preparo };
 }
@@ -29,7 +29,14 @@ const trabalhou = ({ gastoUsd, trabalhadoMs }) => gastoUsd > 0 || trabalhadoMs >
 const ateAgora = ({ trabalhadoMs, limiteMs, gastoUsd, tetoUsd }) => (
   `Tempo de trabalho: ${duracao(trabalhadoMs)} de ${duracao(limiteMs)} · gasto: ${emDolares(gastoUsd)} de ${emDolares(tetoUsd)}`
 );
-const noFim = (preparo) => (trabalhou(preparo) ? `Levou ${duracao(preparo.trabalhadoMs)} e gastou ${emDolares(preparo.gastoUsd)}.` : 'Nada foi gasto.');
+// O gasto só é registrado quando a resposta do modelo termina, o que pode ser depois do fim do preparo.
+function noFim(preparo) {
+  if (!trabalhou(preparo)) return NADA_GASTO;
+  return `Levou ${duracao(preparo.trabalhadoMs)}${preparo.gastoUsd > 0 ? ` e gastou ${emDolares(preparo.gastoUsd)}.` : '. Nenhum gasto registrado até agora.'}`;
+}
+const nemComecou = (preparo) => preparo.estado === 'na-fila' && !trabalhou(preparo);
+const jaGasto = (preparo) => (nemComecou(preparo) ? NADA_GASTO
+  : `O que já foi gasto${preparo.gastoUsd > 0 ? `, ${emDolares(preparo.gastoUsd)} até agora,` : ''} não volta; o valor final aparece na lista.`);
 const agora = ({ andamento }) => andamento && `Agora: ${andamento.replace(/[.…\s]+$/, '')}.`;
 const eEstudo = ({ tipo }) => tipo === 'estudo';
 
@@ -40,10 +47,11 @@ function paraOsClientes({ ativo, imagemBase, preparo }) {
 }
 
 const SITUACOES = {
-  'na-fila': ({ preparo }) => {
-    const { posicaoNaFila: posicao, tetoUsd, limiteMs } = preparo;
+  'na-fila': ({ preparo, tetoDoPreparoUsd }, limites) => {
+    const { posicaoNaFila: posicao, limiteMs } = preparo;
+    const tetoUsd = tetoDoPreparoUsd ?? limites.tetoUsd; // o que ainda não começou usa o de quando chegar a vez
     const lugar = posicao === 1 ? ': é o próximo' : posicao ? `: ${posicao}º lugar` : '';
-    const custo = trabalhou(preparo) ? 'Este continua sozinho quando chegar a vez.'
+    const custo = !nemComecou(preparo) ? 'Este continua sozinho quando chegar a vez.'
       : `Este começa sozinho quando chegar a vez, e pode gastar até ${emDolares(tetoUsd)} e trabalhar até ${duracao(limiteMs)}.`;
     return {
       situacao: `${eEstudo(preparo) ? 'Estudo na fila' : 'Na fila'}${lugar}`,
@@ -54,8 +62,8 @@ const SITUACOES = {
     situacao: 'Preparando: o agente está montando a aplicação',
     textos: ['Ele descobre como instalar e ligar a aplicação, numa máquina de teste.', agora(preparo), ateAgora(preparo)],
   }),
-  provando: ({ preparo }) => ({
-    situacao: `Preparando: conferindo se a aplicação funciona, ${Math.max(1, preparo.provas)}ª prova de ${PROVAS}`,
+  provando: ({ preparo }, { provas }) => ({
+    situacao: `Preparando: conferindo se a aplicação funciona, ${Math.max(1, preparo.provas)}ª prova${provas ? ` de ${provas}` : ''}`,
     textos: ['A plataforma abre uma sala de teste, entra na aplicação e faz uma mudança de teste.', agora(preparo), ateAgora(preparo)],
   }),
   estudando: ({ preparo }) => ({
@@ -98,7 +106,7 @@ function semSucesso({ preparo }, oQueHouve) {
 const VAZIO = { situacao: '', textos: [], citados: [], acoes: [] };
 
 /** `cancelados`: os ids dos que foram cancelados por aqui, e cuja máquina ainda pode estar saindo. */
-export function montarPreparo(projeto, cancelados = new Set()) {
+export function montarPreparo(projeto, limites = limitesDoPreparo(), cancelados = new Set()) {
   const { preparo, ativo, imagemBase } = projeto;
   if (!preparo) {
     const acoes = acoesDeInicio(projeto);
@@ -109,7 +117,7 @@ export function montarPreparo(projeto, cancelados = new Set()) {
   }
   const { id, estado } = preparo;
   if (!Object.hasOwn(SITUACOES, estado)) return { ...VAZIO, estado, situacao: 'Situação desconhecida' };
-  const { situacao, textos, citados = [], semClientes, semAnterior } = SITUACOES[estado](projeto);
+  const { situacao, textos, citados = [], semClientes, semAnterior } = SITUACOES[estado](projeto, limites);
   const clientes = semClientes || (semAnterior && !eEstudo(preparo)) ? '' : paraOsClientes(projeto);
   if (preparando(projeto) && cancelados.has(id)) {
     return { ...VAZIO, estado, situacao: 'Cancelando: o agente já parou', textos: [ateAgora(preparo), clientes].filter(Boolean) };
@@ -141,11 +149,11 @@ function faltaEstudar({ imagemBase, comConhecimento, preparo }) {
 }
 
 /** Para o leitor de tela, quando a lista muda sozinha. O gasto e o andamento mudam a toda hora, e não contam. */
-export function novidadesDoPreparo(antes, depois) {
+export function novidadesDoPreparo(antes, depois, limites) {
   const estados = new Map(antes?.map(({ id, preparo }) => [id, `${preparo?.id} ${preparo?.estado}`]));
   return depois
     .filter(({ id, preparo }) => preparo && estados.has(id) && estados.get(id) !== `${preparo.id} ${preparo.estado}`)
-    .map((projeto) => `${projeto.nome}: ${montarPreparo(projeto).situacao}.`)
+    .map((projeto) => `${projeto.nome}: ${montarPreparo(projeto, limites).situacao}.`)
     .join(' ');
 }
 
@@ -157,8 +165,8 @@ const custo = (ateQuanto, horas) => (
 /** `teto`: o que está no campo, já lido; vazio, vale o da plataforma. */
 export function avisoDoCadastro(teto, { tetoUsd, horas }) {
   const ateQuanto = teto === null || teto === '' ? emDolares(tetoUsd) : typeof teto === 'number' ? emDolares(teto) : 'o teto informado acima,';
-  return `Ao cadastrar, o preparo começa sozinho: um agente monta a aplicação numa máquina de teste, e a plataforma confere se ela funciona. Ele ${custo(ateQuanto, horas)} ` +
-    'Você acompanha na lista de projetos e pode cancelar quando quiser. Antes, confira a branch: ela precisa ser de uma versão de teste ou homologação, nunca a de produção.';
+  return `Com as duas chaves, o preparo começa sozinho ao cadastrar: um agente monta a aplicação numa máquina de teste, e a plataforma confere se ela funciona. Ele ${custo(ateQuanto, horas)} ` +
+    'Você acompanha na lista de projetos e pode cancelar quando quiser. Antes, confira a branch: ela precisa ser de uma versão de teste ou homologação, nunca a de produção. Sem as duas chaves, o projeto só é cadastrado.';
 }
 
 export function perguntaDoPreparo(projeto, tipo, limites) {
@@ -172,29 +180,46 @@ export function perguntaDoPreparo(projeto, tipo, limites) {
     };
   }
   const deNovo = Boolean(preparo) || imagemBase !== 'ausente';
-  const doZero = FALHOU.includes(preparo?.estado) && preparo.gastoUsd > 0
-    ? `O preparo começa do zero, e os ${emDolares(preparo.gastoUsd)} já gastos não voltam. ` : '';
+  const falhou = FALHOU.includes(preparo?.estado);
+  const oQueFaz = `O agente monta a aplicação${falhou ? ' de novo' : ''} numa máquina de teste, ${falhou ? 'aproveitando o que já tiver anotado, ' : ''}e a plataforma confere se ela funciona.`;
+  const jaGastos = falhou && preparo.gastoUsd > 0 ? ` Os ${emDolares(preparo.gastoUsd)} já gastos não voltam.` : '';
   const clientes = {
     pronta: 'Os clientes continuam usando a versão de hoje, que só é trocada se a nova funcionar.',
     ausente: 'Os clientes só podem abrir sala quando ele ficar pronto.',
   }[imagemBase];
   return {
     titulo: `Preparar ${nome}${deNovo ? ' de novo' : ''}?`, botao: deNovo ? 'Preparar de novo' : 'Preparar',
-    texto: `${doZero}O agente monta a aplicação numa máquina de teste, e a plataforma confere se ela funciona.\n\nEle ${gasto} ${vaga}${clientes ? `\n\n${clientes}` : ''}`,
+    texto: `${oQueFaz}${jaGastos}\n\nEle ${gasto} ${vaga}${clientes ? `\n\n${clientes}` : ''}`,
   };
 }
 
 export function perguntaDoCancelamento(projeto) {
   const { nome, preparo, ativo, imagemBase } = projeto;
-  const { estado, gastoUsd } = preparo;
+  const { estado } = preparo;
   const qual = eEstudo(preparo) ? 'o estudo' : 'o preparo';
-  const jaGasto = gastoUsd > 0 ? `O que já foi gasto, ${emDolares(gastoUsd)}, não volta.` : 'Nada foi gasto.';
-  const oQueHouve = estado === 'na-fila' && !trabalhou(preparo) ? 'Ele sai da fila.'
+  const oQueHouve = nemComecou(preparo) ? 'Ele sai da fila.'
     : eEstudo(preparo) ? 'O agente para, e o que ele já anotou fica.'
       : estado === 'estudando' ? 'O projeto já está pronto e continua assim: só o estudo para, e o que o agente já anotou fica.'
-        : 'O agente para, e o que ele montou neste preparo se perde. Para ter o projeto pronto, será preciso começar outro.';
+        : 'O agente para, e o que ele montou neste preparo se perde; o que já anotou fica. Para ter o projeto pronto, será preciso começar outro.';
   const clientes = !eEstudo(preparo) && estado !== 'estudando' && ativo && imagemBase === 'pronta' ? ANTERIOR : '';
-  return { titulo: `Cancelar ${qual} de ${nome}?`, texto: [oQueHouve, jaGasto, clientes].filter(Boolean).join(' '), botao: `Cancelar ${qual}`, voltar: 'Voltar' };
+  return { titulo: `Cancelar ${qual} de ${nome}?`, texto: [oQueHouve, jaGasto(preparo), clientes].filter(Boolean).join(' '), botao: `Cancelar ${qual}`, voltar: 'Voltar' };
+}
+
+/** Vazio se não há preparo em andamento. */
+export function avisoDeDesativar(projeto) {
+  const { preparo } = projeto;
+  if (!preparando(projeto)) return '';
+  const qual = eEstudo(preparo) ? 'O estudo' : 'O preparo';
+  return `${qual} ${nemComecou(preparo) ? 'sai da fila' : 'em andamento é cancelado'}. ${jaGasto(preparo)}`;
+}
+
+/** Na edição do projeto. Vazia se o próximo preparo já parte do repositório novo sem ninguém pedir. */
+export function dicaDoRepositorio(projeto) {
+  const { preparo, imagemBase } = projeto;
+  if (preparando(projeto) && !nemComecou(preparo)) return 'Se mudar para outro repositório, prepare o projeto de novo depois: o preparo em andamento usa o código do anterior.';
+  if (imagemBase === 'ausente') return '';
+  const botao = FALHOU.includes(preparo?.estado) && !eEstudo(preparo) ? 'Tentar de novo' : 'Preparar de novo';
+  return `Se mudar para outro repositório, toque depois em "${botao}", na lista: o que as salas usam hoje foi feito com o código do anterior.`;
 }
 
 const criar = (nome, className = '') => Object.assign(document.createElement(nome), { className });
@@ -232,13 +257,49 @@ function criarCitado() {
   return area;
 }
 
+const RASCUNHOS = 'respostas-ao-agente';
+
+/**
+ * O que se começou a responder, por pergunta: fechar o formulário não o perde. Ao sair da página, como quando a sessão acaba,
+ * fica no navegador até a volta. A resposta recusada, que pode ter uma chave, nunca fica.
+ */
+function criarRascunhos() {
+  const recusadas = new Set();
+  const noNavegador = (fazer) => {
+    try {
+      return fazer(sessionStorage);
+    } catch {
+      return undefined; // o navegador pode não deixar guardar
+    }
+  };
+  const rascunhos = new Map(noNavegador((guardado) => JSON.parse(guardado.getItem(RASCUNHOS))) ?? []);
+  const esquecer = () => noNavegador((guardado) => guardado.removeItem(RASCUNHOS));
+  esquecer();
+  window.addEventListener('pagehide', () => {
+    const aGuardar = [...rascunhos].filter(([chave, texto]) => texto && !recusadas.has(chave));
+    if (aGuardar.length > 0) noNavegador((guardado) => guardado.setItem(RASCUNHOS, JSON.stringify(aGuardar)));
+  });
+  return {
+    ler: (chave) => rascunhos.get(chave),
+    anotar: (chave, texto) => rascunhos.set(chave, texto),
+    apagar(chave) {
+      rascunhos.delete(chave);
+      esquecer();
+    },
+    naoGuardar(chave) {
+      recusadas.add(chave);
+      esquecer();
+    },
+  };
+}
+
 /**
  * `agir`, `confirmar`, `abrirFormulario`, `fecharFormulario`, `abrirProjeto` e `pedir` são os da página. `projetoAtual` dá o da
  * última consulta, e `opcoes`, as do cadastro.
  */
 export function criarPreparo({ elementos, agir, confirmar, abrirFormulario, fecharFormulario, abrirProjeto, pedir, projetoAtual, opcoes }) {
   const cancelados = new Set();
-  const rascunhos = new Map(); // o que se começou a responder, por pergunta: fechar o formulário não o perde
+  const rascunhos = criarRascunhos();
   let respondendo; // { projetoId, pergunta } da que está aberta, ou foi a última
   let ajusteAberto;
 
@@ -255,9 +316,11 @@ export function criarPreparo({ elementos, agir, confirmar, abrirFormulario, fech
   function cancelar(projeto) {
     const { id, nome, preparo } = projeto;
     confirmar(perguntaDoCancelamento(projeto), () => (
-      agir(id, `Cancelando: ${nome}…`, () => `Cancelado: ${nome}. O agente parou de gastar.`, async () => {
+      agir(id, `Cancelando: ${nome}…`, (naFila) => `Cancelado: ${nome}. ${naFila ? 'Ele saiu da fila.' : 'O agente parou de gastar.'}`, async () => {
+        const naFila = nemComecou(projetoAtual(id)?.preparo ?? preparo);
         await pedir('POST', caminho(projeto, '/cancelar'), {});
         cancelados.add(preparo.id);
+        return naFila;
       })
     ));
   }
@@ -270,20 +333,25 @@ export function criarPreparo({ elementos, agir, confirmar, abrirFormulario, fech
     const { chave } = respondendo;
     escrever(elementos['resposta-pergunta'], preparo.pergunta);
     abrirFormulario('resposta', {
-      titulo: `Responder ao agente: ${nome}`, valores: { texto: rascunhos.get(chave) }, salvar: 'Enviar resposta', salvando: 'Enviando…',
+      titulo: `Responder ao agente: ${nome}`, valores: { texto: rascunhos.ler(chave) }, salvar: 'Enviar resposta', salvando: 'Enviando…',
       feito: `Resposta enviada: ${nome}. O preparo continua quando chegar a vez na fila.`,
       async enviar({ texto }) {
         const atual = projetoAtual(id)?.preparo;
         if (atual?.estado === 'aguardando' && chaveDo(atual) !== chave) {
           throw Object.assign(new Error('A pergunta do agente mudou, e nada foi enviado. Copie o que quiser aproveitar, feche e toque em "Responder" de novo.'), { status: 409, campo: 'texto' });
         }
-        await pedir('POST', caminho(projeto, '/resposta'), { texto });
-        rascunhos.delete(chave);
+        try {
+          await pedir('POST', caminho(projeto, '/resposta'), { preparo: preparo.id, pergunta: preparo.pergunta, texto });
+        } catch (erro) {
+          if (erro.status === 400) rascunhos.naoGuardar(chave);
+          throw erro;
+        }
+        rascunhos.apagar(chave);
       },
     });
   }
 
-  elementos['resposta-texto'].addEventListener('input', () => rascunhos.set(respondendo.chave, elementos['resposta-texto'].value));
+  elementos['resposta-texto'].addEventListener('input', () => rascunhos.anotar(respondendo.chave, elementos['resposta-texto'].value));
   elementos['resposta-segredos'].addEventListener('click', () => {
     const projeto = projetoAtual(respondendo.projetoId);
     if (!projeto || !fecharFormulario('resposta')) return;

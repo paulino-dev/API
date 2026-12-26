@@ -12,7 +12,7 @@ export function criarLista({ lista, titulo, acoes, copiar, distinguir = () => ''
   function desenhar(descricoes, dados, ocupados) {
     const porId = new Map(dados.map((dado) => [dado.id, dado]));
     const comFoco = document.activeElement;
-    const donoDoFoco = [...itens.values()].find(({ botoes }) => [...botoes.values()].includes(comFoco));
+    const donoDoFoco = [...itens.values()].find(({ linha }) => linha.contains(comFoco));
     for (const [id, item] of itens) {
       if (porId.has(id)) continue;
       item.linha.remove();
@@ -32,7 +32,7 @@ export function criarLista({ lista, titulo, acoes, copiar, distinguir = () => ''
     }
     lista.hidden = descricoes.length === 0;
     if (!comFoco || comFoco.isConnected) return;
-    if (donoDoFoco?.linha.isConnected) donoDoFoco.titulo.focus({ preventScroll: true }); // só o botão saiu
+    if (donoDoFoco?.linha.isConnected) donoDoFoco.titulo.focus({ preventScroll: true }); // só o botão, ou a caixa de texto, saiu
     else titulo.focus();
   }
 

@@ -95,7 +95,7 @@ export async function provar(
     const token = randomBytes(32).toString('hex');
     const servicoEm = (host: string) => d.servico(host, token, ocultar).comDesistencia(desistir);
     const daProva = gerente = criarGerente(d, receita, token, servicoEm);
-    aoAvancar('abrindo a VM de prova');
+    aoAvancar('abrindo a máquina de teste da prova');
     const host = await medir('sala', () => montar(daProva, projeto, id, prazos.intervaloMs ?? INTERVALO_MS, desistir));
     await conferirAplicacao(servicoEm(host), senhas.length, mudanca, { medir, aoAvancar, prazos, desistir });
     aoAvancar('a prova passou');
@@ -116,7 +116,7 @@ export async function provar(
     if (!gerente) return;
     const daProva = gerente;
     gerente = undefined;
-    aoAvancar('apagando a VM de prova');
+    aoAvancar('apagando a máquina de teste da prova');
     // Primeiro por quem a monta, que para de montar e espera a cópia em andamento.
     await daProva.destruir(id, prazos.remocaoMs).catch(() => {});
     await apagar(nomeDaProva(projeto.id, id), MARCA_DA_PROVA[0]);

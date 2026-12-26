@@ -86,6 +86,8 @@ const JA_EXISTE = '23505'; // unique_violation
 const SEM_ESTE_USUARIO = ['23503', '22P02', '22021']; // foreign_key_violation, ou um id que nem é um uuid
 
 export class Projetos {
+  private readonly ajustes = new Map<string, { versao: string; tem: boolean }>(); // por arquivo de receita
+
   /** `raiz` é a pasta de onde partem os caminhos da receita e dos arquivos de cada projeto. */
   constructor(private readonly banco: Banco, private readonly cifra: Cifra, private readonly raiz = '.') {}
 
@@ -284,10 +286,19 @@ export class Projetos {
     ]));
   }
 
+  /** A lista dos projetos pergunta a cada poucos segundos: o arquivo só é lido de novo quando muda. */
   private temAjuste(arquivo: string): boolean {
+    let versao: string | undefined;
     try {
-      return Boolean(this.lerReceita(arquivo).ajuste);
+      const { mtimeMs, ctimeMs, size, ino } = statSync(join(this.raiz, arquivo));
+      versao = [mtimeMs, ctimeMs, size, ino].join();
+      const lido = this.ajustes.get(arquivo);
+      if (lido?.versao === versao) return lido.tem;
+      const tem = Boolean(this.lerReceita(arquivo).ajuste);
+      this.ajustes.set(arquivo, { versao, tem });
+      return tem;
     } catch {
+      if (versao) this.ajustes.set(arquivo, { versao, tem: false });
       return false; // quem abre a sala diz o que há de errado no arquivo
     }
   }

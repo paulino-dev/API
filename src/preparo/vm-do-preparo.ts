@@ -86,11 +86,11 @@ export class VmDoPreparo {
   /** Leva minutos. Se falhar, ou se quem pediu desistir, a VM é apagada. */
   criar(projeto: Projeto, id: string, opcoes: OpcoesDaCriacao = {}): Promise<{ host: string; commit: string }> {
     return this.montar(projeto, id, opcoes, senhasDaDemonstracao(projeto.demonstracao), async ({ incus, nome, desistir, aoAvancar, segredos, senhas }) => {
-      aoAvancar('criando a VM do preparo');
+      aoAvancar('criando a máquina de teste');
       await incus.lancarVm(IMAGEM, nome, Object.fromEntries([MARCA_DO_PREPARO]), { semSePassarPorOutra: true });
       await incus.aguardarAgente(nome, LIMITE_DA_VM_MS, desistir);
       for (const [indice, comando] of PREPARO_COMUM.entries()) {
-        aoAvancar(`preparando a VM, ${indice + 1} de ${PREPARO_COMUM.length}`);
+        aoAvancar(`preparando a máquina de teste, ${indice + 1} de ${PREPARO_COMUM.length}`);
         await incus.executarComSucesso(nome, comando);
       }
       await incus.executarComSucesso(nome, SUDO_COMPLETO);
@@ -110,7 +110,7 @@ export class VmDoPreparo {
   /** Uma cópia da imagem que as salas usam, com o código mais novo, para estudar o projeto sem prepará-lo de novo. */
   async criarDaImagem(projeto: Projeto, id: string, opcoes: OpcoesDaCriacao = {}): Promise<{ host: string; commit: string; receita: Receita }> {
     return this.montar(projeto, id, opcoes, [], async ({ incus, nome, desistir, aoAvancar, segredos, senhas }) => {
-      aoAvancar('copiando a imagem do projeto');
+      aoAvancar('copiando a versão em uso do projeto');
       const receita = await this.d.usarImagem(projeto.id, async () => {
         const lida = await this.d.lerReceita(projeto.id);
         const origem = `${nomeDaImagem('base', projeto.id)}/${SNAPSHOT_PRONTO}`;
@@ -118,7 +118,7 @@ export class VmDoPreparo {
         return lida;
       });
       senhas.push(...senhasDaDemonstracao(projeto.demonstracao, receita.demonstracao));
-      aoAvancar('ligando a VM');
+      aoAvancar('ligando a máquina de teste');
       await incus.iniciar(nome);
       await incus.aguardarAgente(nome, LIMITE_DA_VM_MS, desistir);
       await incus.executarComSucesso(nome, SUDO_COMPLETO);

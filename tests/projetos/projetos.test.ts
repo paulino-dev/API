@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { abrirBanco, type Banco } from '../../src/banco/banco.js';
@@ -405,6 +405,24 @@ describe('a receita que um preparo escreveu', () => {
     expect([...await projetos.receitasEmUso()].sort()).toEqual([
       ['aprendida', { origem: 'preparo', comAjuste: true }], ['arquivo', { origem: 'arquivo', comAjuste: false }], ['sumiu', { origem: 'arquivo', comAjuste: false }],
     ]);
+  });
+
+  it('o arquivo da receita só é lido de novo quando muda', async () => {
+    const arquivo = join(raiz, 'receitas/muda.json');
+    const gravar = (receita: object, segundos: number) => {
+      writeFileSync(arquivo, JSON.stringify(receita));
+      utimesSync(arquivo, segundos, segundos);
+    };
+    gravar(TELA_E_API, 1000);
+    await projetos.criar({ ...SEM_DADOS, receita: 'receitas/muda.json' });
+    const comAjuste = async () => (await projetos.receitasEmUso()).get('loja')!.comAjuste;
+    expect(await comAjuste()).toBe(false);
+    const ler = vi.spyOn(projetos as unknown as { lerReceita: () => unknown }, 'lerReceita');
+    expect([await comAjuste(), ler.mock.calls.length]).toEqual([false, 0]);
+    gravar({ ...TELA_E_API, ajuste: AJUSTE }, 2000);
+    expect([await comAjuste(), await comAjuste(), ler.mock.calls.length]).toEqual([true, true, 1]);
+    rmSync(arquivo);
+    expect(await comAjuste()).toBe(false);
   });
 
   it('se elas não puderem ser lidas, a receita vale sem elas', async () => {

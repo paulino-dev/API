@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
-  avisoDoCadastro, limitesDoPreparo, montarPreparo, novidadesDoPreparo, perguntaDoCancelamento, perguntaDoPreparo, preparando,
+  avisoDeDesativar, avisoDoCadastro, dicaDoRepositorio, limitesDoPreparo, montarPreparo, novidadesDoPreparo, perguntaDoCancelamento, perguntaDoPreparo, preparando,
 } from '../../public/admin-preparo.js';
 import { dataEHora } from '../../public/inicio-estado.js';
 
 const MIN = 60_000;
+const LIMITES = { tetoUsd: 10, horas: 2, provas: 3 };
 const ANTERIOR = 'Os clientes continuam usando a versão anterior.';
 const PREPARO = {
   id: 'p1', projetoId: 'loja', tipo: 'completo', estado: 'explorando', tetoUsd: 10, gastoUsd: 1.2, trabalhadoMs: 12 * MIN, limiteMs: 120 * MIN, provas: 0,
@@ -13,7 +14,7 @@ const PREPARO = {
 const NOVO = { id: 'loja', nome: 'Loja', ativo: true, chaves: { github: '…ab12', anthropic: '…cd34' }, imagemBase: 'ausente', comConhecimento: false, receitaEmUso: null };
 type Campos = Record<string, unknown>;
 const projeto = (preparo: Campos | undefined, campos: Campos = {}) => ({ ...NOVO, ...(preparo && { preparo: { ...PREPARO, ...preparo } }), ...campos });
-const montar = (preparo: Campos | undefined, campos: Campos = {}, cancelados = new Set<string>()) => montarPreparo(projeto(preparo, campos), cancelados);
+const montar = (preparo: Campos | undefined, campos: Campos = {}, cancelados = new Set<string>()) => montarPreparo(projeto(preparo, campos), LIMITES, cancelados);
 const EM_USO = { imagemBase: 'pronta' };
 
 describe('cada situação diz o que acontece, quanto custa e o que fazer', () => {
@@ -28,6 +29,23 @@ describe('cada situação diz o que acontece, quanto custa e o que fazer', () =>
     });
     expect(montar({ ...naFila, posicaoNaFila: 1 }).situacao).toBe('Na fila: é o próximo');
     expect(montar({ estado: 'na-fila', posicaoNaFila: 1 }).textos.join(' ')).toContain('Tempo de trabalho: 12 min de 2 h · gasto: US$ 1,20 de US$ 10,00'); // voltou à fila com a resposta
+  });
+
+  it('na fila sem ter começado, vale o teto de agora do projeto ou da plataforma; a que voltou com a resposta continua com o dela', () => {
+    const novo = { estado: 'na-fila', posicaoNaFila: 2, gastoUsd: 0, trabalhadoMs: 0, tetoUsd: 7 };
+    expect(montar(novo, { tetoDoPreparoUsd: 3 }).textos[0]).toContain('até US$ 3,00');
+    expect(montar(novo).textos[0]).toContain('até US$ 10,00');
+    expect(montar({ ...novo, gastoUsd: 1 }, { tetoDoPreparoUsd: 3 }).textos.join()).toContain('US$ 1,00 de US$ 7,00');
+  });
+
+  it('a plataforma de antes não diz quantas provas são', () => {
+    expect(montarPreparo(projeto({ estado: 'provando', provas: 2 })).situacao).toBe('Preparando: conferindo se a aplicação funciona, 2ª prova');
+  });
+
+  it('o que terminou sem gasto registrado não diz que nada foi gasto, a não ser que nem tenha começado', () => {
+    const fim = (preparo: Campos) => montar({ estado: 'interrompido', gastoUsd: 0, ...preparo }).textos[0];
+    expect(fim({})).toBe('Levou 12 min. Nenhum gasto registrado até agora.');
+    expect(fim({ trabalhadoMs: 0 })).toBe('Nada foi gasto.');
   });
 
   it.each([
@@ -122,7 +140,7 @@ describe('antes de gastar', () => {
     expect(limites).toEqual({ tetoUsd: 10, horas: 2 });
     expect(limitesDoPreparo({ preparo: { tetoUsd: 5, horas: 1 } })).toEqual({ tetoUsd: 5, horas: 1 });
     const aviso = avisoDoCadastro(10, limites);
-    for (const trecho of ['começa sozinho', 'US$ 10,00', '2 horas', 'chave da Anthropic', 'teste ou homologação, nunca a de produção']) expect(aviso).toContain(trecho);
+    for (const trecho of ['Com as duas chaves', 'Sem as duas chaves, o projeto só é cadastrado', 'começa sozinho', 'US$ 10,00', '2 horas', 'chave da Anthropic', 'teste ou homologação, nunca a de produção']) expect(aviso).toContain(trecho);
     expect(avisoDoCadastro('dez', limites)).toContain('até o teto informado acima');
     expect(avisoDoCadastro(3, { tetoUsd: 10, horas: 1 })).toMatch(/US\$ 3,00.*1 hora\b/);
   });
@@ -133,18 +151,37 @@ describe('antes de gastar', () => {
     expect([deNovo.titulo, deNovo.botao]).toEqual(['Preparar Loja de novo?', 'Preparar de novo']);
     expect(deNovo.texto).toMatch(/US\$ 3,00.*2 horas.*Os clientes continuam usando a versão de hoje, que só é trocada se a nova funcionar\./s);
     expect(perguntaDoPreparo(projeto(undefined), 'completo', limites)).toMatchObject({ titulo: 'Preparar Loja?', botao: 'Preparar', texto: expect.stringMatching(/US\$ 10,00.*só podem abrir sala quando ele ficar pronto/s) });
-    expect(perguntaDoPreparo(projeto({ estado: 'nao-conseguiu' }), 'completo', limites)).toMatchObject({ titulo: 'Preparar Loja de novo?', texto: expect.stringMatching(/começa do zero.*US\$ 1,20.*não volta/is) });
+    expect(perguntaDoPreparo(projeto({ estado: 'nao-conseguiu' }), 'completo', limites)).toMatchObject({ titulo: 'Preparar Loja de novo?', texto: expect.stringMatching(/monta a aplicação de novo.*aproveitando o que já tiver anotado.*Os US\$ 1,20 já gastos não voltam/s) });
     expect(perguntaDoPreparo(comTeto, 'estudo', limites)).toMatchObject({ titulo: 'Estudar Loja?', botao: 'Estudar', texto: expect.stringMatching(/US\$ 3,00.*Nada muda no que os clientes usam/s) });
   });
 
   it('cancelar diz o que se perde e o que já foi gasto', () => {
     const texto = (preparo: Campos, campos: Campos = {}) => perguntaDoCancelamento(projeto(preparo, campos)).texto;
     expect(texto({ estado: 'na-fila', gastoUsd: 0, trabalhadoMs: 0 })).toBe('Ele sai da fila. Nada foi gasto.');
-    expect(texto({ estado: 'explorando' })).toMatch(/se perde.*US\$ 1,20.*não volta/s);
+    expect(texto({ estado: 'explorando' })).toMatch(/se perde.*já anotou fica.*US\$ 1,20 até agora.*não volta; o valor final aparece na lista\./s);
+    for (const semGasto of [{ estado: 'explorando', gastoUsd: 0 }, { estado: 'explorando', gastoUsd: 0, trabalhadoMs: 0 }]) {
+      expect(texto(semGasto)).toContain('O que já foi gasto não volta; o valor final aparece na lista.'); // a chamada em curso só conta quando acaba
+      expect(texto(semGasto)).not.toContain('Nada foi gasto');
+    }
     expect(texto({ estado: 'aguardando' }, EM_USO)).toContain(ANTERIOR);
     expect(texto({ estado: 'estudando' })).toMatch(/já está pronto e continua assim.*já anotou fica/s);
     expect(perguntaDoCancelamento(projeto({ tipo: 'estudo', estado: 'estudando' })).titulo).toBe('Cancelar o estudo de Loja?');
   });
+});
+
+it('desativar diz o que acontece com o preparo', () => {
+  expect(avisoDeDesativar(projeto({ estado: 'na-fila', gastoUsd: 0, trabalhadoMs: 0 }))).toBe('O preparo sai da fila. Nada foi gasto.');
+  expect(avisoDeDesativar(projeto({ tipo: 'estudo' }))).toMatch(/^O estudo em andamento é cancelado\. .*US\$ 1,20 até agora.*não volta/);
+  expect(avisoDeDesativar(projeto({ estado: 'pronto' }))).toBe('');
+});
+
+it('mudar de repositório: o que fazer depois, com o nome do botão que estará na lista', () => {
+  expect(dicaDoRepositorio(projeto(undefined))).toBe('');
+  expect(dicaDoRepositorio(projeto({ estado: 'nao-conseguiu' }))).toBe('');
+  expect(dicaDoRepositorio(projeto(undefined, EM_USO))).toMatch(/"Preparar de novo".*o que as salas usam hoje/);
+  expect(dicaDoRepositorio(projeto({ estado: 'nao-conseguiu' }, EM_USO))).toContain('"Tentar de novo"');
+  expect(dicaDoRepositorio(projeto({}, EM_USO))).toMatch(/preparo em andamento usa o código do anterior/);
+  expect(dicaDoRepositorio(projeto({ estado: 'na-fila', gastoUsd: 0, trabalhadoMs: 0 }))).toBe('');
 });
 
 it('o leitor de tela só ouve a mudança de situação', () => {

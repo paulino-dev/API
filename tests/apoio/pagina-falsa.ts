@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { vi } from 'vitest';
+import { expect, vi } from 'vitest';
 
 type Ouvinte = (evento: Record<string, unknown>) => unknown;
 
@@ -43,9 +43,12 @@ export class NoFalso {
     const documento = globalThis.document as unknown as NoFalso | undefined;
     if (documento?.activeElement === this) documento.activeElement = documento.body; // como no navegador
   }
-  replaceChildren(...nos: NoFalso[]) { this.filhos.splice(0); this.append(...nos); }
+  replaceChildren(...nos: NoFalso[]) {
+    for (const no of [...this.filhos]) no.remove();
+    this.append(...nos);
+  }
   querySelector(nome: string): NoFalso | null { return this.filhos.find((no) => no.nome === nome) ?? null; }
-  contains() { return false; }
+  contains(no?: NoFalso | null): boolean { return no === this || (no?.pai ? this.contains(no.pai) : false); }
   setAttribute(nome: string, valor: string) { this.atributos.set(nome, valor); }
   removeAttribute(nome: string) {
     this.atributos.delete(nome);
@@ -64,8 +67,8 @@ export class NoFalso {
 /** `texto`: o corpo tal como vem, para o que não é da plataforma, como as páginas do túnel. */
 type Resposta = { status?: number; dados?: unknown; texto?: string };
 
-/** Os globais do navegador, com os elementos que têm id em `html`. `responder` faz o papel da plataforma. */
-export function montarPagina(html: string, responder: (caminho: string, metodo: string) => Resposta, search = '') {
+/** Os globais do navegador, com os elementos que têm id em `html`. `responder` faz o papel da plataforma. `guardados`: o que há no `sessionStorage`; `null` se o navegador o recusa. */
+export function montarPagina(html: string, responder: (caminho: string, metodo: string) => Resposta, search = '', guardados: Map<string, string> | null = new Map()) {
   const elementos = new Map([...html.matchAll(/<(\w+)[^>]*\sid="([^"]+)"/g)].map(([, nome, id]) => [id!, new NoFalso(nome, { id })]));
   const principal = new NoFalso('main');
   const documento = new NoFalso('document', {
@@ -84,6 +87,11 @@ export function montarPagina(html: string, responder: (caminho: string, metodo: 
   vi.stubGlobal('window', janela);
   vi.stubGlobal('document', documento);
   vi.stubGlobal('location', local);
+  const armazenamento = () => guardados ?? expect.unreachable('o navegador recusa');
+  vi.stubGlobal('sessionStorage', {
+    getItem: (chave: string) => armazenamento().get(chave) ?? null, setItem: (chave: string, valor: string) => armazenamento().set(chave, valor),
+    removeItem: (chave: string) => armazenamento().delete(chave),
+  });
   const mudarEndereco = () => vi.fn((_estado: unknown, _titulo: string, endereco: string) => (local.search = endereco.replace(/^[^?]*/, '')));
   vi.stubGlobal('history', { pushState: mudarEndereco(), replaceState: mudarEndereco() });
   vi.stubGlobal('fetch', async (endereco: string, { method = 'GET', body }: { method?: string; body?: string } = {}) => {
@@ -94,7 +102,7 @@ export function montarPagina(html: string, responder: (caminho: string, metodo: 
     return new Response(status === 204 ? null : texto, { status });
   });
   return {
-    janela, documento, local, pedidos, corpos,
+    janela, documento, local, pedidos, corpos, guardados: guardados ?? new Map<string, string>(),
     elemento: (id: string) => elementos.get(id)!,
     usos: () => pedidos.filter((pedido) => pedido.startsWith('POST sala/uso')),
   };

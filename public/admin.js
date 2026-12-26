@@ -4,7 +4,9 @@ import {
   montarProjetos, montarSalas, mudancas, nomeDaSala, perguntaDoEncerramento, vinculosAMudar,
 } from './admin-estado.js';
 import { criarLista } from './admin-lista.js';
-import { avisoDoCadastro, criarPreparo, limitesDoPreparo, novidadesDoPreparo, preparando } from './admin-preparo.js';
+import {
+  avisoDeDesativar, avisoDoCadastro, criarPreparo, dicaDoRepositorio, limitesDoPreparo, novidadesDoPreparo, preparando,
+} from './admin-preparo.js';
 import { criarSegredos } from './admin-segredos.js';
 import { agora, encerrarSala, motivoDaFalha, pedir } from './api.js';
 import { montarCabecalho } from './cabecalho.js';
@@ -132,7 +134,7 @@ async function consultar() {
   if (esta !== consultaCorrente) return; // a pessoa mudou de aba, ou uma ação terminou depois
   consultaPendente = false;
   escrever(elementos.aviso, aviso);
-  if (novo && deQual === 'projetos') escrever(elementos.anuncio, novidadesDoPreparo(dados.projetos?.projetos, novo.projetos));
+  if (novo && deQual === 'projetos') escrever(elementos.anuncio, novidadesDoPreparo(dados.projetos?.projetos, novo.projetos, limitesDoPreparo(novo.opcoes)));
   if (novo) dados[deQual] = deQual === 'salas' && dados.salas ? { ...novo, ...juntarEncerradas(dados.salas, novo) } : novo;
   desenhar();
   if (!document.hidden) proximaConsulta = setTimeout(consultar, intervalo());
@@ -259,9 +261,9 @@ function ativar(tipo, { id, nome }, ativo) {
 }
 
 function desativarProjeto(projeto) {
-  const doPreparo = preparando(projeto) ? ` O preparo em andamento é cancelado, e o que ele já gastou, ${emDolares(projeto.preparo.gastoUsd)}, não volta.` : '';
   confirmar({
-    titulo: `Desativar ${projeto.nome}?`, texto: `Ninguém abre sala nova neste projeto. As que já estão abertas continuam.${doPreparo}`, botao: 'Desativar',
+    titulo: `Desativar ${projeto.nome}?`, botao: 'Desativar',
+    texto: ['Ninguém abre sala nova neste projeto. As que já estão abertas continuam.', avisoDeDesativar(projeto)].filter(Boolean).join(' '),
   }, () => ativar('projetos', projeto, false));
 }
 
@@ -398,8 +400,8 @@ function mostrarFalha({ nome, campos }, erro, aberto) {
   elementos[`${nome}-${erro.campo}`].focus(); // o leitor de tela lê o erro junto, pelo `aria-describedby`
 }
 
-let avisarDoPreparo; // no formulário aberto, com o teto que está no campo
-elementos['projeto-tetoDoPreparoUsd'].addEventListener('input', () => avisarDoPreparo());
+let avisarDoPreparo; // no formulário aberto, com o teto e as chaves que estão nos campos
+for (const campo of ['tetoDoPreparoUsd', 'github', 'anthropic']) elementos[`projeto-${campo}`].addEventListener('input', () => avisarDoPreparo());
 const lerTetoDoPreparo = (texto) => (texto.trim() ? lerDolares(texto) : null); // vazio, o da plataforma
 
 function abrirProjeto(projeto) {
@@ -407,7 +409,9 @@ function abrirProjeto(projeto) {
   const novo = !projeto;
   elementos['projeto-area-do-id'].hidden = !novo;
   elementos['projeto-github-repositorio'].hidden = novo;
-  elementos['projeto-repositorio-imagem'].hidden = novo;
+  const doRepositorio = novo ? '' : dicaDoRepositorio(projeto);
+  escrever(elementos['projeto-repositorio-imagem'], doRepositorio);
+  elementos['projeto-repositorio-imagem'].hidden = !doRepositorio;
   escrever(elementos['projeto-github-dica'], novo ? '' : dicaDaChave(projeto.chaves.github));
   escrever(elementos['projeto-anthropic-dica'], novo ? '' : dicaDaChave(projeto.chaves.anthropic));
   preencherOpcoes(elementos['projeto-receita'], projeto?.receita ? opcoes.receitas : ['', ...opcoes.receitas], projeto?.receita);
@@ -424,10 +428,15 @@ function abrirProjeto(projeto) {
     return mudados ? { ...dadosDoProjeto, [SEGREDOS_DE_TESTE]: mudados } : dadosDoProjeto;
   };
   elementos['projeto-preparo'].hidden = !novo;
-  avisarDoPreparo = () => escrever(elementos['projeto-preparo'], novo ? avisoDoCadastro(lerTetoDoPreparo(elementos['projeto-tetoDoPreparoUsd'].value), limites) : '');
+  avisarDoPreparo = () => {
+    if (!novo) return;
+    escrever(elementos['projeto-preparo'], avisoDoCadastro(lerTetoDoPreparo(elementos['projeto-tetoDoPreparoUsd'].value), limites));
+    formulario.salvar = elementos['projeto-github'].value.trim() && elementos['projeto-anthropic'].value.trim() ? 'Cadastrar e preparar' : 'Cadastrar';
+    if (!formulario.enviando) escrever(elementos['projeto-salvar'], formulario.salvar);
+  };
   if (novo) {
     abrirFormulario('projeto', {
-      titulo: 'Cadastrar projeto', valores: { modelo: opcoes.modelos[0] }, salvar: 'Cadastrar e preparar', feito: 'Projeto cadastrado.',
+      titulo: 'Cadastrar projeto', valores: { modelo: opcoes.modelos[0] }, feito: 'Projeto cadastrado.',
       enviar: async (valores) => pedir('POST', 'admin/projetos', LIMITE_MS, comSegredos({ ...ler(valores), receita: valores.receita || undefined })),
     });
     return avisarDoPreparo();
@@ -435,7 +444,6 @@ function abrirProjeto(projeto) {
   const campos = CAMPOS.projeto.filter((campo) => campo !== 'id');
   const antes = Object.fromEntries(campos.map((campo) => [campo, SECRETOS.includes(campo) ? '' : projeto[campo] ?? '']));
   for (const teto of ['tetoPorSalaUsd', 'tetoDoPreparoUsd']) antes[teto] = String(antes[teto]).replace('.', ',');
-  avisarDoPreparo();
   abrirFormulario('projeto', {
     titulo: `Editar ${projeto.nome}`, valores: antes, campos, feito: `Projeto atualizado: ${projeto.nome}.`,
     enviar: (valores) => alterar(`admin/projetos/${projeto.id}`, comSegredos(mudancas(ler(antes), ler(valores)))),
