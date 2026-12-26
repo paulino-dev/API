@@ -8,7 +8,7 @@ import type { Projeto } from '../../src/projetos/projetos.js';
 import type { Receita } from '../../src/receita.js';
 import { AJUSTE, DEMONSTRACAO, TELA_E_API } from '../apoio/receitas-de-exemplo.js';
 import {
-  empacotarAgente, escaparParaEnvironmentFile, INSTALACAO_DO_AGENTE, montarAmbienteDoAgente,
+  empacotarAgente, escaparParaEnvironmentFile, INSTALACAO_DO_AGENTE, montarAmbienteDoAgente, montarAmbienteDoPreparo,
 } from '../../src/salas/agente.js';
 
 let pasta: string;
@@ -85,10 +85,25 @@ it('o modo de prova só vai para a VM quando pedido', () => {
   expect(montarAmbienteDoAgente({ ...dados, modo: 'prova' })).toContain('API_AGENTE_MODO="prova"\n');
 });
 
+it('o ambiente do preparo leva os segredos de teste e o que o projeto tem, sem receita; uma sala não pode pedi-lo', async () => {
+  const texto = montarAmbienteDoPreparo({
+    token: 't', projeto: { modelo: 'm', dadosFicticios: '/x/dados.sql' }, segredos: { SENHA_DO_PACOTE: 'valor "inventado" $1' },
+  });
+  const ambiente = await lerComoShell(texto);
+  for (const nome of Object.keys(ambiente)) expect(nome).not.toMatch(/ANTHROPIC|GITHUB|RECEITA/);
+  expect(texto).not.toContain('/x/dados.sql');
+  expect(lerConfiguracao(ambiente)).toMatchObject({
+    token: 't', modo: 'preparo', modelo: 'm', pastaDeDados: '/srv/agente-dados', preparo: { dadosFicticios: true, demonstracao: false },
+    segredos: { SENHA_DO_PACOTE: 'valor "inventado" $1' },
+  });
+  // @ts-expect-error o modo de preparo não é um dos que uma sala pode ter
+  montarAmbienteDoAgente({ token: 't', projeto: { modelo: 'm' }, receita: TELA_E_API, modo: 'preparo' });
+});
+
 it('o agente recebe os processos de apoio, e nunca o ajuste nem as senhas da demonstração', async () => {
   const receita = { ...TELA_E_API, ajuste: AJUSTE, demonstracao: DEMONSTRACAO };
   const texto = montarAmbienteDoAgente({ token: 't', projeto: { modelo: 'm' }, receita });
-  expect(lerConfiguracao(await lerComoShell(texto)).receita).toEqual({
+  expect(lerConfiguracao(await lerComoShell(texto))).toHaveProperty('receita', {
     ...TELA_E_API.agente, porta: 5173, prontidao: { caminho: '/', status: 200, limiteSegundos: 120 },
     apoio: [{ nome: 'api', porta: 3001, caminhos: ['/api', '/imagens'] }, { nome: 'fila', porta: 3002 }],
   });

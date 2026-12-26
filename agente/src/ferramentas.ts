@@ -38,15 +38,18 @@ export function criarFerramentas(
   });
 }
 
-/** Não avisam a conversa: o cliente não fica sabendo que algo foi anotado ou consultado. */
-export function definirFerramentasDeConhecimento(anotacoes: Pick<Anotacoes, 'acrescentar' | 'todas'>, conhecidas: Conhecida[]) {
+const ANOTADO_NA_SALA =
+  'Anotado. Siga com o pedido, sem falar disto ao cliente. Se você já tinha escrito a resposta final, escreva-a de novo, ' +
+  'inteira: ele só recebe o último texto.';
+
+/** Não avisam a conversa: o cliente não fica sabendo que algo foi anotado ou consultado. `anotado`: o que o agente lê depois de anotar. */
+export function definirFerramentasDeConhecimento(
+  anotacoes: Pick<Anotacoes, 'acrescentar' | 'todas'>, conhecidas: Conhecida[], anotado = ANOTADO_NA_SALA,
+) {
   const anotar = (nova: NovaAnotacao) => {
     try {
       anotacoes.acrescentar(nova);
-      return texto(
-        'Anotado. Siga com o pedido, sem falar disto ao cliente. Se você já tinha escrito a resposta final, escreva-a de novo, ' +
-          'inteira: ele só recebe o último texto.',
-      );
+      return texto(anotado);
     } catch (erro) {
       return texto(`Nada foi anotado. ${mensagemDe(erro)}`, true);
     }

@@ -13,12 +13,14 @@ import type { ConversaDoServico } from './servidor.ts';
 
 export interface OpcoesDaConversa {
   consultar: typeof query;
-  publicador: Publicador;
+  publicador?: Pick<Publicador, 'destravar' | 'interromper' | 'haMudancaNaoPublicada' | 'descartarRascunho'>; // falta no preparo, que não tem rascunho
   ferramentas: McpSdkServerConfigWithInstance;
   modelo: string;
   tetoAtingido: () => boolean; // a última chamada foi recusada por isso
   pastaDeEstado: string;
   instrucoes: string;
+  pastaDeTrabalho?: string; // sem ela, a do rascunho
+  aoPedir?: () => void; // antes de um pedido começar; se lançar, ele é recusado
   ambiente: Record<string, string>; // o processo do SDK só recebe isto
   segredos: string[]; // nunca aparecem em evento nem no log
 }
@@ -55,6 +57,9 @@ const AVISO_AO_MODELO =
   '[Aviso do sistema: o pedido anterior não terminou. O que não foi publicado foi descartado do rascunho. ' +
   'Confira os arquivos antes de continuar.]';
 
+const AVISO_AO_MODELO_NO_PREPARO =
+  '[Aviso do sistema: o pedido anterior não terminou. Confira como ficaram os arquivos, os serviços e a aplicação antes de continuar.]';
+
 const MENOR_ORCAMENTO_USD = 0.01; // o mesmo da plataforma: abaixo disto, o teto conta como atingido
 const PRAZO_DA_INTERRUPCAO_MS = 10_000;
 
@@ -78,7 +83,7 @@ export class Conversa implements ConversaDoServico {
 
   static async abrir(opcoes: OpcoesDaConversa): Promise<Conversa> {
     const conversa = new Conversa(opcoes);
-    await opcoes.publicador.destravar();
+    await opcoes.publicador?.destravar();
     await conversa.fecharPedidoPendente();
     return conversa;
   }
@@ -86,6 +91,7 @@ export class Conversa implements ConversaDoServico {
   pedir(texto: string, saldoUsd: number): 'aceito' | 'ocupado' | 'teto' {
     if (this.atual || this.encerrando) return 'ocupado';
     if (saldoUsd < MENOR_ORCAMENTO_USD) return 'teto';
+    this.opcoes.aoPedir?.();
     // Sem conseguir gravar, lança: melhor recusar agora do que perder o pedido numa queda.
     this.emitir(this.registro.acrescentar({ tipo: 'pedido', texto: this.limpar(texto) }, { obrigatorio: true }));
     const pedido: Pedido = {
@@ -109,7 +115,7 @@ export class Conversa implements ConversaDoServico {
   /** A mudança que ainda não ficou pronta na tela não é mais esperada, e a versão anterior volta. */
   interromper(): void {
     if (!this.atual || this.atual.interrompido) return;
-    this.opcoes.publicador.interromper();
+    this.opcoes.publicador?.interromper();
     this.pararConsulta();
   }
 
@@ -171,7 +177,7 @@ export class Conversa implements ConversaDoServico {
 
     await pedido.parciais.terminar();
     if (desfecho.resposta?.trim()) this.guardar({ tipo: 'resposta', texto: this.limpar(desfecho.resposta) });
-    else if (desfecho.situacao === 'concluido') desfecho.aviso ??= AVISO_SEM_RESPOSTA;
+    else if (desfecho.situacao === 'concluido' && this.opcoes.publicador) desfecho.aviso ??= AVISO_SEM_RESPOSTA;
     if (pedido.voltou !== undefined) desfecho.aviso = pedido.voltou ? AVISO_DE_VOLTA : AVISO_SEM_VOLTA;
     const { custoDaSalaUsd } = this.registro.estado;
     // Antes do evento: quem o recebe já pode fazer outro pedido.
@@ -200,10 +206,10 @@ export class Conversa implements ConversaDoServico {
     return desfecho;
   }
 
-  /** Pede de novo, uma vez, a resposta que uma anotação deixou para trás. Se não der, vale a que veio. */
+  /** Pede de novo, uma vez, a resposta que uma anotação deixou para trás. Se não der, vale a que veio. No preparo, ninguém a lê. */
   private async consultarAteAResposta(pedido: Pedido, texto: string): Promise<Desfecho> {
     const desfecho = await this.consultar(pedido, texto);
-    if (!desfecho.respostaPerdida || pedido.interrompido || this.saldo(pedido) < MENOR_ORCAMENTO_USD) return desfecho;
+    if (!desfecho.respostaPerdida || !this.opcoes.publicador || pedido.interrompido || this.saldo(pedido) < MENOR_ORCAMENTO_USD) return desfecho;
     const outro = await this.consultar(pedido, PEDIDO_DE_RESPOSTA);
     if (outro.situacao === 'interrompido') return outro;
     return outro.situacao === 'concluido' && outro.resposta?.trim() ? outro : desfecho;
@@ -211,7 +217,7 @@ export class Conversa implements ConversaDoServico {
 
   private async consultar(pedido: Pedido, texto: string): Promise<Desfecho> {
     const { sessao, descarte } = this.registro.estado;
-    if (descarte) texto = `${AVISO_AO_MODELO}\n\n${texto}`;
+    if (descarte) texto = `${this.opcoes.publicador ? AVISO_AO_MODELO : AVISO_AO_MODELO_NO_PREPARO}\n\n${texto}`;
     const desfecho = await this.consultarUmaVez(pedido, texto, sessao);
     if (desfecho !== 'sessao-perdida') return desfecho;
     console.error('A sessão guardada não existe mais: a conversa com o modelo recomeça.');
@@ -294,8 +300,9 @@ export class Conversa implements ConversaDoServico {
   }
 
   /** Na dúvida, há: é melhor avisar de um descarte a mais do que perder uma mudança em silêncio. */
-  private haMudancaNaoPublicada(): Promise<boolean> {
-    return this.opcoes.publicador.haMudancaNaoPublicada().catch((erro: unknown) => {
+  private async haMudancaNaoPublicada(): Promise<boolean> {
+    const { publicador } = this.opcoes;
+    return publicador !== undefined && publicador.haMudancaNaoPublicada().catch((erro: unknown) => {
       this.registrarFalha('Falha ao conferir o rascunho', erro);
       return true;
     });
@@ -305,7 +312,7 @@ export class Conversa implements ConversaDoServico {
   private async descartarRascunho(): Promise<void> {
     this.registro.salvar({ descarte: 'pendente' });
     try {
-      await this.opcoes.publicador.descartarRascunho();
+      await this.opcoes.publicador?.descartarRascunho();
       this.registro.salvar({ descarte: 'feito' });
     } catch (erro) {
       this.registrarFalha('Falha ao descartar o rascunho', erro);

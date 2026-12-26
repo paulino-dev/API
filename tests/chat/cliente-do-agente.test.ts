@@ -5,6 +5,7 @@ import type { Evento } from '../../agente/src/protocolo.ts';
 import { criarServidorDoAgente } from '../../agente/src/servidor.ts';
 import { ClienteDoAgente, RespostaInvalida, tokenDoAgente, type PrazosDoCliente } from '../../src/chat/cliente-do-agente.js';
 import type { Endereco } from '../../src/salas/gerente.js';
+import { SEM_RECARGA } from '../apoio/receitas-de-exemplo.js';
 import { ConversaFalsa, escutar, pedido, subirServico, TOKEN } from '../apoio/servico-falso.js';
 
 const encerramentos: (() => unknown)[] = [];
@@ -150,6 +151,53 @@ describe('ClienteDoAgente: anotações', () => {
     const pedido = new ClienteDoAgente(mudo, TOKEN).anotacoes(0, desistencia.signal);
     desistencia.abort();
     await expect(pedido).rejects.toThrow();
+  });
+});
+
+describe('ClienteDoAgente: desfecho do preparo', () => {
+  const MUDANCA = { arquivo: 'public/index.php', de: 'Bem-vindo', para: 'Olá', pagina: '/' };
+  const pedir = async (corpo: unknown, status = 200) => {
+    const endereco = await subirCru((_req, res) => void res.writeHead(status).end(typeof corpo === 'string' ? corpo : JSON.stringify(corpo)));
+    return new ClienteDoAgente(endereco, TOKEN).desfecho();
+  };
+
+  it('o serviço de verdade o entrega, só com os campos conhecidos', async () => {
+    const receita = { tipo: 'receita', receita: { ...SEM_RECARGA, estranho: 1 }, mudanca: { ...MUDANCA, estranho: 2 }, estranho: 3 };
+    let desfecho: unknown = null;
+    const servico = await escutar(criarServidorDoAgente(new ConversaFalsa(), TOKEN, { desfecho: () => desfecho as never }));
+    encerramentos.push(servico.parar);
+    const cliente = new ClienteDoAgente(servico.endereco, TOKEN);
+    expect(await cliente.desfecho()).toBeNull();
+    desfecho = receita;
+    expect(await cliente.desfecho()).toEqual({ tipo: 'receita', receita: SEM_RECARGA, mudanca: MUDANCA });
+    desfecho = { tipo: 'pergunta', pergunta: 'Qual delas?' };
+    expect(await cliente.desfecho()).toEqual(desfecho);
+    desfecho = { tipo: 'desistencia', motivo: 'Não é um site.', tentativas: ['Li o projeto.'] };
+    expect(await cliente.desfecho()).toEqual(desfecho);
+  });
+
+  it.each([
+    ['a receita que não serve', { tipo: 'receita', receita: { ...SEM_RECARGA, porta: 80 }, mudanca: MUDANCA }, /"porta"/],
+    ['a mudança para fora do projeto', { tipo: 'receita', receita: SEM_RECARGA, mudanca: { ...MUDANCA, arquivo: '../fora' } }, /"arquivo"/],
+    ['sem a mudança', { tipo: 'receita', receita: SEM_RECARGA }, /mudanca/],
+    ['a pergunta grande demais', { tipo: 'pergunta', pergunta: 'x'.repeat(2001) }, /pergunta/],
+    ['tentativas demais', { tipo: 'desistencia', motivo: 'm', tentativas: Array(31).fill('t') }, /tentativas/],
+    ['outro tipo', { tipo: 'conteudo' }, /desconhecido/], ['uma lista', ['conteudo'], /objeto/], ['o que não é JSON', '{"conteudo', /formato/],
+    ['mais de 1 MB', ' '.repeat(1024 * 1024 + 1), /1048576/],
+  ])('recusa %s, com o motivo e sem o conteúdo', async (_caso, corpo, motivo) => {
+    const erro = await pedir(corpo).catch((falha: unknown) => falha) as Error;
+    expect(erro).toBeInstanceOf(RespostaInvalida);
+    expect(erro.message).toMatch(motivo);
+    expect(erro.message).not.toContain('conteudo');
+  });
+
+  it('numa sala, em que ele não existe, e quando o serviço falha, lança', async () => {
+    const { endereco } = await subirComConversa();
+    for (const pedido of [new ClienteDoAgente(endereco, TOKEN).desfecho(), pedir('', 500)]) {
+      const erro = await pedido.catch((falha: unknown) => falha);
+      expect(erro).toBeInstanceOf(Error);
+      expect(erro).not.toBeInstanceOf(RespostaInvalida);
+    }
   });
 });
 

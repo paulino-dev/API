@@ -1,0 +1,210 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Projeto } from '../../src/projetos/projetos.js';
+import { VmDoPreparo, type DependenciasDaVm } from '../../src/preparo/vm-do-preparo.js';
+import type { Resultado } from '../../src/comando.js';
+import { PREPARO_COMUM } from '../../src/salas/imagem-base.js';
+import { DEMONSTRACAO } from '../apoio/receitas-de-exemplo.js';
+import { incusFalso } from '../apoio/incus-falso.js';
+
+const projeto: Projeto = {
+  id: 'loja', nome: 'Loja', repositorio: 'https://exemplo.invalid/loja.git', branch: 'main', modelo: 'claude-x', tetoPorSalaUsd: 10, ativo: true,
+} as Projeto;
+const ID = '0a1b2c3d';
+const NOME = `preparo-loja-${ID}`;
+const MARCA = { 'user.api.preparo': '1' };
+const SEGREDO = 'segredo-inventado-do-projeto';
+const falha = (erro: string): Resultado => ({ codigo: 1, saida: '', erro });
+
+let pasta: string;
+let interceptar: (argumentos: string[]) => Resultado | undefined;
+let incus: ReturnType<typeof incusFalso>;
+let pacotes: string[];
+let responde: ReturnType<typeof vi.fn<(host: string, id: string) => Promise<boolean>>>;
+
+beforeEach(() => {
+  pasta = mkdtempSync(join(tmpdir(), 'api-vm-'));
+  interceptar = () => undefined;
+  incus = incusFalso((argumentos) => interceptar(argumentos));
+  pacotes = [];
+  responde = vi.fn(async () => true);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  rmSync(pasta, { recursive: true, force: true });
+});
+
+const abrir = (extras: Partial<DependenciasDaVm> = {}) => new VmDoPreparo({
+  incus: incus.cliente,
+  async obterCodigo() {
+    const arquivoTar = join(mkdtempSync(join(pasta, 'tar-')), 'x.tar.gz');
+    writeFileSync(arquivoTar, 'código');
+    pacotes.push(arquivoTar);
+    return { arquivoTar, commit: 'a'.repeat(40) };
+  },
+  empacotarAgente: async (destino) => writeFileSync(destino, 'agente'),
+  segredosDeTeste: async () => ({ SENHA_DO_PACOTE: SEGREDO }),
+  token: (id) => `token-de-${id}`,
+  responde,
+  conhecimento: async () => ({ anotacoes: [{ assunto: 'Site em PHP' }] } as never),
+  prazos: { intervaloMs: 1, servicoMs: 30, remocaoMs: 30 },
+  ...extras,
+});
+const comandos = () => incus.chamadas.filter(([operacao]) => operacao === 'exec').map((argumentos) => argumentos.at(-1)!);
+const posicao = (trecho: string) => comandos().findIndex((comando) => comando.includes(trecho));
+const enviado = (nome: string) => incus.enviados.find(({ destino }) => destino.endsWith(`/${nome}`))?.conteudo;
+
+describe('criar', () => {
+  it('parte do Ubuntu limpo, no perfil das salas e já com a marca; instala o que é comum, o código e o serviço', async () => {
+    const mensagens: string[] = [];
+    const feita = await abrir().criar(projeto, ID, { aoAvancar: (mensagem) => mensagens.push(mensagem) });
+    expect(feita).toEqual({ host: '10.77.0.23', commit: 'a'.repeat(40) });
+    const [lancamento] = incus.chamadas.filter(([operacao]) => operacao === 'launch');
+    expect(lancamento).toEqual(expect.arrayContaining(['launch', 'images:ubuntu/24.04', NOME, '--vm', '--profile', 'api-sala', '--config', 'user.api.preparo=1']));
+    expect(incus.chamadas.some(([operacao]) => operacao === 'copy')).toBe(false);
+    for (const comando of PREPARO_COMUM) expect(comandos()).toContain(comando);
+    const ordem = ['useradd', 'NOPASSWD: ALL', 'tar -xzf /tmp/projeto.tar.gz', 'worktree add', 'refs/sala/origem', 'npm ci', 'systemd-run --unit api-agente'].map(posicao);
+    expect(ordem).not.toContain(-1);
+    expect(ordem).toEqual([...ordem].sort((a, b) => a - b));
+    expect(pacotes.some(existsSync)).toBe(false);
+    expect(mensagens.length).toBeGreaterThan(3);
+    expect(responde).toHaveBeenCalledWith('10.77.0.23', ID);
+    expect(incus.instancias.get(NOME)).toMatchObject({ status: 'Running', config: MARCA });
+  });
+
+  it('o `sudo` completo é conferido antes de valer', async () => {
+    await abrir().criar(projeto, ID);
+    const comando = comandos()[posicao('NOPASSWD: ALL')]!;
+    expect(comando).toMatch(/visudo -cf .*&& install -m 440 .* \/etc\/sudoers\.d\/api-preparo/);
+    expect(() => execFileSync('bash', ['-n', '-c', comando])).not.toThrow();
+  });
+
+  it('o serviço sobe no modo de preparo, com os segredos de teste em arquivo e nenhuma chave', async () => {
+    await abrir().criar(projeto, ID);
+    const ambiente = enviado('api-agente.env')!;
+    expect(ambiente).toMatch(/^API_AGENTE_MODO="preparo"$/m);
+    expect(ambiente).toMatch(/^API_AGENTE_TOKEN="token-de-0a1b2c3d"$/m);
+    expect(ambiente).toMatch(new RegExp(`^API_AGENTE_SEGREDO_SENHA_DO_PACOTE="${SEGREDO}"$`, 'm'));
+    expect(ambiente).not.toContain('API_AGENTE_RECEITA');
+    expect(enviado('api-app.env')).toMatch(new RegExp(`^SENHA_DO_PACOTE="${SEGREDO}"$`, 'm'));
+    expect(enviado('conhecimento.json')).toContain('Site em PHP');
+    expect(JSON.stringify(incus.chamadas)).not.toMatch(new RegExp(`${SEGREDO}|token-de-`));
+    expect(JSON.stringify([incus.chamadas, incus.enviados])).not.toMatch(/ANTHROPIC|GITHUB|sk-ant|ghp_/);
+  });
+
+  it('leva os dados fictícios e os usuários de demonstração que o projeto já tem, com as senhas só em arquivo', async () => {
+    const dadosFicticios = join(pasta, 'dados.sql');
+    const demonstracao = join(pasta, 'demonstracao.json');
+    writeFileSync(dadosFicticios, 'select 1;');
+    writeFileSync(demonstracao, JSON.stringify(DEMONSTRACAO));
+    await abrir().criar({ ...projeto, dadosFicticios, demonstracao }, ID);
+    expect(enviado('dados-ficticios.sql')).toBe('select 1;');
+    expect(comandos()[posicao('/srv/dados-ficticios.sql')]).toMatch(/install -m 600 -o sala -g sala/);
+    expect(enviado('demonstracao.json')).toContain('senha-de-mentira-1');
+    expect(enviado('api-montagem.env')).toMatch(/^DEMONSTRACAO_SENHA_1="senha-de-mentira-1"$/m);
+    expect(enviado('api-agente.env')).toContain(String.raw`{\"dadosFicticios\":true,\"demonstracao\":true}`);
+    expect(JSON.stringify(incus.chamadas)).not.toContain('senha-de-mentira-1');
+  });
+
+  it('sem o conhecimento, o preparo segue', async () => {
+    await abrir({ conhecimento: async () => { throw new Error('banco fora'); } }).criar(projeto, ID);
+    expect(enviado('conhecimento.json')).toBeUndefined();
+    expect(incus.instancias.has(NOME)).toBe(true);
+  });
+
+  it.each([
+    ['um comando', () => { interceptar = (a) => (a.at(-1)!.includes('npm ci') ? falha(`npm falhou com ${SEGREDO}`) : undefined); }, /npm falhou com \*\*\*/],
+    ['o serviço', () => { responde.mockResolvedValue(false); }, /não respondeu/],
+  ])('quando falha %s, apaga a VM e diz o motivo, sem segredos', async (_caso, preparar, motivo) => {
+    preparar();
+    const erro = await abrir().criar(projeto, ID).catch((e: unknown) => e) as Error;
+    expect(erro.message).toMatch(motivo);
+    expect(erro.message).not.toContain(SEGREDO);
+    expect(incus.instancias.has(NOME)).toBe(false);
+  });
+
+  it('quem desiste no meio não deixa a VM', async () => {
+    const desistencia = new AbortController();
+    interceptar = (a) => { if (a.at(-1)!.includes('worktree add')) desistencia.abort(); return undefined; };
+    await expect(abrir().criar(projeto, ID, { desistir: desistencia.signal })).rejects.toThrow();
+    expect(incus.instancias.has(NOME)).toBe(false);
+    expect(posicao('npm ci')).toBe(-1);
+  });
+
+  it('o que impediria a criação é visto antes de haver uma VM', async () => {
+    await expect(abrir().criar(projeto, 'x; rm')).rejects.toThrow();
+    await expect(abrir().criar({ ...projeto, dadosFicticios: join(pasta, 'falta.sql') }, ID)).rejects.toThrow(/dados fictícios/);
+    incus.armazenamento.usado = incus.armazenamento.total;
+    await expect(abrir().criar(projeto, ID)).rejects.toThrow(/Falta espaço em disco/);
+    expect(incus.chamadas.some(([operacao]) => operacao === 'launch' || operacao === 'delete')).toBe(false);
+  });
+
+  it('não toca numa instância que já existe com o nome, mesmo que seja da plataforma', async () => {
+    for (const config of [{}, MARCA]) {
+      incus.instancias.set(NOME, { status: 'Running', config });
+      await expect(abrir().criar(projeto, ID)).rejects.toThrow(/Já existe/);
+      expect(incus.instancias.has(NOME)).toBe(true);
+    }
+  });
+});
+
+describe('ligar e desligar', () => {
+  beforeEach(() => void incus.instancias.set(NOME, { status: 'Running', config: MARCA, ipv4: '10.77.0.40' }));
+
+  it('desliga guardando o disco, e ao ligar sobe o serviço de novo e devolve o endereço atual', async () => {
+    const vm = abrir();
+    await vm.desligar('loja', ID);
+    expect(incus.instancias.get(NOME)!.status).toBe('Stopped');
+    await vm.desligar('loja', ID); // já está
+    expect(incus.chamadas.filter(([operacao]) => operacao === 'stop')).toHaveLength(1);
+    incus.instancias.get(NOME)!.ipv4 = '10.77.0.41';
+    expect(await vm.ligar('loja', ID)).toBe('10.77.0.41');
+    expect(comandos().at(-1)).toMatch(/systemctl is-active --quiet api-agente \|\|.*systemd-run --unit api-agente/s);
+    expect(responde).toHaveBeenCalledWith('10.77.0.41', ID);
+  });
+
+  it('a que já está ligada não é ligada de novo', async () => {
+    await abrir().ligar('loja', ID);
+    expect(incus.chamadas.some(([operacao]) => operacao === 'start')).toBe(false);
+  });
+
+  it('se o serviço não responder, lança e deixa a VM', async () => {
+    responde.mockResolvedValue(false);
+    await expect(abrir().ligar('loja', ID)).rejects.toThrow(/não respondeu/);
+    expect(incus.instancias.has(NOME)).toBe(true);
+  });
+
+  it('a que não existe, ou não tem a marca, não é tocada', async () => {
+    incus.instancias.get(NOME)!.config = {};
+    const vm = abrir();
+    for (const id of [ID, 'ffffffff']) {
+      await expect(vm.ligar('loja', id)).rejects.toThrow();
+      await expect(vm.desligar('loja', id)).rejects.toThrow();
+      await vm.remover('loja', id);
+    }
+    expect(incus.chamadas.every(([operacao]) => operacao === 'query')).toBe(true);
+    expect(incus.instancias.has(NOME)).toBe(true);
+  });
+});
+
+it('remove só a dela', async () => {
+  incus.instancias.set(NOME, { status: 'Running', config: MARCA });
+  incus.instancias.set('preparo-loja-ffffffff', { status: 'Running', config: MARCA });
+  await abrir().remover('loja', ID);
+  expect([...incus.instancias.keys()]).toEqual(['preparo-loja-ffffffff']);
+});
+
+it('lista só as que têm o nome e a marca, e as que o Incus ainda está criando', async () => {
+  for (const [nome, status, config] of [
+    [NOME, 'Running', MARCA], ['preparo-x-y-0a1b2c3d', 'Stopped', MARCA], ['preparo-loja-ffffffff', 'Stopped', null],
+    ['preparo-loja-eeeeeeee', 'Running', {}], ['preparo-de-aula', 'Running', MARCA], ['sala-loja-0a1b2c3d', 'Running', MARCA], ['prova-loja-0a1b2c3d', 'Running', MARCA],
+  ] as const) incus.instancias.set(nome, { status, config: config && { ...config } });
+  expect(await abrir().listar()).toEqual([
+    { projetoId: 'loja', id: ID, ligada: true }, { projetoId: 'x-y', id: '0a1b2c3d', ligada: false },
+    { projetoId: 'loja', id: 'ffffffff', ligada: false, emTransicao: true },
+  ]);
+});

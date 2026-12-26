@@ -1,0 +1,206 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { setTimeout as esperar } from 'node:timers/promises';
+import type { EntregaDeConhecimento } from '../../agente/src/protocolo.ts';
+import { protegidos } from '../../agente/src/segredos.ts';
+import { comLimite } from '../com-limite.js';
+import { senhasDaDemonstracao } from '../demonstracao.js';
+import { comPastaTemporaria } from '../pasta-temporaria.js';
+import type { Projeto } from '../projetos/projetos.js';
+import {
+  ENVIOS, INICIO_DO_AGENTE, INSTALACAO_DO_AGENTE, montarAmbienteDoPreparo, PREPARO_DO_ENVIO, UNIDADE_DO_AGENTE,
+} from '../salas/agente.js';
+import { enviarAmbienteDaAplicacao } from '../salas/ambiente-da-aplicacao.js';
+import type { CodigoObtido } from '../salas/codigo.js';
+import {
+  DESLIGADA, eIdDeSala, lerNomeDoPreparo, LIGADA, MARCA_DO_PREPARO, nomeDoPreparo, resumirFalha,
+} from '../salas/configuracao-da-sala.js';
+import { enviarDadosFicticios, exigirDadosFicticios } from '../salas/dados-ficticios.js';
+import {
+  criarRascunho, obterCodigoOuDesistir, PASTA_DO_PROJETO, prepararAgente, PREPARO_COMUM, receberCodigo,
+} from '../salas/imagem-base.js';
+import { USUARIO_DA_SALA, type ClienteIncus, type InstanciaIncus } from '../salas/incus.js';
+import { ocultarSegredos } from '../seguranca/ocultar.js';
+import { conferirEspaco } from './prova.js';
+import { removerInsistindo } from './remocao.js';
+
+export interface DependenciasDaVm {
+  incus: ClienteIncus;
+  obterCodigo: (projeto: Projeto) => Promise<CodigoObtido>;
+  empacotarAgente: (destino: string) => Promise<void>;
+  segredosDeTeste: (projetoId: string) => Promise<Record<string, string>>;
+  token: (id: string) => string;
+  responde: (host: string, id: string) => Promise<boolean>;
+  conhecimento?: (projeto: Projeto, commit: string) => Promise<EntregaDeConhecimento>; // o que o agente já começa sabendo
+  prazos?: { intervaloMs?: number; servicoMs?: number; remocaoMs?: number };
+}
+
+/** `emTransicao`: o Incus ainda a cria ou remove, e não há como saber se é da plataforma. */
+export interface PreparoListado { projetoId: string; id: string; ligada: boolean; emTransicao?: true }
+
+const IMAGEM = 'images:ubuntu/24.04';
+const LIMITE_DA_VM_MS = 180_000;
+const PRAZO_DO_SERVICO_MS = 60_000;
+const INTERVALO_MS = 500;
+const PRAZO_PARA_DESLIGAR_MS = 60_000;
+const PRAZO_DO_CONHECIMENTO_MS = 10_000;
+
+// Só esta VM, descartável, tem esta regra: aqui se instala o que o projeto precisar. Não pode ir para `PREPARO_COMUM`, que
+// também é o da imagem.
+const SUDO_COMPLETO =
+  `regra=$(mktemp) && echo '${USUARIO_DA_SALA.nome} ALL=(ALL) NOPASSWD: ALL' > "$regra" && visudo -cf "$regra" && ` +
+  'install -m 440 "$regra" /etc/sudoers.d/api-preparo && rm "$regra"';
+
+// A unidade é transitória: some quando a VM desliga.
+const GARANTIR_O_AGENTE =
+  `systemctl is-active --quiet ${UNIDADE_DO_AGENTE} || { systemctl reset-failed ${UNIDADE_DO_AGENTE} 2>/dev/null; ${INICIO_DO_AGENTE}; }`;
+
+/**
+ * A VM em que o agente descobre como rodar um projeto. Parte de um Ubuntu limpo, na rede e no perfil das salas, e nunca vira
+ * imagem: a receita é provada em outra. Só mexe em instâncias com a marca dela.
+ */
+export class VmDoPreparo {
+  constructor(private readonly d: DependenciasDaVm) {}
+
+  /** Leva minutos. Se falhar, ou se quem pediu desistir, a VM é apagada. */
+  async criar(
+    projeto: Projeto, id: string,
+    { desistir = new AbortController().signal, aoAvancar = () => {} }: { desistir?: AbortSignal; aoAvancar?: (mensagem: string) => void } = {},
+  ): Promise<{ host: string; commit: string }> {
+    if (!eIdDeSala(id)) throw new Error('O identificador do preparo é inválido.');
+    const nome = nomeDoPreparo(projeto.id, id);
+    const incus = this.d.incus.ateDesistir(desistir);
+    await exigirDadosFicticios(projeto.dadosFicticios);
+    const senhas = senhasDaDemonstracao(projeto.demonstracao);
+    const segredos = await this.d.segredosDeTeste(projeto.id);
+    if (await this.achar(nome)) throw new Error(`Já existe uma VM ${nome}.`);
+    await conferirEspaco(incus, 1);
+
+    try {
+      aoAvancar('criando a VM do preparo');
+      await incus.lancarVm(IMAGEM, nome, Object.fromEntries([MARCA_DO_PREPARO]));
+      await incus.aguardarAgente(nome, LIMITE_DA_VM_MS, desistir);
+      for (const [indice, comando] of PREPARO_COMUM.entries()) {
+        aoAvancar(`preparando a VM, ${indice + 1} de ${PREPARO_COMUM.length}`);
+        await incus.executarComSucesso(nome, comando);
+      }
+      await incus.executarComSucesso(nome, SUDO_COMPLETO);
+
+      const commit = await receberCodigo(incus, nome, () => obterCodigoOuDesistir(() => this.d.obterCodigo(projeto), desistir), aoAvancar);
+      await criarRascunho(incus, nome);
+      // É com este commit que a entrega é conferida, seja o que for que o agente faça na pasta.
+      await incus.executarComSucesso(nome, 'git update-ref refs/sala/origem HEAD', { comoSala: true, pasta: PASTA_DO_PROJETO });
+      await enviarAmbienteDaAplicacao(incus, nome, { variaveis: {} }, segredos, senhas);
+      if (projeto.dadosFicticios) await enviarDadosFicticios(incus, nome, projeto.dadosFicticios);
+
+      await prepararAgente(incus, nome, this.d.empacotarAgente, aoAvancar);
+      await this.instalarAgente(incus, nome, projeto, id, commit, segredos);
+      aoAvancar('iniciando o agente');
+      return { host: await this.iniciarAgente(incus, nome, id, desistir), commit };
+    } catch (erro) {
+      await this.remover(projeto.id, id).catch((falha: unknown) => {
+        console.error('A VM %s não pôde ser apagada: %s', nome, resumirFalha(falha));
+      });
+      desistir.throwIfAborted();
+      const mensagem = erro instanceof Error ? erro.message : String(erro);
+      throw new Error(resumirFalha(ocultarSegredos(mensagem, protegidos(segredos), senhas)));
+    }
+  }
+
+  /** Devolve o endereço, que pode ser outro, com o serviço do agente já respondendo. */
+  async ligar(projetoId: string, id: string, desistir: AbortSignal = new AbortController().signal): Promise<string> {
+    const { nome, status } = await this.exigir(projetoId, id);
+    const incus = this.d.incus.ateDesistir(desistir);
+    if (status === DESLIGADA) await incus.iniciar(nome);
+    await incus.aguardarAgente(nome, LIMITE_DA_VM_MS, desistir);
+    return this.iniciarAgente(incus, nome, id, desistir);
+  }
+
+  /** O disco fica como está; o que roda na VM, não. */
+  async desligar(projetoId: string, id: string): Promise<void> {
+    const { nome, status } = await this.exigir(projetoId, id);
+    if (status !== DESLIGADA) await this.d.incus.parar(nome, PRAZO_PARA_DESLIGAR_MS);
+  }
+
+  /** A que não existe conta como removida, e a que não é da plataforma fica. */
+  async remover(projetoId: string, id: string): Promise<void> {
+    const { remocaoMs: prazoMs, intervaloMs } = this.d.prazos ?? {};
+    await removerInsistindo(this.d.incus, nomeDoPreparo(projetoId, id), MARCA_DO_PREPARO[0], { prazoMs, intervaloMs });
+  }
+
+  async listar(): Promise<PreparoListado[]> {
+    return (await this.d.incus.listar()).flatMap(({ nome, status, config }) => {
+      const lido = lerNomeDoPreparo(nome);
+      if (!lido || (config && !temAMarca(config))) return [];
+      return [{ ...lido, ligada: status === LIGADA, ...(!config && { emTransicao: true as const }) }];
+    });
+  }
+
+  private async achar(nome: string): Promise<InstanciaIncus | undefined> {
+    return (await this.d.incus.listar()).find((instancia) => instancia.nome === nome);
+  }
+
+  private async exigir(projetoId: string, id: string): Promise<InstanciaIncus> {
+    const nome = nomeDoPreparo(projetoId, id);
+    const instancia = await this.achar(nome);
+    if (!instancia) throw new Error(`A VM ${nome} não existe mais.`);
+    if (!temAMarca(instancia.config)) throw new Error(`A VM ${nome} não foi criada pela plataforma, ou ainda está sendo criada.`);
+    return instancia;
+  }
+
+  // Os segredos só existem em arquivos: os argumentos ficam visíveis no `ps` e nas mensagens de erro.
+  private async instalarAgente(
+    incus: ClienteIncus, nome: string, projeto: Projeto, id: string, commit: string, segredos: Record<string, string>,
+  ): Promise<void> {
+    await incus.executarComSucesso(nome, PREPARO_DO_ENVIO);
+    await comPastaTemporaria('api-agente-', async (pasta) => {
+      const pacote = join(pasta, 'agente.tar.gz');
+      const ambiente = join(pasta, 'api-agente.env');
+      await this.d.empacotarAgente(pacote);
+      await writeFile(ambiente, montarAmbienteDoPreparo({ token: this.d.token(id), projeto, segredos }), { mode: 0o600 });
+      await incus.enviarArquivo(nome, pacote, ENVIOS.pacote);
+      await incus.enviarArquivo(nome, ambiente, ENVIOS.ambiente);
+      if (projeto.demonstracao) await incus.enviarArquivo(nome, projeto.demonstracao, ENVIOS.demonstracao);
+      const conhecimento = await this.obterConhecimento(projeto, commit);
+      if (!conhecimento) return;
+      const arquivo = join(pasta, 'conhecimento.json');
+      await writeFile(arquivo, JSON.stringify(conhecimento), { mode: 0o600 });
+      await incus.enviarArquivo(nome, arquivo, ENVIOS.conhecimento);
+    });
+    await incus.executarComSucesso(nome, INSTALACAO_DO_AGENTE);
+  }
+
+  /** Sem ele, o agente só descobre tudo do começo. */
+  private async obterConhecimento(projeto: Projeto, commit: string): Promise<EntregaDeConhecimento | undefined> {
+    const { conhecimento } = this.d;
+    if (!conhecimento) return undefined;
+    try {
+      const entrega = await comLimite(PRAZO_DO_CONHECIMENTO_MS, () => conhecimento(projeto, commit), () => {
+        throw new Error(`não terminou em ${PRAZO_DO_CONHECIMENTO_MS / 1000} s`);
+      });
+      return entrega.anotacoes.length > 0 ? entrega : undefined;
+    } catch (erro) {
+      console.error('Projeto %s: o conhecimento não foi enviado ao agente do preparo: %s', projeto.id, resumirFalha(erro));
+      return undefined;
+    }
+  }
+
+  private async iniciarAgente(incus: ClienteIncus, nome: string, id: string, desistir: AbortSignal): Promise<string> {
+    const { intervaloMs = INTERVALO_MS, servicoMs = PRAZO_DO_SERVICO_MS } = this.d.prazos ?? {};
+    await incus.executarComSucesso(nome, GARANTIR_O_AGENTE);
+    const prazo = performance.now() + servicoMs;
+    for (;;) {
+      const host = await incus.ipv4(nome);
+      if (host && (await this.d.responde(host, id))) return host;
+      if (performance.now() >= prazo) {
+        throw new Error(`O agente do preparo não respondeu em ${servicoMs / 1000} s. Veja journalctl -u ${UNIDADE_DO_AGENTE} na VM ${nome}.`);
+      }
+      await esperar(intervaloMs, undefined, { signal: desistir });
+    }
+  }
+}
+
+function temAMarca(config: Record<string, string> | null): boolean {
+  const [chave, valor] = MARCA_DO_PREPARO;
+  return config?.[chave] === valor;
+}

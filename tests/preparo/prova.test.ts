@@ -131,6 +131,13 @@ it('a VM de prova recebe os segredos de teste e o modo de prova, e nada da plata
   expect(JSON.stringify(incus.chamadas)).not.toContain(tokens[0]);
 });
 
+it('nem a imagem nem a VM de prova, montada como uma sala, têm o `sudo` completo do preparo', async () => {
+  await fazer();
+  const regras = incus.chamadas.map((argumentos) => argumentos.at(-1)!).filter((comando) => comando.includes('NOPASSWD'));
+  expect(regras).toEqual([expect.stringContaining('sala ALL=(root) NOPASSWD: /usr/bin/systemctl restart api-app')]);
+  expect(JSON.stringify(incus.chamadas)).not.toMatch(/NOPASSWD: ALL|api-preparo/);
+});
+
 it('sem mudança de teste, confere só as páginas', async () => {
   expect(await fazer({ mudanca: undefined })).toMatchObject({ passou: true });
   expect(servico.feitos).toEqual(['ler / sem entrar', 'entrar 0', 'entrar 1']);

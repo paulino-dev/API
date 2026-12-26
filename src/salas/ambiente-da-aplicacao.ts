@@ -29,7 +29,7 @@ export const REMOCAO_DO_AMBIENTE_DA_MONTAGEM = `rm -f ${AMBIENTE_DA_MONTAGEM}`;
  * dos usuários; a aplicação não as recebe. `passo` cerca cada comando.
  */
 export async function enviarAmbienteDaAplicacao(
-  incus: ClienteIncus, nome: string, receita: Receita, segredos: Record<string, string>, senhas: string[] = [],
+  incus: ClienteIncus, nome: string, receita: Pick<Receita, 'variaveis'>, segredos: Record<string, string>, senhas: string[] = [],
   passo: (acao: () => Promise<unknown>) => Promise<unknown> = (acao) => acao(),
 ): Promise<void> {
   const { nome: usuario } = USUARIO_DA_SALA;

@@ -24,10 +24,10 @@ const ERROS_DE_CONFIGURACAO = new Set([
 const TENTATIVAS_COM_ERRO_DE_CONFIGURACAO = 3;
 
 /** O que vale para todas as consultas. */
-export function montarOpcoesDoSdk({ modelo, instrucoes, ferramentas, ambiente }: OpcoesDaConversa): Options {
+export function montarOpcoesDoSdk({ modelo, instrucoes, ferramentas, ambiente, pastaDeTrabalho = '/srv/rascunho' }: OpcoesDaConversa): Options {
   return {
     model: modelo,
-    cwd: '/srv/rascunho',
+    cwd: pastaDeTrabalho,
     env: ambiente,
     systemPrompt: { type: 'preset', preset: 'claude_code', append: instrucoes },
     tools: [...FERRAMENTAS_DE_LEITURA, ...FERRAMENTAS_DE_MUDANCA],

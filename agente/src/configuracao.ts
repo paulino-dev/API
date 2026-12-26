@@ -13,15 +13,21 @@ export interface ReceitaDoAgente {
   apoio?: ApoioDoAgente[]; // os outros processos da aplicação
 }
 
-export interface Configuracao {
+/** O que o projeto já tem cadastrado, e a receita precisa respeitar. */
+export interface DadosDoPreparo { dadosFicticios: boolean; demonstracao: boolean }
+
+// Na prova da receita não há conversa nem IA. No preparo, a receita ainda não existe: é o que o agente vai escrever.
+type PorModo =
+  | { modo: 'conversa' | 'prova'; receita: ReceitaDoAgente & AmbienteDaPublicacao['receita'] }
+  | { modo: 'preparo'; preparo: DadosDoPreparo };
+
+export type Configuracao = PorModo & {
   token: string;
-  modo: 'conversa' | 'prova'; // na prova da receita não há conversa nem IA
   modelo: string;
   pastaDeDados: string;
-  receita: ReceitaDoAgente & AmbienteDaPublicacao['receita'];
   ambienteDoAgente: Record<string, string>; // o que o processo do SDK herda deste
   segredos: Record<string, string>; // os de teste, por nome: só para os comandos da receita
-}
+};
 
 const PASTA_DE_DADOS_PADRAO = '/srv/agente-dados';
 /** Cada segredo de teste do projeto vem numa variável, com este começo e o nome dele. */
@@ -44,18 +50,29 @@ export function lerConfiguracao(ambiente: NodeJS.ProcessEnv): Configuracao {
   );
   return {
     token,
-    modo: lerModo(ambiente.API_AGENTE_MODO),
+    ...lerModo(ambiente),
     modelo: exigir(ambiente, 'API_AGENTE_MODELO'),
     pastaDeDados: ambiente.API_AGENTE_DADOS || PASTA_DE_DADOS_PADRAO,
-    receita: lerReceita(exigir(ambiente, 'API_AGENTE_RECEITA')),
     ambienteDoAgente: Object.fromEntries(herdadas),
     segredos,
   };
 }
 
-function lerModo(valor: string | undefined): Configuracao['modo'] {
-  if (valor && valor !== 'prova') throw new Error('Variável de ambiente inválida: API_AGENTE_MODO');
-  return valor ? 'prova' : 'conversa';
+function lerModo(ambiente: NodeJS.ProcessEnv): PorModo {
+  const modo = ambiente.API_AGENTE_MODO || 'conversa';
+  if (modo === 'preparo') return { modo, preparo: lerPreparo(exigir(ambiente, 'API_AGENTE_PREPARO')) };
+  if (modo !== 'conversa' && modo !== 'prova') throw new Error('Variável de ambiente inválida: API_AGENTE_MODO');
+  return { modo, receita: lerReceita(exigir(ambiente, 'API_AGENTE_RECEITA')) };
+}
+
+function lerPreparo(json: string): DadosDoPreparo {
+  try {
+    const { dadosFicticios, demonstracao } = JSON.parse(json) as Record<string, unknown>;
+    if (typeof dadosFicticios === 'boolean' && typeof demonstracao === 'boolean') return { dadosFicticios, demonstracao };
+  } catch {
+    // A mensagem é a mesma, e não mostra o valor.
+  }
+  throw new Error('Variável de ambiente inválida: API_AGENTE_PREPARO');
 }
 
 function exigir(ambiente: NodeJS.ProcessEnv, nome: string): string {

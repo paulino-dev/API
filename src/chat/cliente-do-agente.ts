@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { request, type RequestOptions } from 'node:http';
 import { setTimeout as esperar } from 'node:timers/promises';
+import { conferirDesfecho, type DesfechoDoPreparo } from '../../agente/src/entrega.ts';
 import type { Anotacao, Atividade, Evento, Situacao } from '../../agente/src/protocolo.ts';
 import { eNumero } from '../conhecimento/filtro.js';
 import { eObjeto } from '../json.js';
@@ -27,6 +28,7 @@ const PRAZOS: PrazosDoCliente = {
 const PRAZO_DA_SAUDE_MS = 2000;
 const LIMITE_DA_LINHA = 4 * 1024 * 1024;
 const LIMITE_DAS_ANOTACOES = 1024 * 1024; // em bytes
+const LIMITE_DO_DESFECHO = 1024 * 1024; // em bytes; a receita tem até 500 KB
 const ANOTACOES_POR_VEZ = 50;
 
 const SITUACOES: Record<Situacao, true> = { concluido: true, interrompido: true, falhou: true, teto: true };
@@ -89,17 +91,29 @@ export class ClienteDoAgente {
     const { status, corpo } = await this.baixar(`/anotacoes?desde=${desde}`, LIMITE_DAS_ANOTACOES, desistir);
     if (status === 404) return []; // a sala é de antes das anotações
     if (status !== 200) throw new Error(`O serviço do agente respondeu ${status} ao pedido das anotações.`);
-    let dados: unknown;
-    try {
-      dados = JSON.parse(corpo);
-    } catch {
-      // Fica sem valor: a mensagem original mostraria um pedaço do que veio.
-    }
+    const dados = lerJson(corpo);
     if (!Array.isArray(dados)) throw new RespostaInvalida('O serviço do agente mandou anotações num formato inválido.');
     const numeradas = dados.filter((item): item is Anotacao => eObjeto(item) && eNumero(item.n));
     if (numeradas.length < dados.length) console.error('O serviço do agente mandou anotações sem número válido, que foram ignoradas.');
     // O cursor passa a ser o maior número recebido: as que ficam para a próxima vez têm de ser as últimas.
     return numeradas.filter(({ n }) => n > desde).sort((a, b) => a.n - b.n).slice(0, ANOTACOES_POR_VEZ);
+  }
+
+  /**
+   * Como terminou o último pedido do preparo, já conferido; `null` se ele não disse. Lança `RespostaInvalida`, com o motivo e sem o
+   * conteúdo, se o que veio não servir.
+   */
+  async desfecho(desistir?: AbortSignal): Promise<DesfechoDoPreparo | null> {
+    const { status, corpo } = await this.baixar('/desfecho', LIMITE_DO_DESFECHO, desistir);
+    if (status !== 200) throw new Error(`O serviço do agente respondeu ${status} ao pedido do desfecho.`);
+    const dados = lerJson(corpo);
+    if (dados === undefined) throw new RespostaInvalida('O serviço do agente mandou o desfecho num formato inválido.');
+    if (dados === null) return null;
+    try {
+      return conferirDesfecho(dados);
+    } catch (erro) {
+      throw new RespostaInvalida((erro as Error).message);
+    }
   }
 
   /** Recebe os eventos, reconectando sempre que a conexão cai, até a função devolvida ser chamada. */
@@ -210,13 +224,17 @@ export class ClienteDoAgente {
   }
 }
 
-function lerEvento(linha: string): Evento | undefined {
-  let dados: unknown;
+/** `undefined` se não for um JSON: a mensagem original mostraria um pedaço do que veio. */
+function lerJson(texto: string): unknown {
   try {
-    dados = JSON.parse(linha);
+    return JSON.parse(texto);
   } catch {
     return undefined;
   }
+}
+
+function lerEvento(linha: string): Evento | undefined {
+  const dados = lerJson(linha);
   if (!eObjeto(dados) || !eUmDe(VALIDACOES, dados.tipo)) return undefined;
   return VALIDACOES[dados.tipo as Evento['tipo']](dados) ? (dados as unknown as Evento) : undefined;
 }

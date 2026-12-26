@@ -77,23 +77,36 @@ export interface DadosDoAmbiente {
 /** O conteúdo do EnvironmentFile. As variáveis estão descritas em agente/src/principal.ts. */
 export function montarAmbienteDoAgente({ token, projeto, receita, segredos = {}, modo }: DadosDoAmbiente): string {
   const { caminho, status, limiteSegundos } = receita.prontidao;
-  const variaveis: Record<string, string> = {
+  return paraEnvironmentFile({
     ...Object.fromEntries(Object.entries(receita.variaveis).filter(([nome]) => nome.startsWith('DOTNET_'))),
-    PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-    HOME: `/home/${USUARIO_DA_SALA.nome}`,
-    LANG: 'C.UTF-8',
-    PLAYWRIGHT_BROWSERS_PATH: PASTA_DOS_NAVEGADORES,
-    API_AGENTE_TOKEN: token,
-    API_AGENTE_MODELO: projeto.modelo,
-    API_AGENTE_DADOS: PASTA_DE_DADOS_DO_AGENTE,
+    ...ambienteComum(token, projeto, segredos),
     ...(modo && { API_AGENTE_MODO: modo }),
     API_AGENTE_RECEITA: JSON.stringify({
       ...receita.agente, porta: receita.porta, prontidao: { caminho, status, limiteSegundos },
       ...(receita.apoio && { apoio: receita.apoio.map(({ nome, porta, caminhos }) => ({ nome, porta, caminhos })) }),
     }),
+  });
+}
+
+/** O da VM em que o agente descobre como rodar o projeto. Só ela tem este modo: uma sala não pode pedi-lo. */
+export function montarAmbienteDoPreparo({ token, projeto, segredos }: {
+  token: string; projeto: Pick<Projeto, 'modelo' | 'dadosFicticios' | 'demonstracao'>; segredos: Record<string, string>;
+}): string {
+  const tem = { dadosFicticios: Boolean(projeto.dadosFicticios), demonstracao: Boolean(projeto.demonstracao) };
+  return paraEnvironmentFile({ ...ambienteComum(token, projeto, segredos), API_AGENTE_MODO: 'preparo', API_AGENTE_PREPARO: JSON.stringify(tem) });
+}
+
+function ambienteComum(token: string, { modelo }: Pick<Projeto, 'modelo'>, segredos: Record<string, string>): Record<string, string> {
+  return {
+    PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+    HOME: `/home/${USUARIO_DA_SALA.nome}`,
+    LANG: 'C.UTF-8',
+    PLAYWRIGHT_BROWSERS_PATH: PASTA_DOS_NAVEGADORES,
+    API_AGENTE_TOKEN: token,
+    API_AGENTE_MODELO: modelo,
+    API_AGENTE_DADOS: PASTA_DE_DADOS_DO_AGENTE,
     ...Object.fromEntries(Object.entries(segredos).map(([nome, valor]) => [`${PREFIXO_DOS_SEGREDOS}${nome}`, valor])),
   };
-  return paraEnvironmentFile(variaveis);
 }
 
 /** O que o systemd lê com `EnvironmentFile`, e o shell, com `.`: os dois entendem o mesmo. */

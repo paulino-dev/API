@@ -118,6 +118,24 @@ describe('serviço do agente', () => {
     expect((await pedir('/anotacoes', { method: 'POST' })).status).toBe(405);
   });
 
+  it('entrega o desfecho só no preparo, e só com o token; antes de haver um, é nulo', async () => {
+    expect((await (await subir()).pedir('/desfecho')).status).toBe(404);
+    let desfecho: { tipo: 'pergunta'; pergunta: string } | null = null;
+    const { pedir, url } = await subir({ desfecho: () => desfecho });
+    expect((await fetch(`${url}/desfecho`)).status).toBe(401);
+    expect(await (await pedir('/desfecho')).json()).toBeNull();
+    desfecho = { tipo: 'pergunta', pergunta: 'Qual?' };
+    expect(await (await pedir('/desfecho')).json()).toEqual(desfecho);
+    expect((await pedir('/desfecho', { method: 'POST' })).status).toBe(405);
+  });
+
+  it('o limite do texto de um pedido pode ser outro', async () => {
+    const { enviar } = await subir({ limiteDoTexto: 16_000 });
+    expect((await enviar(JSON.stringify({ texto: 'é'.repeat(16_000), saldoUsd: 1 }))).status).toBe(202);
+    const res = await enviar(JSON.stringify({ texto: 'a'.repeat(16_001), saldoUsd: 1 }));
+    expect([res.status, await res.json()]).toEqual([400, { erro: 'Envie um texto de 1 a 16.000 caracteres.' }]);
+  });
+
   it('responde à saúde', async () => {
     const { pedir } = await subir();
     expect((await pedir('/saude')).status).toBe(200);

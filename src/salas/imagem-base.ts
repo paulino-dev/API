@@ -231,7 +231,7 @@ export async function construirImagemBase(
 }
 
 /** Quem desiste não espera o GitHub, e o pacote que chegar depois é apagado. */
-async function obterCodigoOuDesistir(obterCodigo: () => Promise<CodigoObtido>, desistir: AbortSignal): Promise<CodigoObtido> {
+export async function obterCodigoOuDesistir(obterCodigo: () => Promise<CodigoObtido>, desistir: AbortSignal): Promise<CodigoObtido> {
   const codigo = obterCodigo();
   try {
     return await ateDesistir(desistir, () => codigo);
@@ -239,6 +239,34 @@ async function obterCodigoOuDesistir(obterCodigo: () => Promise<CodigoObtido>, d
     void codigo.then(({ arquivoTar }) => rm(arquivoTar, { force: true })).catch(() => {});
     throw erro;
   }
+}
+
+/** Deixa em `PASTA_DO_PROJETO`, de `sala`, o código do repositório. Devolve o commit. O pacote local não sobra. */
+export async function receberCodigo(
+  incus: ClienteIncus, nome: string, obterCodigo: () => Promise<CodigoObtido>, aoAvancar: (mensagem: string) => void,
+): Promise<string> {
+  const { nome: usuario } = USUARIO_DA_SALA;
+  aoAvancar('preparando as pastas do código');
+  // /srv é do root: o usuário da sala não conseguiria criar as pastas.
+  await incus.executarComSucesso(nome, `install -d -o ${usuario} -g ${usuario} ${PASTA_DO_PROJETO} ${PASTA_DO_RASCUNHO}`);
+  aoAvancar('obtendo o código');
+  const { arquivoTar, commit } = await obterCodigo();
+  try {
+    aoAvancar('enviando o código');
+    await incus.enviarArquivo(nome, arquivoTar, PACOTE_NA_VM);
+  } finally {
+    await rm(arquivoTar, { force: true });
+  }
+  await incus.executarComSucesso(nome, comandoDeExtracao('/srv', PASTA_DO_PROJETO));
+  return commit;
+}
+
+export async function criarRascunho(incus: ClienteIncus, nome: string): Promise<void> {
+  await incus.executarComSucesso(
+    nome,
+    `git -C ${PASTA_DO_PROJETO} worktree add -q -b ${BRANCH_DO_RASCUNHO} ${PASTA_DO_RASCUNHO}`,
+    { comoSala: true, pasta: PASTA_DO_PROJETO },
+  );
 }
 
 // O código, o rascunho em que o agente trabalha e a primeira compilação, para a sala abrir mais rápido.
@@ -251,21 +279,8 @@ async function prepararCodigo(
   segredos: Record<string, string>,
   senhas: string[],
 ): Promise<void> {
-  const { nome: usuario } = USUARIO_DA_SALA;
   const comoSala = { comoSala: true, pasta: PASTA_DO_PROJETO };
-
-  aoAvancar('preparando as pastas do código');
-  // /srv é do root: o usuário da sala não conseguiria criar as pastas.
-  await incus.executarComSucesso(nome, `install -d -o ${usuario} -g ${usuario} ${PASTA_DO_PROJETO} ${PASTA_DO_RASCUNHO}`);
-  aoAvancar('obtendo o código');
-  const { arquivoTar } = await obterCodigo();
-  try {
-    aoAvancar('enviando o código');
-    await incus.enviarArquivo(nome, arquivoTar, PACOTE_NA_VM);
-  } finally {
-    await rm(arquivoTar, { force: true });
-  }
-  await incus.executarComSucesso(nome, comandoDeExtracao('/srv', PASTA_DO_PROJETO));
+  await receberCodigo(incus, nome, obterCodigo, aoAvancar);
 
   if (receita.ajuste) {
     aoAvancar('aplicando o ajuste da receita');
@@ -274,11 +289,7 @@ async function prepararCodigo(
     await incus.executarComSucesso(nome, `rm -f ${AJUSTE_NA_VM}`);
   }
   aoAvancar('criando o rascunho');
-  await incus.executarComSucesso(
-    nome,
-    `git -C ${PASTA_DO_PROJETO} worktree add -q -b ${BRANCH_DO_RASCUNHO} ${PASTA_DO_RASCUNHO}`,
-    comoSala,
-  );
+  await criarRascunho(incus, nome);
   if (receita.aquecimento.length === 0) return;
   aoAvancar('enviando o ambiente da aplicação');
   await enviarAmbienteDaAplicacao(incus, nome, receita, segredos, senhas);
@@ -290,7 +301,7 @@ async function prepararCodigo(
 }
 
 // O serviço e o navegador dele são do root: `sala` lê e executa, mas não muda.
-async function prepararAgente(
+export async function prepararAgente(
   incus: ClienteIncus,
   nome: string,
   empacotar: (destino: string) => Promise<void>,

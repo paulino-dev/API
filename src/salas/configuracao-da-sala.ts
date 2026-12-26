@@ -31,6 +31,20 @@ export function lerNomeDaProva(nome: string): { projetoId: string; id: string } 
   return projetoId && id ? { projetoId, id } : undefined;
 }
 
+// A VM em que o agente descobre como rodar um projeto. Fica entre um pedido e outro, desligada.
+const FORMATO_DO_NOME_DO_PREPARO = /^preparo-([a-z0-9-]{1,20})-([0-9a-f]{8})$/;
+/** Já vai na criação, pelo mesmo motivo da de prova. */
+export const MARCA_DO_PREPARO: [chave: string, valor: string] = ['user.api.preparo', '1'];
+
+export function nomeDoPreparo(projetoId: string, id: string): string {
+  return `preparo-${projetoId}-${id}`;
+}
+
+export function lerNomeDoPreparo(nome: string): { projetoId: string; id: string } | undefined {
+  const [, projetoId, id] = FORMATO_DO_NOME_DO_PREPARO.exec(nome) ?? [];
+  return projetoId && id ? { projetoId, id } : undefined;
+}
+
 // O `status` do Incus.
 export const LIGADA = 'Running';
 export const CONGELADA = 'Frozen';

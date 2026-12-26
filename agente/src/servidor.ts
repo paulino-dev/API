@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
+import type { DesfechoDoPreparo } from './entrega.ts';
 import type { Anotacao, Evento } from './protocolo.ts';
 
 export interface ConversaDoServico {
@@ -11,6 +12,8 @@ export interface ConversaDoServico {
 
 export interface OpcoesDoServidor {
   anotacoes?: (desde: number) => Anotacao[]; // as primeiras com n > desde
+  desfecho?: () => DesfechoDoPreparo | null; // só no preparo: como terminou o último pedido
+  limiteDoTexto?: number; // de um pedido, em caracteres
   intervaloDaLinhaVaziaMs?: number;
   aceitarPortao?: (socket: Socket) => void; // cada conexão aberta para levar as chamadas do agente à plataforma
 }
@@ -22,7 +25,7 @@ export const PORTA_DO_AGENTE = 5190;
 const INTERVALO_DA_LINHA_VAZIA_MS = 15_000; // mantém a conexão aberta quando não há eventos
 const LIMITE_DO_PENDENTE = 1024 * 1024;
 const LIMITE_DO_CORPO = 64 * 1024;
-const LIMITE_DO_TEXTO = 8000;
+const LIMITE_DO_TEXTO = 8000; // milhares inteiros, como a mensagem o diz
 
 const RECUSAS = {
   ocupado: [409, 'Já há um pedido em andamento.'],
@@ -32,7 +35,9 @@ const RECUSAS = {
 /** Só a plataforma fala com este HTTP. Quem escolhe o endereço e escuta é quem chama. */
 export function criarServidorDoAgente(conversa: ConversaDoServico, token: string, opcoes: OpcoesDoServidor = {}): Server {
   const intervalo = opcoes.intervaloDaLinhaVaziaMs ?? INTERVALO_DA_LINHA_VAZIA_MS;
+  const { desfecho, limiteDoTexto = LIMITE_DO_TEXTO } = opcoes;
   const rotas: Rotas = {
+    ...(desfecho && { '/desfecho': { metodo: 'GET', atender: (_req, res) => entregarJson(res, desfecho()) } }),
     '/eventos': { metodo: 'GET', atender: (_req, res, consulta) => transmitir(res, consulta.get('desde') ?? '0') },
     '/anotacoes': { metodo: 'GET', atender: (_req, res, consulta) => entregarAnotacoes(res, consulta.get('desde') ?? '0') },
     '/pedidos': { metodo: 'POST', atender: receberPedido },
@@ -49,8 +54,8 @@ export function criarServidorDoAgente(conversa: ConversaDoServico, token: string
     const corpo = await lerCorpo(req);
     if (corpo === undefined) return recusar(res, 413, 'O pedido é grande demais.');
     const { texto, saldoUsd } = lerCampos(corpo);
-    if (typeof texto !== 'string' || !texto.trim() || texto.length > LIMITE_DO_TEXTO) {
-      return recusar(res, 400, 'Envie um texto de 1 a 8.000 caracteres.');
+    if (typeof texto !== 'string' || !texto.trim() || texto.length > limiteDoTexto) {
+      return recusar(res, 400, `Envie um texto de 1 a ${limiteDoTexto / 1000}.000 caracteres.`);
     }
     if (typeof saldoUsd !== 'number' || !Number.isFinite(saldoUsd)) return recusar(res, 400, 'Envie o saldo da sala.');
     const resultado = conversa.pedir(texto, saldoUsd);
@@ -63,8 +68,12 @@ export function criarServidorDoAgente(conversa: ConversaDoServico, token: string
 
   function entregarAnotacoes(res: ServerResponse, desde: string): void {
     if (!eNumeroDeOrdem(desde)) return recusar(res, 400, DESDE_INVALIDO);
+    entregarJson(res, opcoes.anotacoes?.(Number(desde)) ?? []);
+  }
+
+  function entregarJson(res: ServerResponse, dados: unknown): void {
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-    res.end(JSON.stringify(opcoes.anotacoes?.(Number(desde)) ?? []));
+    res.end(JSON.stringify(dados));
   }
 
   /** Um evento por linha, até o cliente sair. */

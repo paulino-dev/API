@@ -273,7 +273,7 @@ Uma sala: botão "Encerrar sala" na tela ou, com a plataforma parada, `incus del
 Tudo o que o projeto criou no Incus, com a plataforma parada. **Não tem volta**: apaga todas as salas e a imagem base.
 
 ```bash
-incus list                                  # confira: só devem existir sala-*, api-base-* e, de um preparo que parou no meio, api-nova-*, api-velha-* e prova-*
+incus list                                  # confira: só devem existir sala-*, api-base-* e, de um preparo que parou no meio, api-nova-*, api-velha-*, prova-* e preparo-*
 incus delete <cada instância> --force
 incus profile delete api-sala
 incus network delete apibr0

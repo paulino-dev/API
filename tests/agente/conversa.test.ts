@@ -877,3 +877,61 @@ describe('reabertura', () => {
     expect(await pedir(await abrir())).toMatchObject({ custoDaSalaUsd: 2.5 });
   });
 });
+
+describe('no preparo, em que não há rascunho', () => {
+  const noPreparo = (mais: Partial<OpcoesDaConversa> = {}) => abrir({ publicador: undefined, pastaDeTrabalho: '/srv/projeto', ...mais });
+
+  it('trabalha na pasta do projeto, não confere nem descarta nada, e não avisa da falta de resposta', async () => {
+    roteiros = [simples(0.1, '')];
+    const conversa = await noPreparo();
+    const fim = await pedir(conversa);
+    expect(consultas[0]!.options!.cwd).toBe('/srv/projeto');
+    expect(fim).toMatchObject({ situacao: 'concluido' });
+    expect(fim).not.toHaveProperty('aviso');
+    expect(publicador.descartes).toBe(0);
+  });
+
+  it('a anotação feita por último não gasta outra consulta', async () => {
+    roteiros = [async function* () {
+      yield inicio();
+      yield { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'Vou anotar isto agora.' }, { type: 'tool_use', name: 'mcp__preparo__anotar_tecnico' }] } };
+      yield sucesso(0.1, '');
+    }];
+    await pedir(await noPreparo());
+    expect(consultas).toHaveLength(1);
+  });
+
+  it('depois de um pedido que não terminou, o aviso não fala em rascunho', async () => {
+    roteiros = [async function* () { yield inicio(); throw new Error('o processo morreu'); }, simples(0.1)];
+    const conversa = await noPreparo();
+    expect(await pedir(conversa)).toMatchObject({ situacao: 'falhou' });
+    await pedir(conversa, 'continue');
+    expect(consultas[1]!.prompt).toMatch(/^\[Aviso do sistema: o pedido anterior não terminou\./);
+    expect(consultas[1]!.prompt).not.toMatch(/rascunho|publicado/);
+  });
+
+  it('interromper para o agente', async () => {
+    roteiros = [ateInterromper()];
+    const conversa = await noPreparo();
+    conversa.pedir('prepare', 1);
+    await vi.waitFor(() => expect(consultas).toHaveLength(1));
+    conversa.interromper();
+    expect(await terminar(conversa)).toMatchObject({ situacao: 'interrompido' });
+  });
+});
+
+it('avisa que um pedido vai começar antes de guardá-lo, e só do que é aceito; se isso falhar, o pedido é recusado', async () => {
+  const aoPedir = vi.fn();
+  roteiros = [ateInterromper()];
+  const conversa = await abrir({ aoPedir });
+  expect(conversa.pedir('sem saldo', 0)).toBe('teto');
+  expect(aoPedir).not.toHaveBeenCalled();
+  aoPedir.mockImplementationOnce(() => { throw new Error('disco cheio'); });
+  expect(() => conversa.pedir('mude', 1)).toThrow('disco cheio');
+  expect(historico(conversa)).toEqual([]);
+  expect(conversa.pedir('mude', 1)).toBe('aceito');
+  expect(conversa.pedir('outro', 1)).toBe('ocupado');
+  expect(aoPedir).toHaveBeenCalledTimes(2);
+  conversa.interromper();
+  await terminar(conversa);
+});

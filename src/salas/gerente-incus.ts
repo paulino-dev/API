@@ -1,4 +1,4 @@
-import { access, chmod, rm, writeFile } from 'node:fs/promises';
+import { chmod, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { comandoDoRegistro } from '../../agente/src/aplicacao.ts';
 import type { EntregaDeConhecimento } from '../../agente/src/protocolo.ts';
@@ -38,6 +38,7 @@ import {
   temAlteracoes,
   type InstanciaDeSala,
 } from './configuracao-da-sala.js';
+import { DADOS_NA_VM, enviarDadosFicticios, exigirDadosFicticios } from './dados-ficticios.js';
 import type {
   Endereco,
   EstadoDaSala,
@@ -88,9 +89,6 @@ const comOAmbiente = ({ senhas }: Montagem) => ({ comoSala: true, pasta: PASTA_D
 
 const RENOVAR_ENDERECO = 'for placa in /sys/class/net/en*; do networkctl renew "${placa##*/}"; done';
 
-const SCRIPT_NA_VM = '/srv/dados-ficticios.sql';
-// Só o root entra: o arquivo chega com outro dono, e passa a `sala` já com o modo certo.
-const ENVIO_DOS_DADOS = '/srv/envio-de-dados';
 const PRAZO_DOS_DADOS_MS = 120_000;
 
 export interface ServicoDoAgente {
@@ -451,12 +449,7 @@ export class GerenteIncus implements GerenteDeSalas {
   private async prepararReceita(projeto: Projeto): Promise<Receita> {
     const receita = await this.d.lerReceita(projeto);
     conferirDadosFicticios(projeto, receita);
-    const { dadosFicticios } = projeto;
-    if (dadosFicticios) {
-      await access(dadosFicticios).catch(() => {
-        throw new Error(`O arquivo de dados fictícios do projeto não existe ou não pode ser lido: ${dadosFicticios}`);
-      });
-    }
+    await exigirDadosFicticios(projeto.dadosFicticios);
     return receita;
   }
 
@@ -557,26 +550,12 @@ export class GerenteIncus implements GerenteDeSalas {
     if (!script || !comando) return;
     await this.gravar(montagem, { etapa: 'dados' });
     const inicio = this.agora();
-    const enviado = `${ENVIO_DOS_DADOS}/dados-ficticios.sql`;
-    const { nome: usuario } = USUARIO_DA_SALA;
     try {
-      await this.passo(montagem, () =>
-        this.incus.executarComSucesso(
-          nome,
-          `rm -rf ${ENVIO_DOS_DADOS} && install -d -m 700 -o root -g root ${ENVIO_DOS_DADOS}`,
-        ),
-      );
-      await this.passo(montagem, () => this.incus.enviarArquivo(nome, script, enviado));
-      await this.passo(montagem, () =>
-        this.incus.executarComSucesso(
-          nome,
-          `install -m 600 -o ${usuario} -g ${usuario} ${enviado} ${SCRIPT_NA_VM} && rm -rf ${ENVIO_DOS_DADOS}`,
-        ),
-      );
+      await enviarDadosFicticios(this.incus, nome, script, (acao) => this.passo(montagem, acao));
       await this.passo(montagem, () =>
         this.incus.executarComSucesso(nome, comando, { ...comOAmbiente(montagem), limiteMs: PRAZO_DOS_DADOS_MS }),
       );
-      await this.passo(montagem, () => this.incus.executarComSucesso(nome, `rm ${SCRIPT_NA_VM}`));
+      await this.passo(montagem, () => this.incus.executarComSucesso(nome, `rm ${DADOS_NA_VM}`));
     } catch (erro) {
       // Na prova os dados são inventados, e quem escreve a receita precisa saber o que corrigir.
       if (montagem.cancelada || this.d.prova) throw erro;
