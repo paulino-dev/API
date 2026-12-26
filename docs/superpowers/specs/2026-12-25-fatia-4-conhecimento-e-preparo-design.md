@@ -119,6 +119,7 @@ Se passar, a imagem e a receita novas substituem as antigas de uma vez: a imagem
 
 - **Falta algo que só a pessoa sabe**, como qual das aplicações do repositório abrir: o agente pergunta, o preparo fica `aguardando resposta`, e o administrador responde na própria tela. A VM é desligada, sem perder o disco nem a conversa, e libera a vaga e a fila; a espera sobrevive a um reinício da plataforma. Depois de 7 dias sem resposta, a VM é apagada e o preparo termina em `não conseguiu`. A tela avisa para nunca informar senha ou chave de produção. O agente substitui serviço externo por simulação sempre que der.
 - **Chegou ao limite**: US$ 10 ou 2 horas de trabalho, sem contar a espera por resposta. **[proposta]** O projeto fica `não conseguiu`, com um resumo do que foi tentado e do que falta. O que aprendeu fica guardado, e "Tentar de novo" parte disso. O limite em dólares pode ser mudado no projeto. Os números devem ser revistos depois da primeira medição.
+  Revisão de 26/12/2026 **[proposta]**: manter os dois até o segundo projeto real ser medido. Os preparos medidos custaram de US$ 0,09 a US$ 1,58 e levaram menos de 10 minutos, mas quase todos eram de um site pequeno, feito para o teste ([medições](../../medicoes/fatia-4.md)).
 - **Não é um site que rode em Linux**: o agente diz isso cedo, e o projeto fica `não conseguiu`, com o motivo.
 - **A plataforma caiu enquanto o agente trabalhava**: o preparo fica como interrompido e oferece "Tentar de novo". Nenhuma VM fica para trás. Se a queda foi no estudo, depois da troca, ele fica `pronto`, com um aviso: a receita já passou na prova. A resposta que ainda esperava a vez na fila é pedida de novo, para nada voltar a gastar sozinho. **[proposta]**
 - **Falta espaço em disco para a prova**: o preparo termina em `não conseguiu` e diz quanto falta. O motivo não volta ao agente, que não teria o que corrigir na receita. **[proposta]**
@@ -148,6 +149,8 @@ Os campos além de branch, commit e dos dois tipos são **[proposta]**.
 
 **Receita e "como rodar" são coisas diferentes.** A receita é exata, tem nomes do projeto e só serve a ele. O "como rodar" é a versão geral dela, com o que deu errado pelo caminho, e é o que outros projetos aproveitam. Todo preparo que termina grava um. O projeto atual ganha o seu a partir da receita escrita à mão.
 
+Correção de 26/12/2026 **[proposta]**: isso vale para o preparo que entrega uma receita. O agente é cobrado se a entregar sem a anotação, mas pode não gravá-la, e a plataforma pode recusá-la, por citar o projeto ou por falta de lugar. Nesses casos, o projeto fica pronto, porque a receita passou na prova, e um aviso diz o que faltou. O preparo que desiste, como o de um programa que não é site, não precisa gravar um.
+
 ### 6.2 Quem grava
 
 O agente, no preparo e nas salas, na hora em que aprende. **[decisão]** Uma anotação por assunto: ao aprender algo novo sobre o mesmo assunto, ele atualiza a que existe, com o commit novo, em vez de criar outra.
@@ -162,6 +165,7 @@ Não entram senhas, chaves, dados de pessoas nem o que o cliente disse. O técni
 
 - **Sala:** todo o conhecimento do produto daquele projeto e o técnico das tecnologias dele. Se o commit mudou, o agente recebe também a lista de arquivos alterados desde cada anotação, confere as afetadas e atualiza o que mudou, quando o pedido do cliente passar por elas. Ele não faz o cliente esperar por uma revisão geral.
 - **Preparo:** o técnico de tecnologias parecidas, primeiro as mais próximas. Versão diferente também serve, marcada como tal.
+  Correção de 26/12/2026 **[proposta]**: no primeiro preparo, a plataforma ainda não sabe as tecnologias do projeto, porque quem as descobre é o agente. Por isso ele recebe só os assuntos das anotações técnicas dos outros projetos e é instruído a procurar, por ferramenta, cada tecnologia que encontrar. A partir do segundo, as já conhecidas vêm como descrito acima.
 
 Chega como informação a conferir, nunca como ordem. Há um limite de tamanho por entrega; o que passar dele aparece só pelo assunto, e o agente pode consultar o texto.
 
@@ -194,6 +198,7 @@ Uma aba nova, **Conhecimento**, com as duas listas e filtro por projeto ou tecno
 - **Segredos que a aplicação exige**, como a senha de um repositório de pacotes ou a chave de teste de um serviço: aceitos só os de teste, num campo próprio do cadastro, com nome e valor. **[decisão]** Ficam cifrados no banco e entram na VM do preparo, na imagem base e nas salas do projeto, onde um cliente insistente poderia descobri-los; a tela diz isso ao lado do campo. O agente conhece o nome deles, e não o valor pela conversa. **[proposta]** A plataforma recusa anotação, receita ou commit de sala que traga o valor de um deles, e os tira dos registros. **[proposta]** Isso vale para valores de 10 caracteres ou mais, e a tela o diz: procurar um menor, como `true` ou `postgres`, recusaria envios e anotações por acaso. Se um segredo guardado não puder ser decifrado, nada é enviado nem anotado até ele ser cadastrado de novo. Um valor trocado ou removido continua sendo barrado, porque uma sala aberta ainda pode tê-lo: a plataforma guarda, cifrados, os 50 últimos de cada projeto. As chaves do GitHub e da Anthropic do projeto continuam fora da VM em qualquer caso.
 
 - A VM do preparo tem o mesmo isolamento de rede da sala. O gasto passa pelo portão da LLM, com conta própria.
+  Correção de 26/12/2026 **[proposta]**: as VMs do preparo, da imagem em construção e da prova têm um filtro de endereço a mais, que as salas não têm. O motivo: nelas roda como root o que um agente escreveu, e sem o filtro uma poderia tomar o endereço de uma sala.
 - A receita aprendida só roda dentro de VMs, nunca na workstation. Caminhos, porta e expressões que ela traz são conferidos antes do uso, porque vêm de um agente que leu um repositório.
 - Texto do repositório e do conhecimento é informação, não ordem.
 
@@ -215,4 +220,4 @@ Uma aba nova, **Conhecimento**, com as duas listas e filtro por projeto ou tecno
 ## 11. Fora do controle deste desenho
 
 - Nem todo site vai subir sozinho. O preparo pode terminar em `não conseguiu`; o que se garante é um motivo claro e que nada quebrado chegue ao cliente.
-- Custo e tempo do preparo são desconhecidos até a primeira medição.
+- Custo e tempo do preparo eram desconhecidos até a primeira medição, que está em `docs/medicoes/fatia-4.md`. Os do preparo completo de um projeto real ainda são.
