@@ -1,4 +1,5 @@
 import { readFile, stat } from 'node:fs/promises';
+import { conferirMudanca, type MudancaDeTeste } from '../../agente/src/entrega.ts';
 import { protegidos } from '../../agente/src/segredos.ts';
 import { abrirBanco, type Banco } from '../banco/banco.js';
 import { executarProcesso } from '../comando.js';
@@ -6,7 +7,7 @@ import { carregarConfiguracao } from '../config.js';
 import { senhasDaDemonstracao } from '../demonstracao.js';
 import { eObjeto } from '../json.js';
 import { montarPreparo } from '../preparo/composicao.js';
-import { conferirMudanca, provar, type MudancaDeTeste } from '../preparo/prova.js';
+import { provar } from '../preparo/prova.js';
 import { Projetos } from '../projetos/projetos.js';
 import { ClienteIncus } from '../salas/incus.js';
 import { criarCifra } from '../seguranca/cifra.js';

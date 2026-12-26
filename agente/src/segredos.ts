@@ -41,3 +41,28 @@ export function criarFiltro(segredos: string[], { chegando = false } = {}): (tex
     return limpo;
   };
 }
+
+const MINIMO_DA_SENHA = 6;
+const MINIMO_SO_COM_LETRAS = 16;
+const LETRA_OU_NUMERO = /[\p{L}\p{N}_]/u;
+
+/**
+ * Das senhas de demonstração, as que dá para procurar num texto. Uma curta, ou só com letras, como "admin" e "postgres", é
+ * também uma palavra comum: procurá-la recusaria receitas boas e deixaria os registros ilegíveis.
+ */
+export function senhasProcuradas(senhas: string[]): string[] {
+  return senhas.filter((senha) => {
+    const limpa = senha.trim();
+    return limpa.length >= (/^\p{L}+$/u.test(limpa) ? MINIMO_SO_COM_LETRAS : MINIMO_DA_SENHA);
+  });
+}
+
+/** Acha a senha inteira, e não como pedaço de outra palavra. Antes dela pode vir o escape de um JSON ou de um endereço. */
+export function procurarSenha(senha: string): RegExp {
+  const formas = formasDe(senha).sort((a, b) => b.length - a.length).map((forma) => {
+    const antes = LETRA_OU_NUMERO.test(forma[0]!) ? '(?<=^|[^\\p{L}\\p{N}_]|\\\\[nrt]|%[0-9A-F]{2})' : '';
+    const depois = LETRA_OU_NUMERO.test(forma.at(-1)!) ? '(?![\\p{L}\\p{N}_])' : '';
+    return `${antes}${forma.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')}${depois}`;
+  });
+  return new RegExp(formas.join('|'), 'gu');
+}

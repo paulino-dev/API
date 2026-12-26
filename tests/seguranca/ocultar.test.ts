@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { criarFiltro } from '../../agente/src/segredos.ts';
-import { ocultarSegredos, senhasProcuradas } from '../../src/seguranca/ocultar.js';
+import { senhasProcuradas } from '../../agente/src/segredos.ts';
+import { ocultarSegredos } from '../../src/seguranca/ocultar.js';
 
 // O filtro da sala e o da plataforma precisam achar os mesmos.
 describe.each([

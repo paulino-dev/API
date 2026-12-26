@@ -1,3 +1,4 @@
+import { CARACTERE_INVALIDO, SEMPRE_RESERVADOS } from '../../agente/src/receita.ts';
 import { eProtegido, protegidos } from '../../agente/src/segredos.ts';
 import { eObjeto } from '../json.js';
 import type { Cifra } from '../seguranca/cifra.js';
@@ -14,9 +15,6 @@ const DO_CARREGADOR = [
   'POINTER_GUARD', 'PREFER_MAP_32BIT_EXEC', 'PRELOAD', 'PROFILE', 'PROFILE_OUTPUT', 'SHOW_AUXV', 'TRACE_LOADED_OBJECTS', 'USE_LOAD_BIAS',
   'VERBOSE', 'WARN',
 ];
-/** Nem a receita pode definir estes: os que o bash não deixa mudar, e os que a plataforma dá aos comandos. */
-const SEMPRE_RESERVADOS = 'BASHOPTS|BASH_VERSINFO|SHELLOPTS|UID|EUID|PPID|COMMIT_ANTERIOR|DEMONSTRACAO_SENHA_\\d+';
-export const NOME_RESERVADO = new RegExp(`^(?:${SEMPRE_RESERVADOS})$`);
 /**
  * Os que não seriam só da aplicação:
  * - os que o bash não deixa mudar (BASHOPTS, SHELLOPTS, UID, EUID, PPID) fariam falhar a leitura do arquivo de ambiente;
@@ -35,7 +33,6 @@ const NOMES_DO_SISTEMA = new RegExp(`^(?:${[
 const MAXIMO = 20;
 const MAXIMO_DE_ANTIGOS = 50;
 const LIMITE_DO_VALOR_EM_BYTES = 4096;
-export const CARACTERE_INVALIDO = /(?!\t)\p{Cc}|\p{Cs}/u; // o systemd ignoraria a variável
 const JA_REMOVIDO = 'um valor já removido';
 
 /** `antigos`: os valores trocados ou removidos, que as salas abertas ainda podem ter. Só servem para procurar no que sai delas. */

@@ -1,8 +1,7 @@
 import { readFileSync } from 'node:fs';
+import { eObjeto } from '../agente/src/json.ts';
 
-export function eObjeto(valor: unknown): valor is Record<string, unknown> {
-  return typeof valor === 'object' && valor !== null && !Array.isArray(valor);
-}
+export { eObjeto };
 
 // `arquivo` completa as mensagens de erro, por exemplo "do projeto".
 export function lerObjetoJson(caminho: string, arquivo: string): Record<string, unknown> {

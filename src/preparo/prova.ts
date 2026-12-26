@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { posix } from 'node:path';
 import { setTimeout as esperar } from 'node:timers/promises';
+import { comparavel, conferirMudanca, contem, type Entrega, type MudancaDeTeste } from '../../agente/src/entrega.ts';
 import { protegidos } from '../../agente/src/segredos.ts';
 import { senhasDaDemonstracao } from '../demonstracao.js';
 import type { Projeto } from '../projetos/projetos.js';
@@ -15,9 +15,7 @@ import { ocultarSegredos } from '../seguranca/ocultar.js';
 import type { Pagina, ServicoDaProva } from './cliente-da-prova.js';
 import { removerInsistindo } from './remocao.js';
 
-/** Troca `de` por `para` em `arquivo`, do projeto, e o texto novo tem de aparecer em `pagina`, da aplicação. */
-export interface MudancaDeTeste { arquivo: string; de: string; para: string; pagina: string }
-export interface Entrega { receita: Receita; mudanca: MudancaDeTeste }
+export type { Entrega, MudancaDeTeste };
 export type ResultadoDaProva =
   | { passou: true; versao: string; temposMs: Record<string, number> }
   | { passou: false; etapa: string; motivo: string };
@@ -43,9 +41,6 @@ const LEITURAS_INCOMPLETAS = 3; // depois, a página é das que nunca param de b
 const GIB = 2 ** 30;
 const ESPACO_DA_PROVA = 10 * GIB; // com folga: o disco da sala tem 20 GiB, e a maior parte fica vazia
 const COPIAS_INTEIRAS = 3; // a candidata, o snapshot dela e a VM de prova. No ZFS, só a primeira ocupa de verdade
-const LIMITE_DO_TEXTO = 500;
-const LIMITE_DO_ARQUIVO = 500;
-const LIMITE_DA_PAGINA = 2000;
 const INTERROMPIDA = 'A prova foi interrompida.';
 
 /**
@@ -123,7 +118,8 @@ export async function provar(
   }
 }
 
-async function conferirEspaco(incus: ClienteIncus): Promise<void> {
+/** `copias`: quantas VMs inteiras vão existir, se o armazenamento não dividir o que elas têm em comum. */
+export async function conferirEspaco(incus: ClienteIncus, copias = COPIAS_INTEIRAS): Promise<void> {
   const avisar = (motivo: string) => console.warn('Aviso: não foi possível conferir o espaço em disco das salas. %s', motivo);
   let espaco: Awaited<ReturnType<ClienteIncus['espaco']>>;
   try {
@@ -132,7 +128,7 @@ async function conferirEspaco(incus: ClienteIncus): Promise<void> {
     return avisar(resumirFalha(erro));
   }
   if (!espaco) return avisar('O Incus não disse qual é o armazenamento, ou o tamanho dele.');
-  const preciso = ESPACO_DA_PROVA * (espaco.copiaInteira ? COPIAS_INTEIRAS : 1);
+  const preciso = ESPACO_DA_PROVA * (espaco.copiaInteira ? copias : 1);
   if (espaco.livreEmBytes >= preciso) return;
   throw new Error(
     `Falta espaço em disco para preparar o projeto: são precisos ${preciso / GIB} GiB livres no armazenamento das salas, ` +
@@ -280,23 +276,4 @@ function exigirSaudavel({ status, vazia, telaDeErro }: Pagina, qual: string): vo
   if (status !== undefined && status >= 400) throw new Error(`${qual} respondeu ${status}.`);
   if (telaDeErro) throw new Error(`${qual} mostra uma tela de erro: ${telaDeErro}`);
   if (vazia) throw new Error(`${qual} está vazia.`);
-}
-
-// A página pode mostrar o texto com outros espaços, ou em maiúsculas pelo estilo dela.
-const comparavel = (texto: string) => texto.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
-const contem = (texto: string, parte: string) => comparavel(texto).includes(comparavel(parte));
-
-/** Lança se `mudanca`, que vem de um agente ou de um arquivo, não servir ou apontar para fora do projeto ou da aplicação. */
-export function conferirMudanca({ arquivo, de, para, pagina }: MudancaDeTeste): void {
-  const recusar = (motivo: string): never => { throw new Error(`Na mudança de teste, ${motivo}`); };
-  const eTexto = (valor: unknown, limite: number) => typeof valor === 'string' && valor.trim() !== '' && valor.length <= limite;
-  const partes = eTexto(arquivo, LIMITE_DO_ARQUIVO) && !/[\\\x00-\x1f\x7f]/.test(arquivo) ? arquivo.split('/') : [];
-  if (partes.length === 0 || partes.some((parte) => ['', '.', '..', '.git'].includes(parte.toLowerCase()))) {
-    recusar('"arquivo" precisa ser o caminho de um arquivo do projeto, a partir da raiz dele.');
-  }
-  if (!eTexto(de, LIMITE_DO_TEXTO) || !eTexto(para, LIMITE_DO_TEXTO)) recusar(`"de" e "para" precisam ser textos de 1 a ${LIMITE_DO_TEXTO} caracteres.`);
-  if (comparavel(de) === comparavel(para)) recusar('"de" e "para" precisam ser diferentes.');
-  if (!eTexto(pagina, LIMITE_DA_PAGINA) || !/^\/(?![/\\])[^\\\x00-\x20\x7f]*$/.test(pagina) || /^\/_plataforma(\/|$)/.test(posix.normalize(pagina.replace(/[?#].*$/s, '')))) {
-    recusar('"pagina" precisa ser um caminho da aplicação, como "/inicio".');
-  }
 }
