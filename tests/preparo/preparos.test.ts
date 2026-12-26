@@ -646,6 +646,16 @@ describe('sobras e comandos', () => {
     expect(maximo).toBe(1);
   });
 
+  it('a VM que nunca sai segura só o projeto dela: o próximo da fila passa', async () => {
+    const vms = new Map([['loja/0000000b', true]]);
+    const m = montar([{ preso: true }], { reservarVaga: comAVmFora(vms) }, vms);
+    depsDe(m).vm.remover = async () => { throw new Error('presa'); };
+    await comecar(m);
+    await m.preparos.pedir('horta', 'completo');
+    await m.ate('explorando', 'horta');
+    expect(await m.preparos.doProjeto('loja')).toMatchObject({ estado: 'na-fila', andamento: 'esperando sair a VM anterior' });
+  });
+
   it('a resposta que chega com a VM da conversa ainda ligada espera ela desligar, e continua', async () => {
     const vms = new Map<string, boolean>();
     const m = montar([{ desfecho: PERGUNTOU }, { preso: true }], { reservarVaga: comAVmFora(vms) }, vms);

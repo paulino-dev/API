@@ -362,18 +362,26 @@ export class Preparos {
     if (await this.fecharParados(FALHOU, false) > 0) this.limparEmSegundoPlano();
     await this.encerrarAsVencidas();
     if (this.parou) return 0;
-    const [linha] = await this.lerLinhas(`estado = 'na-fila' ORDER BY na_fila_desde, id LIMIT 1`, []);
-    if (!linha) return this.prazos.ociosoMs;
+    const fila = await this.lerLinhas(`estado = 'na-fila' ORDER BY na_fila_desde, id`, []);
+    // O primeiro que puder: a VM que não sai segura só o projeto dela.
+    for (const linha of fila) {
+      if (this.parou || await this.tentar(linha)) return 0;
+    }
+    return fila.length > 0 ? this.prazos.filaMs : this.prazos.ociosoMs;
+  }
+
+  /** Devolve `false` se ele continua na fila. */
+  private async tentar(linha: Linha): Promise<boolean> {
     if (!(await this.d.projetos.obter(linha.projetoId))?.ativo) {
       await this.cancelar(linha.projetoId);
-      return 0;
+      return true;
     }
 
     const parada = new AbortController();
     this.atual = { projetoId: linha.projetoId, id: linha.id, parada };
     try {
       const daVez = await this.reservar(linha);
-      if (!daVez) return this.prazos.filaMs;
+      if (!daVez) return false;
       this.andamentos.set(linha.id, 'começando');
       await this.levar(daVez.linha, daVez.projeto, parada);
     } finally {
@@ -381,7 +389,7 @@ export class Preparos {
     }
     this.andamentos.delete(linha.id);
     this.limparEmSegundoPlano(); // a VM que não desligou, ou não saiu
-    return 0;
+    return true;
   }
 
   /**
