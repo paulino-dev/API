@@ -26,6 +26,7 @@ let agora: number;
 let aoRenovar: () => void; // antes de renovar as datas dos arquivos
 
 const PUBLICADA = { situacao: 'publicada', commit: expect.stringMatching(/^[0-9a-f]{40}$/) };
+const DESFEITA = { ...PUBLICADA, situacao: 'desfeita' };
 const ok = (saida = ''): Resposta => ({ codigo: 0, saida });
 
 function noShell(comando: string, { pasta, ambiente, limiteMs }: Opcoes): Promise<Resposta> {
@@ -214,7 +215,7 @@ describe('publicar', () => {
     expect(await publicador.publicar('Tudo')).toEqual(PUBLICADA);
     expect(await git(projeto, `log --format=%s ${inicio}..HEAD`)).toBe('Tudo');
     expect(vezes(REINICIO)).toBe(1);
-    expect(await publicador.desfazer()).toBe('desfeita');
+    expect(await publicador.desfazer()).toEqual(DESFEITA);
     await tudoVoltouAo(inicio);
   });
 
@@ -456,24 +457,33 @@ describe('desfazer', () => {
     await publicador.publicar('dois');
     chamadas = [];
 
-    expect(await publicador.desfazer()).toBe('desfeita');
+    expect(await publicador.desfazer()).toEqual(DESFEITA);
     await tudoVoltouAo(primeira);
     expect(existe(projeto, MIGRATION)).toBe(false);
     expect(chamadas.find((c) => c.comando === 'voltar-banco')!.opcoes.ambiente).toEqual({ COMMIT_ANTERIOR: primeira });
     expect(vezes(REINICIO)).toBe(1);
 
-    expect(await publicador.desfazer()).toBe('desfeita');
+    expect(await publicador.desfazer()).toEqual(DESFEITA);
     await tudoVoltouAo(inicio);
     expect(vezes('voltar-banco')).toBe(1);
     expect(vezes(REINICIO)).toBe(1);
 
-    expect(await publicador.desfazer()).toBe('nada-a-desfazer');
+    expect(await publicador.desfazer()).toEqual({ situacao: 'nada-a-desfazer' });
     await tudoVoltouAo(inicio);
+  });
+
+  it('diz o commit que saiu, mesmo com outra publicação à frente na fila', async () => {
+    const publicador = criar();
+    gravar(rascunho, 'tela.txt', 'um');
+    const publicacao = publicador.publicar('um');
+    const desfeita = publicador.desfazer();
+    const { commit } = (await publicacao) as { commit: string };
+    expect(await desfeita).toEqual({ situacao: 'desfeita', commit });
   });
 
   it('no início, não há o que desfazer, e o rascunho fica como está', async () => {
     gravar(rascunho, 'tela.txt', 'em andamento');
-    expect(await criar().desfazer()).toBe('nada-a-desfazer');
+    expect(await criar().desfazer()).toEqual({ situacao: 'nada-a-desfazer' });
     expect(ler(rascunho, 'tela.txt')).toBe('em andamento');
   });
 
@@ -489,7 +499,7 @@ describe('desfazer', () => {
       sujeira = await git(rascunho, 'status --porcelain && git diff do-cliente');
       return ok();
     };
-    expect(await publicador.desfazer()).toBe('desfeita');
+    expect(await publicador.desfazer()).toEqual(DESFEITA);
     expect(sujeira).toBe('');
     await tudoVoltouAo(inicio);
   });
@@ -504,7 +514,7 @@ describe('desfazer', () => {
     rmSync(join(rascunho, 'outra.txt'));
     chamadas = [];
     simulados['voltar-banco'] = () => ({ codigo: 1, saida: '' });
-    expect(await publicador.desfazer()).toBe('falhou');
+    expect(await publicador.desfazer()).toEqual({ situacao: 'falhou' });
     expect(await cabeca(projeto)).toBe(publicado);
     expect(await situacaoDoGit(projeto)).toBe('');
     expect(ler(rascunho, 'tela.txt')).toBe('em andamento');
@@ -525,7 +535,7 @@ describe('desfazer', () => {
     chamadas = [];
     simulados['voltar-banco'] = () => (travarProjeto(), ok());
     responde = () => volta;
-    expect(await publicador.desfazer()).toBe(esperado);
+    expect(await publicador.desfazer()).toEqual({ situacao: esperado });
     destravarProjeto();
     expect(vezes(REINICIO)).toBe(1);
     expect(await cabeca(projeto)).toBe(publicado);
@@ -539,7 +549,7 @@ describe('desfazer', () => {
     gravar(rascunho, 'tela.txt', 'x');
     await publicador.publicar('x');
     travarProjeto();
-    expect(await publicador.desfazer()).toBe('falhou');
+    expect(await publicador.desfazer()).toEqual({ situacao: 'falhou' });
     destravarProjeto();
     expect(vezes(REINICIO)).toBe(0);
     await tudoVoltouAo(await cabeca(projeto));
@@ -551,7 +561,7 @@ describe('desfazer', () => {
     await publicador.publicar('Campo');
     simulados['voltar-banco'] = () => ({ codigo: 1, saida: '' });
     responde = () => false;
-    expect(await publicador.desfazer()).toBe('fora-do-ar');
+    expect(await publicador.desfazer()).toEqual({ situacao: 'fora-do-ar' });
   });
 
   it('se nenhuma das duas versões sobe, devolve fora-do-ar', async () => {
@@ -560,7 +570,7 @@ describe('desfazer', () => {
     await publicador.publicar('x');
     const publicado = await cabeca(projeto);
     responde = () => false;
-    expect(await publicador.desfazer()).toBe('fora-do-ar');
+    expect(await publicador.desfazer()).toEqual({ situacao: 'fora-do-ar' });
     await tudoVoltouAo(publicado);
   });
 
@@ -571,7 +581,7 @@ describe('desfazer', () => {
     gravar(rascunho, 'nova.txt', 'em andamento');
     responde = () => false;
     simulados[REINICIO] = () => (travarProjeto(), ok());
-    expect(await publicador.desfazer()).toBe('fora-do-ar');
+    expect(await publicador.desfazer()).toEqual({ situacao: 'fora-do-ar' });
     destravarProjeto();
     expect(ler(rascunho, 'nova.txt')).toBe('em andamento');
   });
@@ -594,7 +604,7 @@ describe('desfazer', () => {
     gravar(rascunho, 'nova.txt', 'em andamento');
     responde = () => existe(projeto, MIGRATION);
     chamadas = [];
-    expect(await publicador.desfazer()).toBe('falhou');
+    expect(await publicador.desfazer()).toEqual({ situacao: 'falhou' });
     expect(await cabeca(projeto)).toBe(publicado);
     expect(await situacaoDoGit(projeto)).toBe('');
     expect(await cabeca(rascunho)).toBe(publicado);
@@ -697,7 +707,7 @@ describe('fila', () => {
     liberar();
     await expect(publicacao).rejects.toThrow('caiu');
     await descarte;
-    expect(await desfeita).toBe('nada-a-desfazer');
+    expect(await desfeita).toEqual({ situacao: 'nada-a-desfazer' });
     expect(ler(rascunho, 'tela.txt')).toBe('título\n');
   });
 });
@@ -772,7 +782,7 @@ describe('receita sem sinais', () => {
       gravar(rascunho, 'tela.txt', 'novo');
       await publicador.publicar('x');
       chamadas = [];
-      expect(await publicador.desfazer()).toBe('desfeita');
+      expect(await publicador.desfazer()).toEqual(DESFEITA);
       expect([vezes(REINICIO), vezes('voltar-banco')]).toEqual([1, 'desfazerBanco' in receita ? 1 : 0]);
       await tudoVoltouAo(inicio);
     }
@@ -784,7 +794,7 @@ describe('receita sem sinais', () => {
     await publicador.publicar('x');
     travarProjeto();
     const antes = vezes(REINICIO);
-    expect(await publicador.desfazer().finally(destravarProjeto)).toBe('falhou');
+    expect(await publicador.desfazer().finally(destravarProjeto)).toEqual({ situacao: 'falhou' });
     expect(vezes(REINICIO)).toBe(antes);
   });
 });
@@ -809,7 +819,7 @@ it.each([['com sinais', { sinais: SINAIS, reiniciarQuando: 'tela' }], ['sem sina
   expect(await publicador.publicar('x')).toEqual(PUBLICADA);
   gravar(rascunho, 'tela.txt', 'quebrado');
   expect(await publicador.publicar('y')).toMatchObject({ situacao: 'nao-subiu', voltou: true });
-  expect(await publicador.desfazer()).toBe('desfeita');
+  expect(await publicador.desfazer()).toEqual(DESFEITA);
   vi.useRealTimers();
 });
 
@@ -933,7 +943,6 @@ describe('antes de trocar a versão', () => {
     } });
     expect(passos).toEqual(['compilou', 'título\n', 'título\n']);
     expect(resultado).toEqual({ situacao: 'publicada', commit: await cabeca(projeto) });
-    expect(await publicador.commitPublicado()).toBe(await cabeca(projeto));
     expect(naTela()).toBe('x');
   });
 

@@ -555,7 +555,7 @@ describe('anotação depois da resposta', () => {
   const RESPOSTA = 'Agora só o gerente cancela o pedido, e a tela mostra o motivo.';
   const mensagem = (...content: unknown[]) => ({ type: 'assistant', parent_tool_use_id: null, message: { content } });
   const escreveu = (text: string) => ({ type: 'text', text });
-  const usou = (nome: string) => ({ type: 'tool_use', name: /^(anotar|consultar)/.test(nome) ? `mcp__sala__${nome}` : nome });
+  const usou = (nome: string) => ({ type: 'tool_use', name: /^(anotar|consultar)|_pontos?$/.test(nome) ? `mcp__sala__${nome}` : nome });
   const roteiro = (total: number, resultado: string, ...mensagens: unknown[]): Roteiro => async function* () {
     yield inicio();
     yield* mensagens;
@@ -568,6 +568,8 @@ describe('anotação depois da resposta', () => {
     ['curta', 'Pronto.', [mensagem(escreveu(RESPOSTA)), mensagem(usou('anotar_tecnico')), mensagem(escreveu('Pronto.'))]],
     ['vazia sem nada antes', ' ', [mensagem(usou('anotar_produto'))]],
     ['curta, com uma consulta depois da anotação', 'Pronto.', [mensagem(escreveu(RESPOSTA), usou('anotar_produto')), mensagem(usou('consultar_conhecimento'))]],
+    ...['registrar_ponto', 'alterar_ponto', 'remover_ponto', 'ver_pontos'].map((nome): [string, string, unknown[]] =>
+      [`curta, depois de ${nome}`, 'Registrei.', [mensagem(escreveu(RESPOSTA), usou(nome)), mensagem(escreveu('Registrei.'))]]),
   ])('a final %s é pedida de novo, e só a completa é guardada', async (_caso, resultado, mensagens) => {
     roteiros = [roteiro(0.1, resultado, ...mensagens), simples(0.2, RESPOSTA)];
     const conversa = await abrir();
@@ -575,7 +577,7 @@ describe('anotação depois da resposta', () => {
     expect(fim).toMatchObject({ situacao: 'concluido' });
     expect(fim).not.toHaveProperty('aviso');
     expect(respostas(conversa)).toEqual([RESPOSTA]);
-    expect(consultas[1]!.prompt).toMatch(/resposta final/);
+    expect(consultas[1]!.prompt).toMatch(/anotação ou dos pontos[^]*resposta final[^]*registrou um ponto/);
     expect(consultas[1]!.options!.resume).toBe('s1');
     expect(doTipo(historico(conversa), 'pedido')).toHaveLength(1);
   });
@@ -583,6 +585,7 @@ describe('anotação depois da resposta', () => {
   it.each([
     ['a consulta veio antes da resposta', [mensagem(escreveu('Vou ver o que já se sabe.'), usou('consultar_conhecimento')), mensagem(escreveu(RESPOSTA))]],
     ['a anotação veio antes da resposta', [mensagem(escreveu('Achei a regra.'), usou('anotar_produto')), mensagem(escreveu(RESPOSTA))]],
+    ['o ponto foi registrado antes da resposta', [mensagem(escreveu('Vou registrar.'), usou('ver_pontos'), usou('registrar_ponto')), mensagem(escreveu(RESPOSTA))]],
     ['houve outra ferramenta depois dela', [mensagem(escreveu(RESPOSTA + RESPOSTA), usou('anotar_produto')), mensagem(usou('Read')), mensagem(escreveu(RESPOSTA))]],
     ['a final foi escrita de novo, com quase o mesmo tamanho', [mensagem(escreveu(`${RESPOSTA} É isso.`), usou('anotar_produto')), mensagem(escreveu(RESPOSTA))]],
     ['nada foi anotado', [mensagem(escreveu(RESPOSTA + RESPOSTA), usou('Read')), mensagem(escreveu(RESPOSTA))]],

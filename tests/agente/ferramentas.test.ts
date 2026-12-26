@@ -6,8 +6,8 @@ import type { Publicador } from '../../agente/src/publicacao.ts';
 
 type Conteudo = { type: string; text?: string; data?: string; mimeType?: string };
 
-function preparar({ publicador = {}, tela = async () => Buffer.from('png'), saida = 'linha', perfis = () => ['Diretor', 'Cliente'], apoio, numero = 3, afetados = () => [], conferir = () => {} }: {
-  numero?: number; afetados?: () => PontoAfetado[]; conferir?: () => void;
+function preparar({ publicador = {}, tela = async () => Buffer.from('png'), saida = 'linha', perfis = () => ['Diretor', 'Cliente'], apoio, numero = 3, afetados = () => [], conferir = (telas) => telas }: {
+  numero?: number; afetados?: () => PontoAfetado[]; conferir?: (telas: TelaPedida[]) => TelaPedida[];
   publicador?: Record<string, unknown>; tela?: () => Promise<Buffer>; saida?: string; perfis?: () => string[]; apoio?: { nome: string }[];
 } = {}) {
   const avisos: Aviso[] = [];
@@ -18,8 +18,7 @@ function preparar({ publicador = {}, tela = async () => Buffer.from('png'), said
   const mudancas = {
     conferir: vi.fn(conferir), comecar: vi.fn((telas: TelaPedida[]): MudancaEmAndamento => ({ ...(telas.length > 0 && { antes }), terminar })), desfeita: vi.fn(afetados),
   };
-  const completo = { commitPublicado: async () => 'c1', ...publicador } as unknown as Publicador;
-  const ferramentas = definirFerramentas(completo, captura, perfis, (a) => avisos.push(a), mudancas, executar, apoio);
+  const ferramentas = definirFerramentas(publicador as unknown as Publicador, captura, perfis, (a) => avisos.push(a), mudancas, executar, apoio);
   async function usar(nome: string, entrada: object = {}) {
     const ferramenta = ferramentas.find((f) => f.name === nome)!;
     const resultado = await ferramenta.handler(entrada as never, undefined);
@@ -34,26 +33,29 @@ const lanca = (mensagem: string) => vi.fn(async () => { throw new Error(mensagem
 describe('ferramentas do agente', () => {
   it('são cinco, num servidor chamado sala', () => {
     expect(preparar().nomes).toEqual(['publicar', 'desfazer', 'capturar_tela', 'entrar_na_aplicacao', 'ver_registro']);
-    const servidor = criarFerramentas({} as Publicador, { tela: async () => Buffer.from('') }, () => [], () => {}, { conferir() {}, comecar: () => ({ terminar: async () => 1 }), desfeita: () => [] }, []);
+    const servidor = criarFerramentas({} as Publicador, { tela: async () => Buffer.from('') }, () => [], () => {}, { conferir: (telas) => telas, comecar: () => ({ terminar: async () => 1 }), desfeita: () => [] }, []);
     expect(servidor).toMatchObject({ type: 'sdk', name: 'sala' });
   });
 
   it('publicar com sucesso avisa o cliente antes de capturar o "depois", e devolve o número da mudança', async () => {
     const publicar = devolve({ situacao: 'publicada', commit: 'c9' });
-    const { usar, avisos, mudancas, antes, terminar } = preparar({ publicador: { publicar } });
-    const telas = [{ caminho: '/clientes', largura: 'celular' }];
-    const { erro, texto } = await usar('publicar', { resumo: 'Troca o título', telas });
+    const { usar, avisos, mudancas, antes, terminar } = preparar({ publicador: { publicar }, conferir: () => [{ caminho: '/clientes', largura: 'celular' }] });
+    const telas: TelaPedida[] = [{ caminho: '/clientes', largura: 'celular' }];
+    const { erro, texto } = await usar('publicar', { resumo: 'Troca o título', telas: [{ caminho: ' /clientes ', largura: 'celular' }] });
     expect(mudancas.comecar).toHaveBeenCalledWith(telas);
     expect(publicar).toHaveBeenCalledWith('Troca o título', { aoVoltar: expect.any(Function), antesDeTrocar: antes });
     expect(terminar).toHaveBeenCalledWith('c9', 'Troca o título');
-    expect(avisos).toEqual(['publicando', 'publicada', 'guardada']);
+    expect(avisos).toEqual(['publicando', 'publicada', 'conferindo', 'guardada']);
     expect(texto).toBe('Publicado como mudança 3. A mudança já está na tela do cliente.');
     expect(erro).toBe(false);
   });
 
   it('sem telas, também publica; e sem poder guardar a mudança, a publicação vale do mesmo jeito', async () => {
-    const { usar } = preparar({ publicador: { publicar: devolve({ situacao: 'publicada', commit: 'c9' }) }, numero: 0 });
-    expect(await usar('publicar', { resumo: 'x' })).toMatchObject({ texto: 'Publicado. A mudança já está na tela do cliente.', erro: false });
+    const { usar, avisos } = preparar({ publicador: { publicar: devolve({ situacao: 'publicada', commit: 'c9' }) }, numero: 0 });
+    const { texto, erro } = await usar('publicar', { resumo: 'x' });
+    expect(erro).toBe(false);
+    expect(texto).toMatch(/^Publicado\. A mudança já está na tela do cliente\.[^]*sem número[^]*não publique de novo[^]*só como texto/);
+    expect(avisos).toEqual(['publicando', 'publicada', 'guardada']); // nada a conferir
   });
 
   it('com telas que não servem, nada é publicado', async () => {
@@ -81,9 +83,8 @@ describe('ferramentas do agente', () => {
 
   it('desfazer guarda o commit que saiu e diz os pontos afetados', async () => {
     const ponto = { numero: 2, titulo: 'Telefone', descricao: 'd', frase: 'f', mudancas: [1], situacao: 'rascunho' as const };
-    let publicado = 'c2';
     const { usar, mudancas } = preparar({
-      publicador: { commitPublicado: async () => publicado, desfazer: async () => ((publicado = 'c1'), 'desfeita') }, afetados: () => [{ ponto, restam: [] }],
+      publicador: { desfazer: devolve({ situacao: 'desfeita', commit: 'c2' }) }, afetados: () => [{ ponto, restam: [] }],
     });
     const { texto } = await usar('desfazer');
     expect(mudancas.desfeita).toHaveBeenCalledWith('c2');
@@ -92,15 +93,15 @@ describe('ferramentas do agente', () => {
 
   it('se o desfazer não puder ser guardado, ele vale do mesmo jeito', async () => {
     const registro = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const { usar, avisos } = preparar({ publicador: { desfazer: devolve('desfeita') }, afetados: () => { throw new Error('disco cheio'); } });
-    expect(await usar('desfazer')).toMatchObject({ erro: false, texto: expect.stringMatching(/^Desfeito/) });
+    const { usar, avisos } = preparar({ publicador: { desfazer: devolve({ situacao: 'desfeita', commit: 'c1' }) }, afetados: () => { throw new Error('disco cheio'); } });
+    expect(await usar('desfazer')).toMatchObject({ erro: false, texto: expect.stringMatching(/^Desfeito[^]*não foi possível guardar[^]*`ver_pontos`[^]*`alterar_ponto`[^]*`remover_ponto`/) });
     expect(avisos).toEqual(['desfazendo', 'desfeita']);
     expect(registro).toHaveBeenCalledWith(expect.any(String), 'disco cheio');
     registro.mockRestore();
   });
 
   it('desfazer com sucesso gera `desfeita`', async () => {
-    const { usar, avisos } = preparar({ publicador: { desfazer: devolve('desfeita') } });
+    const { usar, avisos } = preparar({ publicador: { desfazer: devolve({ situacao: 'desfeita', commit: 'c1' }) } });
     expect((await usar('desfazer')).erro).toBe(false);
     expect(avisos).toEqual(['desfazendo', 'desfeita']);
   });
@@ -108,7 +109,7 @@ describe('ferramentas do agente', () => {
   it.each([
     ['nada-a-desfazer', /não há/i], ['falhou', /continua/], ['fora-do-ar', /não está respondendo[^]*avise o cliente/i],
   ])('desfazer: %s não gera `desfeita`', async (resultado, contem) => {
-    const { usar, avisos, mudancas } = preparar({ publicador: { desfazer: devolve(resultado) } });
+    const { usar, avisos, mudancas } = preparar({ publicador: { desfazer: devolve({ situacao: resultado }) } });
     expect((await usar('desfazer')).texto).toMatch(contem);
     expect(mudancas.desfeita).not.toHaveBeenCalled();
     expect(avisos).toEqual(['desfazendo']);

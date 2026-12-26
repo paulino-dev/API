@@ -52,8 +52,9 @@ const PEDIDO_DE_PUBLICACAO =
   'ao cliente, completa, sem mencionar esta mensagem: ele não a viu.';
 
 const PEDIDO_DE_RESPOSTA =
-  'O cliente só recebe o seu último texto, e você fez uma anotação depois de escrever. Escreva agora a resposta final a ele, ' +
-  'completa, sem usar ferramentas e sem mencionar esta mensagem nem a anotação.';
+  'O cliente só recebe o seu último texto, e você usou uma ferramenta de anotação ou dos pontos depois de escrever. Escreva agora a resposta final a ele, ' +
+  'completa, sem usar ferramentas e sem mencionar esta mensagem nem as anotações. Se registrou um ponto, conte isso ' +
+  'numa frase curta.';
 
 /** Na sessão retomada, o modelo ainda se lembra das edições que foram descartadas. Explicado em instrucoes.ts. */
 const AVISO_AO_MODELO =
@@ -226,7 +227,7 @@ export class Conversa implements ConversaDoServico {
     return desfecho;
   }
 
-  /** Pede de novo, uma vez, a resposta que uma anotação deixou para trás. Se não der, vale a que veio. No preparo, ninguém a lê. */
+  /** Pede de novo, uma vez, a resposta que uma anotação ou um ponto deixou para trás. Se não der, vale a que veio. No preparo, ninguém a lê. */
   private async consultarAteAResposta(pedido: Pedido, texto: string): Promise<Desfecho> {
     const desfecho = await this.consultar(pedido, texto);
     if (!desfecho.respostaPerdida || !this.opcoes.publicador || pedido.interrompido || this.saldo(pedido) < MENOR_ORCAMENTO_USD) return desfecho;

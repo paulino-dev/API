@@ -22,7 +22,7 @@ beforeEach(async () => {
   writeFileSync(join(rascunho, '.git/config'), 'Bem-vindo');
   writeFileSync(join(raiz, 'fora.txt'), 'Bem-vindo');
   publicador.publicar.mockReset().mockResolvedValue({ situacao: 'publicada' });
-  publicador.desfazer.mockReset().mockResolvedValue('desfeita');
+  publicador.desfazer.mockReset().mockResolvedValue({ situacao: 'desfeita', commit: 'c1' });
   captura.ler.mockReset().mockResolvedValue({ status: 200, texto: 'Olá', vazia: false });
   captura.lerComo.mockReset().mockResolvedValue({ status: 200, texto: 'Olá', vazia: false });
   const prova = new Prova({ rascunho, publicador, captura, limpar: (texto) => texto.replaceAll('segredo-x', '***') });

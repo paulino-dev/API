@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { eObjeto } from './json.ts';
 import { LinhasNumeradas } from './linhas-numeradas.ts';
 import type { ConteudoDoPonto, OperacaoDePonto, PontoParaAgente, PontosDoPedido, SituacaoDoPonto, TelaDaMudanca } from './protocolo.ts';
+import { eCaminhoDaAplicacao } from './rotas.ts';
 import { criarFiltro } from './segredos.ts';
 
 /** Em caracteres, menos `pontos`, `telas` e `mudancasComImagem`, que são quantidades, e `bytesDaImagem`. */
@@ -187,10 +188,10 @@ export class Pontos {
     };
   }
 
-  /** Também para as telas de uma publicação. */
+  /** Também para as telas de uma publicação. Devolve o caminho sem os espaços das pontas. */
   conferirTela(tela: string): string {
     const caminho = this.texto('O caminho da tela', tela, LIMITES_DOS_PONTOS.tela);
-    if (!/^\/\S*$/.test(caminho)) throw new Error('O caminho da tela precisa começar com /, como /clientes, e não ter espaços.');
+    if (!eCaminhoDaAplicacao(caminho)) throw new Error('O caminho da tela precisa começar com uma única barra, como /clientes, e não ter espaços.');
     return caminho;
   }
 
@@ -216,7 +217,9 @@ export class Pontos {
   private acharFrase(frase: string): Pick<ConteudoDoPonto, 'frase' | 'fraseDe'> {
     const procurada = comparavel(frase).texto.trim();
     if (!procurada) throw new Error('A frase não pode ficar vazia.');
-    for (const { texto, autor = '' } of this.opcoes.pedidos().toReversed()) {
+    const pedidos = this.opcoes.pedidos().toReversed();
+    // Se os dois a escreveram, ela é de quem abriu a sala.
+    for (const { texto, autor = '' } of [...pedidos.filter((pedido) => !pedido.autor), ...pedidos.filter((pedido) => pedido.autor)]) {
       const achada = trechoDe(texto, procurada);
       if (achada !== undefined) return { frase: this.texto('A frase', achada, LIMITES_DOS_PONTOS.frase), fraseDe: autor };
     }

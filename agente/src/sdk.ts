@@ -6,7 +6,7 @@ export interface Desfecho {
   situacao: Situacao;
   aviso?: string;
   resposta?: string;
-  respostaPerdida?: true; // o cliente pode ter ficado sem a completa, escrita antes de uma anotação
+  respostaPerdida?: true; // o cliente pode ter ficado sem a completa, escrita antes de anotar ou de mexer nos pontos
 }
 
 const AVISO_DO_TETO = 'Esta sala chegou ao limite de gasto. Fale com a equipe para continuar.';
@@ -51,18 +51,18 @@ export function atividadeDaFerramenta(nome: string): Atividade | undefined {
 const PARTE_QUE_BASTA = 0.8; // escrita de novo, a resposta sai com outras palavras, e um pouco menor
 
 /**
- * O SDK só devolve o último texto. Se o agente responde, anota e termina, a resposta ficou para trás; e não há como saber se o
+ * O SDK só devolve o último texto. Se o agente responde, anota ou registra um ponto, e termina, a resposta ficou para trás; e não há como saber se o
  * texto de antes era ela ou só um comentário.
  */
 export class AcompanhamentoDaResposta {
-  private escritos = 0; // caracteres desde a última ferramenta que não é de anotar nem de consultar o que se anotou
+  private escritos = 0; // caracteres desde a última ferramenta que não é de anotar, de consultar o que se anotou nem dos pontos
   private antesDeAnotar?: number;
 
   ver(blocos: { type: string; text?: string; name?: string }[]): void {
     for (const { type, text = '', name = '' } of blocos) {
       if (type === 'text') this.escritos += text.trim().length;
       else if (type !== 'tool_use') continue;
-      else if (/^mcp__\w+?__anotar_/.test(name)) this.antesDeAnotar = this.escritos;
+      else if (/^mcp__\w+?__(anotar_|(registrar|alterar|remover)_ponto$|ver_pontos$)/.test(name)) this.antesDeAnotar = this.escritos;
       else if (/^mcp__\w+?__consultar_conhecimento$/.test(name)) continue;
       else {
         this.escritos = 0;

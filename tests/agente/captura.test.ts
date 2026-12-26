@@ -155,7 +155,7 @@ describe('captura de tela', () => {
     expect(navegador.fechados).toBe(1);
   });
 
-  it.each(['//fora.com', 'http://fora.com', 'clientes', '', '/\\fora.com', '/\t/fora.com'])(
+  it.each(['//fora.com', 'http://fora.com', 'clientes', '', '/\\fora.com', '/\t/fora.com', '/a b'])(
     'recusa o caminho %j sem abrir o navegador', async (caminho) => {
       await expect(criar().tela(caminho, 'computador')).rejects.toThrow(/caminho/i);
       expect(navegador.abertos).toBe(0);
@@ -213,6 +213,19 @@ describe('imagem de uma mudança', () => {
     navegador.status = 404;
     await expect(criar().tela('/nova', 'computador', { fiel: true })).rejects.toThrow(/404/);
     expect(await criar().tela('/nova', 'computador')).toEqual(Buffer.from('png')); // a que o agente pede mostra o erro
+  });
+
+  it('a página com erro não fecha o navegador nem perde a sessão, que servem às outras telas', async () => {
+    const captura = criar({ ociosoMs: 20 });
+    await captura.tela('/clientes', 'computador');
+    navegador.status = 404;
+    await expect(captura.tela('/nova', 'computador', { fiel: true })).rejects.toThrow(/404/);
+    navegador.status = 200;
+    navegador.passos = [];
+    await captura.tela('/clientes', 'computador', { fiel: true });
+    expect(navegador.passos).toEqual(['1366x820', 'ir /clientes', 'foto']); // sem entrar de novo
+    expect(navegador.abertos).toBe(1);
+    await vi.waitFor(() => expect(navegador.fechados).toBe(1)); // e, parado, fecha como sempre
   });
 
   it('não usa o que o navegador guardou da versão anterior', async () => {

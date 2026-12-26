@@ -524,8 +524,8 @@ describe('COMANDO_DE_ATUALIZACAO, com git de verdade', () => {
     }, { acomodacaoMs: 0, intervaloMs: 1 });
     writeFileSync(join(sala.rascunho, 'novo.txt'), 'x');
     expect(await publicador.publicar('Novo')).toMatchObject({ situacao: 'publicada' });
-    expect(await publicador.desfazer()).toBe('desfeita');
-    expect(await publicador.desfazer()).toBe('nada-a-desfazer');
+    expect(await publicador.desfazer()).toMatchObject({ situacao: 'desfeita' });
+    expect(await publicador.desfazer()).toEqual({ situacao: 'nada-a-desfazer' });
     expect(readFileSync(join(sala.projeto, 'porta.txt'), 'utf8')).toBe('8000\n');
   });
 

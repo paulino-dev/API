@@ -5,7 +5,7 @@ import { comandoDoRegistro, executar } from './aplicacao.ts';
 import type { Captura } from './captura.ts';
 import { consultar } from './conhecimento.ts';
 import { descreverAfetados } from './ferramentas-dos-pontos.ts';
-import type { Imagens } from './imagens.ts';
+import type { Imagens, TelaPedida } from './imagens.ts';
 import { LIMITES_DOS_PONTOS, type Pontos } from './pontos.ts';
 import type { Atividade, Conhecida } from './protocolo.ts';
 import type { AmbienteDaPublicacao, Publicador, ResultadoDaPublicacao, ResultadoDeDesfazer } from './publicacao.ts';
@@ -111,19 +111,21 @@ export function definirFerramentas(
         ),
       },
       async ({ resumo, telas = [] }) => {
+        let conferidas: TelaPedida[];
         try {
-          mudancas.conferir(telas);
+          conferidas = mudancas.conferir(telas);
         } catch (erro) {
           return texto(`Nada foi publicado. ${mensagemDe(erro)}`, true);
         }
         avisar('publicando');
         try {
-          const { antes, terminar } = mudancas.comecar(telas);
+          const { antes, terminar } = mudancas.comecar(conferidas);
           const resultado = await publicador.publicar(resumo, { aoVoltar: () => avisar('voltando'), ...(antes && { antesDeTrocar: antes }) });
           if (resultado.situacao === 'publicada') {
             avisar('publicada'); // antes das imagens: a mudança já está na tela
+            if (conferidas.length > 0) avisar('conferindo');
             const numero = await terminar(resultado.commit, resumo);
-            return texto(`Publicado${numero ? ` como mudança ${numero}` : ''}. A mudança já está na tela do cliente.`);
+            return texto(numero ? `Publicado como mudança ${numero}. A mudança já está na tela do cliente.` : PUBLICADO_SEM_NUMERO);
           }
           if (resultado.situacao === 'interrompida' && resultado.volta !== 'nada-mudou') avisar({ voltou: resultado.volta === 'voltou' });
           return relatarPublicacao(resultado);
@@ -143,11 +145,10 @@ export function definirFerramentas(
       async () => {
         avisar('desfazendo');
         try {
-          const commit = await publicador.commitPublicado();
           const resultado = await publicador.desfazer();
-          if (resultado !== 'desfeita') return relatarDesfazer(resultado);
+          if (resultado.situacao !== 'desfeita') return relatarDesfazer(resultado.situacao);
           avisar('desfeita');
-          return texto([DESFEITO, guardarDesfeita(mudancas, commit)].filter(Boolean).join('\n\n'));
+          return texto([DESFEITO, guardarDesfeita(mudancas, resultado.commit)].filter(Boolean).join('\n\n'));
         } catch (erro) {
           return texto(
             `Não foi possível desfazer. Diga ao cliente que a equipe precisa olhar.\n\n${mensagemDe(erro)}`,
@@ -204,7 +205,16 @@ export function definirFerramentas(
   ];
 }
 
+const PUBLICADO_SEM_NUMERO =
+  'Publicado. A mudança já está na tela do cliente.\n\nMas não foi possível guardá-la, e ela ficou sem número: não publique de novo ' +
+  'por isso. Ela não pode ser ligada a um ponto. Se o cliente a aprovar, registre o ponto só como texto, sem `mudancas`.';
+
 const DESFEITO = 'Desfeito. A versão anterior já está na tela do cliente, e o rascunho está igual a ela.';
+
+const DESFEITA_NAO_GUARDADA =
+  'Mas não foi possível guardar que ela foi desfeita: a lista de pontos ainda a mostra como publicada. Confira com `ver_pontos` os ' +
+  'pontos ligados a ela. Com `alterar_ponto`, tire-a de cada um e corrija a descrição. Se um ficar sem nenhuma mudança, pergunte ao ' +
+  'cliente se ele fica só como texto ou sai da lista, com `remover_ponto`.';
 
 /** Devolve o que dizer dos pontos afetados. O que foi desfeito continua desfeito mesmo que isto falhe. */
 function guardarDesfeita(mudancas: Mudancas, commit: string): string {
@@ -212,7 +222,7 @@ function guardarDesfeita(mudancas: Mudancas, commit: string): string {
     return descreverAfetados(mudancas.desfeita(commit));
   } catch (erro) {
     console.error('A mudança desfeita não pôde ser guardada:', mensagemDe(erro));
-    return '';
+    return DESFEITA_NAO_GUARDADA;
   }
 }
 
@@ -242,7 +252,7 @@ function relatarPublicacao(resultado: Exclude<ResultadoDaPublicacao, { situacao:
   }
 }
 
-function relatarDesfazer(resultado: Exclude<ResultadoDeDesfazer, 'desfeita'>) {
+function relatarDesfazer(resultado: Exclude<ResultadoDeDesfazer['situacao'], 'desfeita'>) {
   switch (resultado) {
     case 'nada-a-desfazer':
       return texto('Não há mudança publicada nesta sala para desfazer.');

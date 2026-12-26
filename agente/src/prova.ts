@@ -49,8 +49,8 @@ export class Prova {
     return 'erros' in resultado ? { ...resultado, erros: this.resumir(resultado.erros) } : resultado;
   }
 
-  desfazer(): Promise<ResultadoDeDesfazer> {
-    return this.d.publicador.desfazer();
+  async desfazer(): Promise<ResultadoDeDesfazer['situacao']> {
+    return (await this.d.publicador.desfazer()).situacao;
   }
 
   async entrar(usuario: number): Promise<PaginaConferida> {

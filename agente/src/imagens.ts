@@ -38,10 +38,10 @@ export class Imagens {
     this.limpar = criarFiltro(opcoes.segredos);
   }
 
-  /** Lança, com o motivo para o agente, se não servirem. */
-  conferir(telas: TelaPedida[]): void {
+  /** Devolve as telas como vão para `comecar`. Lança, com o motivo para o agente, se não servirem. */
+  conferir(telas: TelaPedida[]): TelaPedida[] {
     if (telas.length > LIMITES_DOS_PONTOS.telas) throw new Error(`Informe no máximo ${LIMITES_DOS_PONTOS.telas} telas, as que mais mudam.`);
-    for (const { caminho } of telas) this.opcoes.pontos.conferirTela(caminho);
+    return telas.map(({ caminho, largura }) => ({ caminho: this.opcoes.pontos.conferirTela(caminho), largura }));
   }
 
   comecar(telas: TelaPedida[]): MudancaEmAndamento {

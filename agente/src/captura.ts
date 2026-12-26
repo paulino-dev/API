@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
-import { portaDe, type RotaDoApoio } from './rotas.ts';
+import { eCaminhoDaAplicacao, portaDe, type RotaDoApoio } from './rotas.ts';
 
 export interface Captura {
   tela(caminho: string, largura: 'computador' | 'celular', opcoes?: OpcoesDaTela): Promise<Buffer>;
@@ -82,10 +82,11 @@ export class CapturaDoNavegador implements Captura {
   }
 
   async tela(caminho: string, largura: 'computador' | 'celular', { fiel = false }: OpcoesDaTela = {}): Promise<Buffer> {
-    return this.visitar(caminho, { largura, semCache: fiel }, async (pagina, { status = 200 }) => {
-      if (fiel && status >= 400) throw new Error(`a página respondeu ${status}.`);
-      return pagina.screenshot();
-    });
+    // O erro só é lançado fora da visita, que ao falhar fecharia o navegador: uma tela que ainda não existe é um caso comum.
+    const imagem = await this.visitar(caminho, { largura, semCache: fiel }, async (pagina, { status = 200 }) =>
+      fiel && status >= 400 ? status : pagina.screenshot());
+    if (typeof imagem === 'number') throw new Error(`a página respondeu ${imagem}.`);
+    return imagem;
   }
 
   /** `semEntrar`: como quem acabou de chegar. */
@@ -99,6 +100,7 @@ export class CapturaDoNavegador implements Captura {
   }
 
   private async visitar<T>(caminho: string, visita: Visita, usar: Uso<T>): Promise<T> {
+    if (!eCaminhoDaAplicacao(caminho)) throw new Error(CAMINHO_INVALIDO);
     const endereco = this.enderecoDe(caminho);
     const resultado = this.fila.then(() => this.noPrazo(() => this.abrir(endereco, visita, usar)));
     this.fila = resultado.catch(() => {});
@@ -114,9 +116,8 @@ export class CapturaDoNavegador implements Captura {
   }
 
   private enderecoDe(caminho: string): URL {
-    // O navegador ignora tabulações e lê `\` como `/`: "/\fora.com" sairia da aplicação.
-    const endereco = /^\/(?![/\\])/.test(caminho) ? new URL(caminho, this.base) : undefined;
-    if (endereco?.origin !== this.base) throw new Error('O caminho precisa ser da aplicação e começar com uma única barra.');
+    const endereco = new URL(caminho, this.base);
+    if (endereco.origin !== this.base) throw new Error(CAMINHO_INVALIDO);
     return endereco;
   }
 
@@ -255,6 +256,7 @@ async function lerPagina(pagina: Page, { status, carregando }: Chegada): Promise
   };
 }
 
+const CAMINHO_INVALIDO = 'O caminho precisa ser da aplicação, começar com uma única barra e não ter espaços.';
 const LOGIN_RECUSADO = 'o login de demonstração não foi aceito.';
 const SEM_USUARIO = 'não há usuário de demonstração.';
 

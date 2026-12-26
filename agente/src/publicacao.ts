@@ -55,7 +55,9 @@ const LIMITE_DO_CAMINHO = 2000; // do que a expressão da receita lê
 const TAMANHO_DO_RESUMO = 200;
 
 /** `falhou`: tudo está como antes, e a aplicação responde. `fora-do-ar`: ela não responde. */
-export type ResultadoDeDesfazer = 'desfeita' | 'nada-a-desfazer' | 'falhou' | 'fora-do-ar';
+export type ResultadoDeDesfazer =
+  | { situacao: 'desfeita'; commit: string } // o que saiu
+  | { situacao: 'nada-a-desfazer' | 'falhou' | 'fora-do-ar' };
 
 type Volta = { voltou: true; desde: number } | { voltou: false; motivo: string; mexeuNoBanco: boolean };
 
@@ -137,23 +139,18 @@ export class Publicador {
     return this.emFila(async () => {
       const { projeto } = this.ambiente;
       await this.exigirProjetoLimpo();
-      if (!(await this.git(projeto, `rev-list ${INICIO_DA_SALA}..HEAD`))) return 'nada-a-desfazer';
+      if (!(await this.git(projeto, `rev-list ${INICIO_DA_SALA}..HEAD`))) return { situacao: 'nada-a-desfazer' };
 
       const commit = await this.publicado();
       const naoPublicado = await this.arvoreDoRascunho();
-      let resultado: ResultadoDeDesfazer | undefined;
+      let situacao: 'desfeita' | 'falhou' | 'fora-do-ar' | undefined;
       try {
-        resultado = await this.desfazerPublicacao(commit);
+        situacao = await this.desfazerPublicacao(commit);
       } finally {
-        if (resultado !== 'desfeita') await this.restaurarRascunho(commit, naoPublicado);
+        if (situacao !== 'desfeita') await this.restaurarRascunho(commit, naoPublicado);
       }
-      return resultado;
+      return situacao === 'desfeita' ? { situacao, commit } : { situacao };
     });
-  }
-
-  /** O que `desfazer` tiraria da aplicação, se for desta sala. */
-  commitPublicado(): Promise<string> {
-    return this.emFila(() => this.publicado());
   }
 
   descartarRascunho(): Promise<void> {

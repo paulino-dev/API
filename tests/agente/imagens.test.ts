@@ -162,8 +162,8 @@ describe('imagens de uma mudança', () => {
   });
 
   it('confere as telas pedidas antes de publicar', () => {
-    expect(() => imagens.conferir([CLIENTES, CLIENTES, CLIENTES])).not.toThrow();
+    expect(imagens.conferir([{ ...CLIENTES, caminho: ' /clientes\n' }, NO_CELULAR, CLIENTES])).toEqual([CLIENTES, NO_CELULAR, CLIENTES]);
     expect(() => imagens.conferir([CLIENTES, CLIENTES, CLIENTES, CLIENTES])).toThrow(/3 telas/);
-    for (const caminho of ['clientes', ' ', `/x?t=${SEGREDO}`]) expect(() => imagens.conferir([{ ...CLIENTES, caminho }])).toThrow(/caminho/);
+    for (const caminho of ['clientes', ' ', '//fora.com', '/\\fora.com', '/a b', `/x?t=${SEGREDO}`]) expect(() => imagens.conferir([{ ...CLIENTES, caminho }])).toThrow(/caminho/);
   });
 });

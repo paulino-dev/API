@@ -111,6 +111,17 @@ describe('a frase', () => {
   });
 });
 
+it('a frase que também está num pedido de outra pessoa é de quem abriu a sala, seja qual for a ordem', () => {
+  const daEquipe = { texto: 'MAIS UM telefone, certo?', autor: 'Bia' };
+  for (const ordem of [[...pedidos, daEquipe], [daEquipe, ...pedidos]]) {
+    pedidos = ordem;
+    const pontos = abrir();
+    pontos.registrar(PONTO);
+    expect(pontos.lista.at(-1)).toMatchObject({ frase: 'mais um\ntelefone' });
+    expect(pontos.lista.at(-1)).not.toHaveProperty('fraseDe');
+  }
+});
+
 describe('o que é recusado', () => {
   it('ligar mudança que não existe ou que foi desfeita', () => {
     const pontos = abrir();
@@ -162,7 +173,7 @@ describe('o que é recusado', () => {
 
   it.each([
     [{ titulo: ' ' }, /título/], [{ titulo: 'a'.repeat(121) }, /120/], [{ descricao: '' }, /descrição/], [{ descricao: 'a'.repeat(4001) }, /4000/],
-    [{ tela: 'clientes' }, /começ/], [{ tela: `/${'a'.repeat(LIMITES_DOS_PONTOS.tela)}` }, /tela/], [{ simulado: 'a'.repeat(LIMITES_DOS_PONTOS.simulado + 1) }, /simulad/],
+    [{ tela: 'clientes' }, /começ/], [{ tela: '//fora.com' }, /começ/], [{ tela: '/\\fora.com' }, /começ/], [{ tela: '/a b' }, /espaços/], [{ tela: `/${'a'.repeat(LIMITES_DOS_PONTOS.tela)}` }, /tela/], [{ simulado: 'a'.repeat(LIMITES_DOS_PONTOS.simulado + 1) }, /simulad/],
   ])('texto vazio, longo ou sem forma: %j', (campos, motivo) => {
     const pontos = abrir();
     expect(() => pontos.registrar({ ...PONTO, ...campos })).toThrow(motivo);
