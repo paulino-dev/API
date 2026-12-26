@@ -173,6 +173,42 @@ describe('nome do projeto, só na técnica', () => {
     expect(citar('C:\\nectar', { nome: 'Nectar' })).toMatch(/projeto/);
   });
 
+  it.each([
+    ['vue-app', ['Rode com Vue 3 e Vite.', 'O app em Vue não sobe.', 'Reinicie o Vue. App pronto.'], ['vue-app', 'VueApp', 'vue_app', 'VueAppContext', '/srv/vue-app', 'VUE_APP_URL', 'o Vue App']],
+    ['node-api', ['Use Node 24 na API.', 'node server.js', 'Node.js: a API reinicia.'], ['node-api', 'NodeApi', 'node_api']],
+    ['dotnet-api', ['Rode dotnet watch na API.', 'A API em .NET 10 pede dotnet restore.'], ['dotnet-api', 'DotnetApi.csproj']],
+    ['net-api', ['Rode a API com .NET 10.', 'O .NET 10 recarrega a API.', 'dotnet run', 'ASP.NET Core'], ['net-api', 'NetApi']],
+    ['react-app', ['React com Vite num app.'], ['react-app', 'ReactApp']],
+    ['docker-web', ['docker compose up, e a web responde'], ['docker-web']],
+  ] as [string, string[], string[]][])('tecnologia com palavra genérica, %s: a nota comum passa, e o nome inteiro, não', (qual, passam, recusadas) => {
+    for (const outros of [repositorio(`exemplo/${qual}`), { nome: qual }, { id: qual }]) {
+      for (const texto of passam) expect(citar(texto, { nome: 'Pomar', ...outros }), texto).toBeUndefined();
+      for (const texto of recusadas) expect(citar(texto, { nome: 'Pomar', ...outros }), texto).toMatch(/projeto/);
+    }
+    expect(citar(`api-base-${qual}`, { id: qual })).toMatch(/projeto/);
+    expect(citar(`exemplo/${qual}`, repositorio(`exemplo/${qual}`))).toMatch(/projeto/);
+  });
+
+  it('o nome que é uma tecnologia só, com ou sem versão, conta apenas nas formas que identificam', () => {
+    for (const [qual, texto] of [['vue', 'Vue 3'], ['node.js', 'Node.js 24'], ['dotnet10', 'dotnet 10'], ['sql-server', 'SQL Server'], ['PostgreSQL', 'PostgreSQL 17']] as const) {
+      expect(citar(texto, repositorio(`exemplo/${qual}`)), qual).toBeUndefined();
+      expect(citar(`exemplo/${qual}`, repositorio(`exemplo/${qual}`)), qual).toMatch(/projeto/);
+    }
+  });
+
+  it('com a tecnologia e uma palavra própria, a própria continua sendo procurada', () => {
+    for (const qual of ['vue-pomelo', 'pomelo-dotnet-api', 'node-pomelo-2']) {
+      expect(citar('PomeloContext', repositorio(`exemplo/${qual}`)), qual).toMatch(/projeto/);
+      expect(citar('Rode com Vue, Node ou dotnet, versão 2.', repositorio(`exemplo/${qual}`)), qual).toBeUndefined();
+    }
+  });
+
+  it('um nome longo de palavras repetidas não prende a plataforma', () => {
+    const inicio = performance.now();
+    citar('x', repositorio(`exemplo/${'reactjs'.repeat(200)}x`));
+    expect(performance.now() - inicio).toBeLessThan(1000);
+  });
+
   it('uma palavra a mais já deixa de ser genérico', () => {
     expect(citar('a api de pomos', repositorio('exemplo/api-pomares'))).toBeUndefined();
     expect(citar('api pomares', repositorio('exemplo/api-pomares'))).toMatch(/projeto/);
