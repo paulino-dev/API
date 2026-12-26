@@ -37,55 +37,87 @@ function recortar(texto: string, valores: string[]): string[] {
   if (texto.length <= GUARDADO.primeiraLinha + GUARDADO.fim) return [texto];
   const inicio = texto.slice(0, GUARDADO.primeiraLinha);
   const quebra = inicio.search(/[\r\n]/);
-  const ate = assentar(quebra < 0 ? inicio.length : quebra, (corte) => antesDaPalavra(texto, foraDosValores(texto, corte, valores, false)));
-  const desde = assentar(texto.length - GUARDADO.fim, (corte) => (
-    depoisDaPalavra(texto, depoisDaChavePrivada(texto, foraDosValores(texto, corte, valores, true)))));
-  return [texto.slice(0, ate), texto.slice(desde)];
+  const ate = quebra < 0 ? inicio.length : quebra;
+  const desde = texto.length - GUARDADO.fim;
+  return [
+    texto.slice(0, corteParaTras(texto, ate, protegidos(texto, 0, ate, valores))),
+    texto.slice(corteParaFrente(texto, desde, protegidos(texto, desde, texto.length, valores, chavesPrivadas(texto, desde)))),
+  ];
 }
 
-/** Fugir de um segredo pode levar o corte para dentro de outro. */
-function assentar(corte: number, mover: (corte: number) => number): number {
-  for (;;) {
-    const movido = mover(corte);
-    if (movido === corte) return corte;
-    corte = movido;
-  }
+type Trecho = [de: number, ate: number];
+
+/*
+ * O texto pode ser feito para demorar. Por isso o que não pode ser partido é marcado uma vez só, e cada corte
+ * percorre as marcas uma vez: o trabalho cresce com o tamanho do texto e dos valores, nunca com um vezes o outro.
+ */
+
+function corteParaTras(texto: string, corte: number, protegido: Uint8Array): number {
+  while (corte > 0 && (protegido[corte] || partePalavra(texto, corte))) corte--;
+  return corte;
 }
 
-/** Leva o corte para depois, ou antes, do valor conhecido que ele parte. Um deles pode ter espaços e quebras de linha. */
-function foraDosValores(texto: string, corte: number, valores: string[], paraDepois: boolean): number {
-  for (const valor of valores) {
-    const de = Math.max(0, corte - valor.length + 1);
-    const achado = texto.slice(de, corte + valor.length - 1).indexOf(valor);
-    if (achado >= 0) corte = de + achado + (paraDepois ? valor.length : 0);
-  }
+function corteParaFrente(texto: string, desde: number, protegido: Uint8Array): number {
+  let corte = desde;
+  while (corte < texto.length && (
+    protegido[corte - desde] || partePalavra(texto, corte) || !PALAVRA.test(texto[corte]!)
+    // Sem o "Bearer", a credencial seria uma palavra qualquer.
+    || ANTES_DE_UMA_CREDENCIAL.test(texto.slice(Math.max(0, corte - 100), corte)))) corte++;
   return corte;
 }
 
 const partePalavra = (texto: string, corte: number) => (
   corte > 0 && corte < texto.length && PALAVRA.test(texto[corte - 1]!) && PALAVRA.test(texto[corte]!));
 
-function antesDaPalavra(texto: string, corte: number): number {
-  while (partePalavra(texto, corte)) corte--;
-  return corte;
-}
-
-function depoisDaPalavra(texto: string, corte: number): number {
-  while (partePalavra(texto, corte)) corte++;
-  while (corte < texto.length && !PALAVRA.test(texto[corte]!)) corte++;
-  // Sem o "Bearer", a credencial seria uma palavra qualquer.
-  if (ANTES_DE_UMA_CREDENCIAL.test(texto.slice(Math.max(0, corte - 100), corte))) while (corte < texto.length && PALAVRA.test(texto[corte]!)) corte++;
-  return corte;
-}
-
-/** Sem o começo dela, as linhas de uma chave privada não se reconhecem. A que não termina vai até o fim do texto. */
-function depoisDaChavePrivada(texto: string, corte: number): number {
-  let aberta = false;
-  for (const { index, 0: marca, 1: qual } of texto.matchAll(MARCA_DA_CHAVE_PRIVADA)) {
-    if (!aberta && index >= corte) return corte;
-    const fim = index + marca.length;
-    if (qual === 'END' && fim > corte) return fim;
-    aberta = qual === 'BEGIN';
+/** Para cada corte de `de` a `ate`, se ele parte um valor conhecido, que pode ter espaços e quebras de linha, ou um dos `trechos`. */
+function protegidos(texto: string, de: number, ate: number, valores: string[], trechos: Trecho[] = []): Uint8Array {
+  const fins = new Float64Array(ate - de + 1); // onde termina o maior trecho partido a partir deste corte
+  const marcar = (inicio: number, fim: number) => {
+    const primeiro = Math.max(inicio + 1, de) - de;
+    if (primeiro < fins.length && fim > fins[primeiro]!) fins[primeiro] = fim;
+  };
+  for (const [inicio, fim] of trechos) marcar(inicio, fim);
+  for (const valor of valores) procurar(texto, valor, Math.max(0, de - valor.length + 1), Math.min(texto.length, ate + valor.length - 1), marcar);
+  const protegido = new Uint8Array(fins.length);
+  let fim = 0;
+  for (let i = 0; i < fins.length; i++) {
+    fim = Math.max(fim, fins[i]!);
+    protegido[i] = Number(de + i < fim);
   }
-  return aberta ? texto.length : corte;
+  return protegido;
+}
+
+/** Todas as vezes em que o valor aparece, mesmo umas por cima das outras, sem voltar atrás no texto (Knuth-Morris-Pratt). */
+function procurar(texto: string, valor: string, de: number, ate: number, achou: (inicio: number, fim: number) => void): void {
+  if (valor.length < 2) return; // não há como partir
+  const volta = new Uint32Array(valor.length);
+  for (let i = 1, iguais = 0; i < valor.length; i++) {
+    while (iguais > 0 && valor[i] !== valor[iguais]) iguais = volta[iguais - 1]!;
+    if (valor[i] === valor[iguais]) iguais++;
+    volta[i] = iguais;
+  }
+  for (let i = de, iguais = 0; i < ate; i++) {
+    while (iguais > 0 && texto[i] !== valor[iguais]) iguais = volta[iguais - 1]!;
+    if (texto[i] === valor[iguais]) iguais++;
+    if (iguais < valor.length) continue;
+    achou(i + 1 - valor.length, i + 1);
+    iguais = volta[iguais - 1]!;
+  }
+}
+
+/** As que terminam depois de `desde`. Sem o começo dela, as linhas de uma chave privada não se reconhecem. A que não termina vai até o fim do texto. */
+function chavesPrivadas(texto: string, desde: number): Trecho[] {
+  const chaves: Trecho[] = [];
+  let aberta: number | undefined;
+  for (const { index, 0: marca, 1: qual } of texto.matchAll(MARCA_DA_CHAVE_PRIVADA)) {
+    if (qual === 'BEGIN') {
+      aberta ??= index;
+      continue;
+    }
+    const fim = index + marca.length;
+    if (fim > desde) chaves.push([aberta ?? index, fim]);
+    aberta = undefined;
+  }
+  if (aberta !== undefined) chaves.push([aberta, texto.length]);
+  return chaves;
 }

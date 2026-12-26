@@ -649,16 +649,17 @@ describe('o que o agente simulou', () => {
     expect(await m.ate('nao-conseguiu')).not.toHaveProperty('simulado');
   });
 
-  it.each([['um segredo de teste', SEGREDO], ['uma chave', CHAVES.anthropic], ['a senha de demonstração da receita', DEMONSTRACAO.usuarios[0]!.senha]])(
-    'com %s, a entrega volta ao agente antes da prova, sem ser guardada nem registrada', async (_qual, valor) => {
-      const recusada = { ...comSimulado(`Usei ${valor} no lugar.`), desfecho: { ...ENTREGOU, receita: { ...RECEITA, demonstracao: DEMONSTRACAO }, simulado: `Usei ${valor} no lugar.` } as DesfechoDoPreparo };
-      const m = montar([recusada, comSimulado(TEXTO), {}]);
-      await comecar(m);
-      expect(await m.ate('pronto')).toMatchObject({ simulado: TEXTO, provas: 1 });
-      expect(m.pedidos[1]).toMatch(/"simulado"[^]*entregar_receita/);
-      expect(m.pedidos[1]).not.toContain(valor);
-      expect(JSON.stringify([await banco.consultar('SELECT * FROM preparos'), vi.mocked(console.error).mock.calls])).not.toContain(valor);
-    });
+  it.each([
+    ['um segredo de teste', SEGREDO], ['uma chave', CHAVES.anthropic], ['a senha de demonstração da receita', DEMONSTRACAO.usuarios[0]!.senha],
+    ['uma frase comum que parece uma credencial', 'Basic auth'],
+  ])('com %s, a receita é aceita, e o texto fica sem ele', async (_qual, valor) => {
+    const desfecho: DesfechoDoPreparo = { ...ENTREGOU, receita: { ...RECEITA, demonstracao: DEMONSTRACAO }, simulado: `Usei ${valor} no lugar.` } as DesfechoDoPreparo;
+    const m = montar([{ desfecho }, {}]);
+    await comecar(m);
+    expect(await m.ate('pronto')).toMatchObject({ simulado: expect.stringMatching(/^Usei (Basic )?\*\*\* no lugar\.$/), provas: 1 });
+    expect(m.pedidos).toHaveLength(2);
+    expect(JSON.stringify([await banco.consultar('SELECT * FROM preparos'), vi.mocked(console.error).mock.calls])).not.toContain(valor);
+  });
 });
 
 describe('o estudo avulso', () => {

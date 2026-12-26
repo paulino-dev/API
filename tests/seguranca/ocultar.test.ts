@@ -80,6 +80,26 @@ describe('num texto enorme', () => {
     expect(performance.now() - inicio).toBeLessThan(3000);
   });
 
+  const PARES = `${inicioDaChave}\n${fimDaChave}\n`;
+  const BEARER = 'Bearer '.repeat(2400);
+  const encadear = (quantos: number) => Array.from({ length: quantos }, (_, i) => `${i} `.padEnd(4096, `v${i} `) + `${i + 1} `);
+  it.each<[string, () => string, string[]]>([
+    ['marcas de chave privada', () => PARES.repeat(2 ** 20 / PARES.length) + BEARER, []],
+    ['muito texto comum', () => 'uma linha\n'.repeat(6_000_000) + BEARER, []],
+    ['marcas até o fim', () => PARES.repeat(2 ** 20 / PARES.length), []],
+    ['uma palavra sem fim', () => 'a'.repeat(2 ** 20), []],
+    ['uma primeira linha só de credenciais', () => BEARER + 'ok\n'.repeat(2 ** 18), []],
+    ['muitos segredos do maior tamanho', () => 'ok '.repeat(2 ** 18) + BEARER, Array.from({ length: 70 }, (_, i) => `${i}ã&"`.repeat(700))],
+    ['segredos que se encadeiam', () => encadear(8).join('').repeat(4) + BEARER, encadear(70)],
+    ['um segredo que se repete nele mesmo', () => 'ab '.repeat(2 ** 18), Array.from({ length: 70 }, (_, i) => 'ab '.repeat(1300 + i))],
+  ])('o corte não prende a plataforma: %s', (_qual, texto, segredos) => {
+    const feito = `Falha\n${texto()}`;
+    const inicio = performance.now();
+    ocultarSegredos(feito, segredos);
+    ocultarSegredos(feito.slice(6), segredos);
+    expect(performance.now() - inicio).toBeLessThan(3000);
+  }, 200_000);
+
   it('ficam a primeira linha e o fim; o que cabe fica inteiro', () => {
     const limpo = ocultar(`Falha no comando "npm ci": ${CHAVES_INVENTADAS[0]![1]}\n${'uma linha\n'.repeat(100_000)}a causa: ${DE_TESTE}.`);
     expect(limpo).toMatch(/^Falha no comando "npm ci": \*\*\*\n\[…\]\n(uma )?linha\n[^]*a causa: \*\*\*\.$/);

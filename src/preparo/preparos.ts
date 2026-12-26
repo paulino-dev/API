@@ -166,7 +166,6 @@ const PAROU = 'A plataforma parou enquanto o preparo estava em andamento.';
 const NEM_COMECOU = 'A plataforma parou antes de o preparo começar.';
 const FALHOU = 'Uma falha da plataforma interrompeu o preparo.';
 const SEM_RESPOSTA = `Ninguém respondeu à pergunta do agente em ${DIAS_DE_ESPERA} dias.`;
-const SIMULADO_COM_SEGREDO = '"simulado" tem uma chave, uma senha ou um segredo. Diga o que foi trocado sem citar o valor.';
 const ILEGIVEL = 'O texto do agente não pôde ser conferido contra os segredos do projeto, e não é mostrado.';
 
 const ATIVIDADES: Record<Atividade, string> = {
@@ -506,7 +505,7 @@ export class Preparos {
     let insistiu = false;
     for (;;) {
       const turno = await this.fazerTurno(t, pedido);
-      const { desfecho, problema } = await this.conferirSimulado(t, await this.lerDesfecho(t, turno));
+      const { desfecho, problema } = await this.lerDesfecho(t, turno);
       if (!desfecho) {
         if (turno.semSaldo) return this.semSaldo(t);
         if (insistiu) return { estado: 'nao-conseguiu', motivo: 'O agente parou duas vezes seguidas sem entregar uma receita. Tente de novo mais tarde.' };
@@ -522,7 +521,9 @@ export class Preparos {
       }
       if (desfecho.tipo === 'pergunta') return turno.semSaldo ? this.semSaldo(t) : { pergunta: desfecho.pergunta };
 
-      const { receita, mudanca, simulado } = desfecho;
+      const { receita, mudanca } = desfecho;
+      t.senhas.push(...senhasDaDemonstracao(undefined, receita.demonstracao)); // antes de mascarar o que o agente escreveu
+      const simulado = desfecho.simulado === undefined ? undefined : await this.mascarar(t, desfecho.simulado, LIMITES.simulado);
       const prova = await this.provarETrocar(t, { receita, mudanca }, simulado);
       if (prova.passou) {
         await this.guardarTecnologias(t, receita);
@@ -541,17 +542,6 @@ export class Preparos {
       await this.religar(t);
       pedido = this.comORecado(t, pedidoDeCorrecao(prova.etapa, daProva));
     }
-  }
-
-  /** Como a receita, o que traz um segredo não é aceito, e volta ao agente antes de uma prova. */
-  private async conferirSimulado(t: Trabalho, lido: Lido): Promise<Lido> {
-    const { desfecho } = lido;
-    if (desfecho?.tipo !== 'receita') return lido;
-    t.senhas.push(...senhasDaDemonstracao(undefined, desfecho.receita.demonstracao));
-    if (desfecho.simulado === undefined) return lido;
-    const simulado = await this.mascarar(t, desfecho.simulado, LIMITES.simulado);
-    if (simulado !== desfecho.simulado && simulado !== ILEGIVEL) return { problema: SIMULADO_COM_SEGREDO };
-    return { desfecho: { ...desfecho, simulado } };
   }
 
   /** Com a VM do agente desligada: ela, a da imagem e a da prova usam a mesma vaga, uma de cada vez. */
