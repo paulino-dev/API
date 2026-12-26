@@ -17,6 +17,11 @@ const CHAVE_ATRIBUIDA = /chave["'`]?\s*[:=]\s*["'`]?([^\s"'`]+)/gi; // "chave" t
 const EM_PROSA = /(?<!\p{L})(?:senha|password|token|segredo|secret)(?:[ \t]+[^\s.;:!?]+){0,5}?[ \t]+(?:é|eh|is|será|era)[ \t]+(["'`“]?)([^\s"'`”]+)(.?)/giu;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const COMMIT = /(?<![0-9A-Za-z])[0-9a-f]{40}(?![0-9A-Za-z])/g;
+const RESUMO = /\bsha(?:1|256|384|512)(?::[0-9a-f]{40,128}(?![0-9a-z])|-[A-Za-z0-9+/]{27,86}={0,2})/g; // o de uma imagem ou de um pacote
+// Onde a senha é pedida ou o tipo dela, e não o valor.
+const CAMINHO = /^(?:~|\.{1,2})?\/[\p{L}\d_.@/-]*$|^[\p{L}\d_.@/-]*\p{L}[\p{L}\d_-]*\.(?:[cm]?[jt]sx?|vue|svelte|astro|html?|css|scss|php|twig|py|rb|erb|java|kt|jsp|cs|cshtml|razor|go|sql|json|ya?ml|xml|toml|env|md|sh)$/iu;
+const TIPO = /^(?:string|str|text|varchar|char|nvarchar|null|undefined|nullable|optional|required|securestring|password|passwordfield|hidden)(?![\p{L}\d])/iu;
+const PARTICIPIO = /^\p{L}+[ai]d[ao]s?$|^\p{L}*[à-ü]\p{L}*$/iu; // "renovado", "configurável": dizem como ela é
 const NOME_DE_VARIAVEL = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/; // o do segredo cadastrado, que é o que se pede para responder
 // O que se diz de uma senha sem dizer qual é.
 const COMUM = /^(?:qualquer|nenhum|mesm[ao]|igual|padr[ãa]o|ainda|precisa|diferente|sempre|apenas|somente|aquel[ea]|gerad|definid|pedid|obrigat|opciona|cadastrad|necess|usad|enviad|criad|guardad|informad|inv[áa]lid|v[áa]lid|desnecess|secret[ao]$|tempor)/i;
@@ -40,24 +45,26 @@ export function conferirResposta(texto: unknown, segredos: string[]): string {
 
 function pareceTerSenha(texto: string): boolean {
   if (ENDERECO_COM_SENHA.test(texto)) return true;
+  texto = texto.replace(RESUMO, ' ');
   if ([...texto.matchAll(ATRIBUIDA)].some(([, valor]) => podeSerSenha(valor!))) return true;
   if ([...texto.matchAll(CHAVE_ATRIBUIDA)].some(([, valor]) => podeSerSenha(valor!) && /\d/.test(valor!))) return true;
   return [...texto.matchAll(EM_PROSA)].some(([, aspas, valor, depois]) => {
     if (!podeSerSenha(valor!)) return false;
     // Uma palavra comum no meio da frase diz como a senha é; sozinha no fim, ou diferente de uma palavra, diz qual é.
+    if (!aspas && PARTICIPIO.test(semPontuacao(valor!))) return false;
     return Boolean(aspas) || !/^\p{L}+$/u.test(semPontuacao(valor!)) || /[.;!?]$/.test(valor!) || !depois || depois === '\n';
   });
 }
 
 function podeSerSenha(valor: string): boolean {
   const limpo = semPontuacao(valor);
-  return limpo.length >= MENOR_SENHA && !NOME_DE_VARIAVEL.test(limpo) && !COMUM.test(limpo);
+  return limpo.length >= MENOR_SENHA && ![NOME_DE_VARIAVEL, COMUM, CAMINHO, TIPO].some((formato) => formato.test(limpo));
 }
 
 const semPontuacao = (palavra: string) => palavra.replace(/[.,;:!?)]+$/, '');
 
 function pareceTerChave(texto: string): boolean {
-  const palavras = texto.replace(ENDERECO, ' ').replace(COMMIT, ' ').split(/[^A-Za-z0-9+/_.=-]+/);
+  const palavras = texto.replace(ENDERECO, ' ').replace(RESUMO, ' ').replace(COMMIT, ' ').split(/[^A-Za-z0-9+/_.=-]+/);
   return palavras.map(semPontuacao).some((palavra) => UUID.test(palavra) || pareceSorteada(palavra));
 }
 

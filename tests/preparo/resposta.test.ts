@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { conferirResposta } from '../../src/preparo/resposta.js';
+import { CHAVES_INVENTADAS, TEXTOS_TECNICOS } from '../apoio/chaves-inventadas.js';
 
 /** Inventadas, e montadas aqui: escritas inteiras, um varredor de segredos as tomaria por de verdade. */
 const longa = (quantos: number, alfabeto = 'aB3dE6gH9kL2mN5pQ8rS1tU4vW7xY0z') => Array.from({ length: quantos }, (_, i) => alfabeto[(i * 7) % alfabeto.length]).join('');
@@ -20,6 +21,17 @@ describe('a resposta ao agente', () => {
     expect(conferirResposta(`  ${texto}\n`, ['valor-cadastrado'])).toBe(texto);
   });
 
+  it.each(TEXTOS_TECNICOS)('passa o texto técnico comum: %s', (_de, texto) => expect(conferirResposta(texto, [])).toBe(texto));
+  it.each(CHAVES_INVENTADAS)('recusa a chave de verdade: %s', (_qual, chave) => expect(() => conferirResposta(`use ${chave}`, [])).toThrow(/Segredos de teste/));
+
+  it.each([
+    'A tela de senha é /conta/senha', 'a tela de senha é TrocarSenha.tsx', 'A tela de senha é src/telas/conta/TrocarSenha2.tsx.', 'O token é renovado.',
+    'A aplicação de recuperação de senha é separada', 'A senha é configurável.', 'password: string', 'password: string | null', 'senha: varchar(255)', '{ token: string; }',
+    `Use a imagem php@sha256:${'0123456789abcdef'.repeat(4)}`, `token: sha256:${'0123456789abcdef'.repeat(4)}`, 'senha: /conta/senha',
+  ])('passa, mesmo falando de senha: %s', (texto) => {
+    expect(conferirResposta(texto, [])).toBe(texto);
+  });
+
   it.each<[string, string, string]>([
     ['da Stripe', 'sk_live_', 'abcdefgh1234'], ['um JWT', 'eyJhbGciOi.', 'eyJzdWIiOi.abc'], ['num endereço', 'postgres://ana:', 'segredinho@banco.invalid/x'],
     ['senha com número', 'senha: ', 'abc12345'], ['atribuída', 'API_KEY=', 'zz9zz9zz9'], ['longa', '', 'aB3'.repeat(12)],
@@ -30,6 +42,8 @@ describe('a resposta ao agente', () => {
     ['só com letras', 'senha: ', 'segredoforte'], ['em inglês', 'password=', 'segredoforte'], ['em JSON', '{"password": ', '"segredoforte"}'],
     ['em prosa', 'a senha é ', 'Abc12345!'], ['em prosa, com mais palavras', 'A senha do usuário admin é ', 'Abc12345!'], ['em prosa, só letras', 'a senha é ', 'segredoforte'],
     ['em prosa, entre aspas', 'A senha é "', 'girassol"'], ['com hífens', '', longa(40).replace(/(.{9})./g, '$1-')], ['hexadecimal', '', '9f8e7d6c'.repeat(4)],
+    ['entre aspas, como particípio', 'A senha é "', 'renovado"'], ['com cara de arquivo', 'a senha é ', 'Abc123.x9!'], ['um tipo com mais', 'password: ', 'string2026'],
+    ['um resumo falso', 'token: sha256:', 'segredo123'], ['com barra', 'a senha é ', 'Ab3/xY9!q'],
     ['numa consulta', 'https://exemplo.invalid/x?token=', 'abcdefgh'],
   ])('recusa, sem citar o que veio: %s', (_qual, inicio, resto) => {
     let mensagem = '';

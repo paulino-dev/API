@@ -1,13 +1,20 @@
-/** Pelo começo, que cada serviço dá às suas. Uma lista só: a das anotações, a das respostas e a do que é escondido. */
-const PREFIXOS = [
-  /sk-ant-\w/i, /(?<![a-z0-9])gh[pousr]_\w/i, /github_pat_\w/i, /(?<![A-Z0-9])A[KS]IA[A-Z0-9]{8}/, /\bglpat-\w{6}/, /\bnpm_\w{10}/,
-  /\b[srp]k_(?:live|test)_\w/, /\bsk-proj-\w{6}/, /\bsk-[A-Za-z0-9]{20}/, /\bwhsec_\w{6}/, /\bxox[a-z]-\w{6}/,
-  /\bAIza[\w-]{10}/, /\bGOCSPX-\w{6}/, /\bSG\.[\w-]{8,}\.[\w-]{8}/, /\beyJ[\w-]{5,}\.[\w-]{5}/, // o último é um JWT
+/**
+ * Uma lista só: a das anotações, a das respostas e a do que é escondido. Cada formato vai até onde o serviço o define, porque
+ * só o começo também é o de nomes comuns, como `npm_config_registry`, e a anotação recusada se perde.
+ */
+const FORMATOS = [
+  /(?<![A-Za-z0-9])sk-ant-\w[\w-]*/, /(?<![A-Za-z0-9])gh[pousr]_\w[\w-]*/, /(?<![A-Za-z0-9])github_pat_\d\w+/,
+  /(?<![A-Z0-9])AKIA[A-Z0-9]{16}(?![A-Z0-9])/, /(?<![A-Z0-9])ASIA(?=[A-Z]*\d)[A-Z0-9]{16}(?![A-Z0-9])/,
+  /\bglpat-[\w-]{20,}/, /\bnpm_[A-Za-z0-9]{36}(?![A-Za-z0-9_])/,
+  /\b[srp]k_(?:live|test)_(?=[A-Za-z]*\d)[A-Za-z0-9]{10,}/, /\bwhsec_[A-Za-z0-9+/]{24,}=*/,
+  /\bsk-proj-[\w-]{20,}/, /\bsk-(?=[A-Za-z]*\d)[A-Za-z0-9]{20,}/, /\bxox[abeoprs]-(?=[A-Za-z-]*\d)[\w-]{10,}/,
+  /\bAIza[\w-]{35}(?![\w-])/, /\bGOCSPX-[\w-]{20,}/, /\bSG\.[\w-]{22}\.[\w-]{43}(?![\w-])/,
+  /\beyJ[\w-]{5,}\.[\w-]{5,}(?:\.[\w-]*)*/, // um JWT
 ];
-const CHAVE_PRIVADA = /BEGIN [A-Z0-9 ]*PRIVATE KEY/i;
-const INTEIRAS = PREFIXOS.map((prefixo) => new RegExp(`(?:${prefixo.source})[\\w.+/=-]*`, `g${prefixo.flags}`));
+const CHAVE_PRIVADA = /-----\s*BEGIN [A-Z0-9 ]*PRIVATE KEY/i;
+const EM_TODO_O_TEXTO = FORMATOS.map((formato) => new RegExp(formato, 'g'));
 
-export const temFormatoDeChave = (texto: string): boolean => [...PREFIXOS, CHAVE_PRIVADA].some((formato) => formato.test(texto));
+export const temFormatoDeChave = (texto: string): boolean => [...FORMATOS, CHAVE_PRIVADA].some((formato) => formato.test(texto));
 
 /** Num texto que ninguém escolheu. As privadas, de várias linhas, são de quem chama. */
-export const ocultarChaves = (texto: string): string => INTEIRAS.reduce((resto, inteira) => resto.replace(inteira, '***'), texto);
+export const ocultarChaves = (texto: string): string => EM_TODO_O_TEXTO.reduce((resto, formato) => resto.replace(formato, '***'), texto);

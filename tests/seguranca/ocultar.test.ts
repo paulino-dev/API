@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { criarFiltro } from '../../agente/src/segredos.ts';
 import { senhasProcuradas } from '../../agente/src/segredos.ts';
+import { CHAVES_INVENTADAS, TEXTOS_TECNICOS } from '../apoio/chaves-inventadas.js';
 import { ocultarSegredos } from '../../src/seguranca/ocultar.js';
 
 // O filtro da sala e o da plataforma precisam achar os mesmos.
@@ -44,10 +45,8 @@ describe('ocultarSegredos', () => {
     expect(ocultarSegredos('a senha-inventada-longa b senha-inventada', ['senha-inventada', 'senha-inventada-longa'])).toBe('a *** b ***');
   });
 
-  it('conhece as mesmas chaves que as anotações e as respostas recusam', () => {
-    const corpo = 'aB3dE6gH9kL2mN5pQ8rS1tU4';
-    for (const inicio of ['GOCS' + 'PX-', 'whs' + 'ec_', 'glp' + 'at-', 'sk_' + 'test_']) expect(ocultarSegredos(`x ${inicio}${corpo} y`)).toBe('x *** y');
-  });
+  it.each(CHAVES_INVENTADAS)('tira a chave inteira: %s', (_qual, chave) => expect(ocultarSegredos(`x ${chave} y`)).toBe('x *** y'));
+  it.each(TEXTOS_TECNICOS)('deixa o texto técnico comum: %s', (_de, texto) => expect(ocultarSegredos(texto)).toBe(texto));
 
   it('sem valores, continua tirando o que tem forma de credencial', () => {
     expect(ocultarSegredos('https://ana:segredo@x.invalid ghp_abc123 Bearer abc sk-ant-x1')).toBe('https://***@x.invalid *** Bearer *** ***');

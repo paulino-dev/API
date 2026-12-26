@@ -303,7 +303,7 @@ describe('capacidade', () => {
       expect([reservou.status === 'fulfilled' && reservou.value, abriu.status === 'fulfilled'].filter(Boolean)).toHaveLength(1);
     });
 
-    it('o que sobrou do preparo de outro projeto ocupa uma vaga, mas não segura a fila; o do próprio, nem isso', async () => {
+    it('o que sobrou do preparo de outro projeto ocupa uma vaga, mas não segura a fila; o do próprio precisa sair antes', async () => {
       await inserirPreparo('0000000f', 'na-fila');
       const gerente = new GerenteFalso();
       gerente.ocupantesSemSala = ['preparo:demo-b'];
@@ -311,6 +311,8 @@ describe('capacidade', () => {
       expect(await montar(gerente, { ativas: 2 }).salas.reservarPreparo('demo', comecar('0000000f'))).toBe(true);
       await banco.consultar(`UPDATE preparos SET estado = 'na-fila'`);
       gerente.ocupantesSemSala = ['preparo:demo'];
+      expect(await montar(gerente, { ativas: 3 }).salas.reservarPreparo('demo', comecar('0000000f'))).toMatch(/sair a VM.*deste projeto/);
+      gerente.ocupantesSemSala = [];
       expect(await montar(gerente, { ativas: 1 }).salas.reservarPreparo('demo', comecar('0000000f'))).toBe(true);
     });
 

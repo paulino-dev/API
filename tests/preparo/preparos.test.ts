@@ -622,6 +622,45 @@ describe('sobras e comandos', () => {
     await vi.waitFor(async () => expect((await m.preparos.doProjeto('loja'))?.andamento).toBe('esperando sair a VM que sobrou de horta'));
   });
 
+  /** Como nas salas: não há vaga enquanto uma VM ligada do mesmo projeto estiver lá. */
+  const comAVmFora = (vms: Map<string, boolean>): DependenciasDosPreparos['reservarVaga'] => async (projetoId, gravar) => (
+    [...vms].some(([nome, ligada]) => ligada && nome.startsWith(`${projetoId}/`)) ? 'esperando sair a VM anterior' : banco.transacao(gravar));
+
+  it('o novo pedido só cria a VM depois de a do anterior sair', async () => {
+    const vms = new Map<string, boolean>();
+    const m = montar([{ preso: true }, { preso: true }], { reservarVaga: comAVmFora(vms) }, vms);
+    const { vm } = depsDe(m);
+    const { remover, criar } = vm;
+    let maximo = 0;
+    let falhas = 3;
+    vm.criar = async (...a) => { const feita = await criar(...a); maximo = Math.max(maximo, vms.size); return feita; };
+    vm.remover = async (...a) => { if (falhas-- > 0) throw new Error('presa'); return remover(...a); };
+    await comecar(m);
+    await m.ate('explorando');
+    await vi.waitFor(() => expect(m.pedidos).toHaveLength(1));
+    await m.preparos.cancelar('loja');
+    await m.ate('interrompido');
+    await m.preparos.pedir('loja', 'completo');
+    await m.ate('explorando');
+    await vi.waitFor(() => expect(m.pedidos).toHaveLength(2));
+    expect(maximo).toBe(1);
+  });
+
+  it('a resposta que chega com a VM da conversa ainda ligada espera ela desligar, e continua', async () => {
+    const vms = new Map<string, boolean>();
+    const m = montar([{ desfecho: PERGUNTOU }, { preso: true }], { reservarVaga: comAVmFora(vms) }, vms);
+    const { vm } = depsDe(m);
+    const { desligar } = vm;
+    let falhas = 4;
+    vm.desligar = async (...a) => { if (falhas-- > 0) throw new Error('presa'); return desligar(...a); };
+    await comecar(m);
+    await m.ate('aguardando');
+    await m.preparos.responder('loja', 'A de vendas.');
+    await vi.waitFor(() => expect(m.pedidos).toHaveLength(2), { timeout: 5000 });
+    expect(m.passos).toContain('desligar');
+    expect(vms.size).toBe(1);
+  });
+
   it('dois cancelamentos durante uma limpeza lenta: as duas VMs saem', async () => {
     const m = montar([], { prazos: { filaMs: 20, ociosoMs: 60_000, limpezaMs: 20 } }, new Map([['loja/0000000a', false], ['horta/0000000b', false]]));
     await inserir('0000000a', 'loja', 'aguardando', { pergunta: 'x', perguntado_em: new Date() });
@@ -683,6 +722,15 @@ describe('o projeto que muda', () => {
     expect(await banco.consultar('SELECT repositorio, branch, modelo FROM preparos')).toEqual([{ repositorio: OUTRO, branch: 'nova', modelo: 'claude-haiku-5-5' }]);
     expect(await m.preparos.conta(id)).toMatchObject({ modelo: 'claude-haiku-5-5', tetoUsd: 4 });
     expect(m.saldos).toEqual([4]);
+  });
+
+  it('na fila, enquanto a vaga é procurada: vale o de depois', async () => {
+    const m = montar([{ preso: true }], { reservarVaga: async (_id, gravar) => { await mudar(); return banco.transacao(gravar); } });
+    const criar = vi.spyOn(depsDe(m).vm, 'criar');
+    await comecar(m);
+    await vi.waitFor(() => expect(criar).toHaveBeenCalled());
+    expect(criar.mock.calls[0]![0]).toMatchObject({ repositorio: OUTRO, modelo: 'claude-haiku-5-5' });
+    expect(await banco.consultar('SELECT repositorio, modelo FROM preparos')).toEqual([{ repositorio: OUTRO, modelo: 'claude-haiku-5-5' }]);
   });
 
   it('na espera: a conversa continua com o modelo em que começou, no agente e na conta', async () => {

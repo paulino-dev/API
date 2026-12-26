@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Anotacao } from '../../src/conhecimento/conhecimento.js';
 import { motivoDaRecusa } from '../../src/conhecimento/filtro.js';
+import { CHAVES_INVENTADAS, TEXTOS_TECNICOS } from '../apoio/chaves-inventadas.js';
 import type { Projeto } from '../../src/projetos/projetos.js';
 
 const projeto: Projeto = {
@@ -76,9 +77,12 @@ describe('segredos', () => {
     }
   });
 
+  it.each(CHAVES_INVENTADAS)('a chave de verdade é recusada: %s', (_qual, chave) => expect(recusa(tecnico({ funcionou: `Use ${chave}.` }))).toMatch(/chave/));
+  it.each(TEXTOS_TECNICOS)('o texto técnico comum passa: %s', (_de, funcionou) => expect(recusa(tecnico({ funcionou }))).toBeUndefined());
+
   it('as formas de compatibilidade da mesma chave, ou do mesmo segredo, também são recusadas', () => {
     const larga = (texto: string) => texto.replace(/[!-~]/g, (letra) => String.fromCharCode(letra.charCodeAt(0) + 0xfee0));
-    for (const texto of [larga('ghp_inventada0123'), larga('sk-ant-inventada'), 'A\u212aIAINVENTADA0123', 'sk-\ufe0fant-inventada']) {
+    for (const texto of [larga('ghp_inventada0123'), larga('sk-ant-inventada'), 'A\u212aIAINVENTADA0123456', 'sk-\ufe0fant-inventada']) {
       expect(recusa(produto({ texto })), texto).toMatch(/chave/);
     }
     for (const texto of [larga('Valor-inventado'), 'Valor\ufe0f-inventado']) expect(recusa(produto({ texto }), ['Valor-inventado']), texto).toMatch(/segredo/);

@@ -175,7 +175,7 @@ const ATIVIDADES: Record<Atividade, string> = {
 export class Preparos {
   private readonly prazos: Prazos;
   private readonly andamentos = new Map<string, string>(); // por id
-  private atual?: { projetoId: string; id: string; parada: AbortController };
+  private atual?: { projetoId: string; id: string; parada: AbortController; comVaga?: boolean }; // sem vaga, ainda não mexe na VM
   private laco: Promise<void> = Promise.resolve();
   private acordar = () => {};
   private parou = false;
@@ -364,24 +364,18 @@ export class Preparos {
     if (this.parou) return 0;
     const [linha] = await this.lerLinhas(`estado = 'na-fila' ORDER BY na_fila_desde, id LIMIT 1`, []);
     if (!linha) return this.prazos.ociosoMs;
-    const lido = await this.d.projetos.obter(linha.projetoId);
-    if (!lido?.ativo) {
+    if (!(await this.d.projetos.obter(linha.projetoId))?.ativo) {
       await this.cancelar(linha.projetoId);
       return 0;
     }
-    // O novo é do projeto de agora, que pode ter mudado na fila. A conversa que continua fica com o modelo em que começou.
-    const continua = linha.pergunta !== null;
-    const projeto = continua ? { ...lido, modelo: linha.modelo } : lido;
-    const daVez: Linha = continua ? linha : {
-      ...linha, repositorio: projeto.repositorio, branch: projeto.branch, modelo: projeto.modelo, tetoUsd: String(projeto.tetoDoPreparoUsd ?? this.d.limites.tetoUsd),
-    };
 
     const parada = new AbortController();
     this.atual = { projetoId: linha.projetoId, id: linha.id, parada };
     try {
-      if (!(await this.reservar(daVez))) return this.prazos.filaMs;
+      const daVez = await this.reservar(linha);
+      if (!daVez) return this.prazos.filaMs;
       this.andamentos.set(linha.id, 'começando');
-      await this.levar(daVez, projeto, parada);
+      await this.levar(daVez.linha, daVez.projeto, parada);
     } finally {
       this.atual = undefined;
     }
@@ -390,23 +384,37 @@ export class Preparos {
     return 0;
   }
 
-  /** Se não der, `andamento` diz o que se espera. */
-  private async reservar({ id, projetoId, tipo, repositorio, branch, modelo, tetoUsd }: Linha): Promise<boolean> {
+  /**
+   * O preparo novo é do projeto de agora, que pode ter mudado na fila. A conversa que continua fica com o modelo em que começou.
+   * Se não der, `andamento` diz o que se espera.
+   */
+  private async reservar(linha: Linha): Promise<{ linha: Linha; projeto: Projeto } | undefined> {
+    const { id, projetoId, tipo } = linha;
     let ocupado: string | undefined;
+    let daVez: { linha: Linha; projeto: Projeto } | undefined;
     try {
       const reservou = await this.d.reservarVaga(projetoId, async (banco) => {
         // Sob a trava das vagas: o comando que pegar a vez do projeto depois disto já encontra este preparo gravado.
         [ocupado] = await this.d.trocas.emAndamento(banco);
-        if (ocupado !== undefined) return false;
+        const projeto = await this.d.projetos.obter(projetoId);
+        if (ocupado !== undefined || !projeto?.ativo) return false;
+        const { repositorio, branch, modelo, tetoDoPreparoUsd = this.d.limites.tetoUsd } = projeto;
+        daVez = linha.pergunta !== null ? { linha, projeto: { ...projeto, modelo: linha.modelo } }
+          : { linha: { ...linha, repositorio, branch, modelo, tetoUsd: String(tetoDoPreparoUsd) }, projeto };
+        this.atual!.comVaga = true;
         return (await banco.consultar(
           `UPDATE preparos SET estado = $2, trabalha_desde = now(), repositorio = $3, branch = $4, modelo = $5, teto_usd = $6
-           WHERE id = $1 AND estado = 'na-fila' RETURNING id`, [id, tipo === 'estudo' ? 'estudando' : 'explorando', repositorio, branch, modelo, tetoUsd],
+           WHERE id = $1 AND estado = 'na-fila' RETURNING id`,
+          [id, tipo === 'estudo' ? 'estudando' : 'explorando', daVez.linha.repositorio, daVez.linha.branch, daVez.linha.modelo, daVez.linha.tetoUsd],
         )).length > 0;
       });
-      if (reservou === true) return true;
+      if (reservou === true) return daVez;
+      this.atual!.comVaga = false;
+      this.limparEmSegundoPlano(); // a VM anterior deste projeto pode ser o que falta sair, e a limpeza pula a de quem tem vaga
+      [ocupado] = ocupado === undefined ? await this.d.trocas.emAndamento(this.d.banco) : [ocupado];
       this.andamentos.set(id, ocupado !== undefined ? `esperando o \`npm run imagem-base\` de ${ocupado} terminar`
         : reservou || 'esperando uma vaga entre as salas ativas');
-      return false;
+      return undefined;
     } catch (erro) {
       this.andamentos.set(id, erro instanceof ErroDeConsulta ? 'esperando o Incus responder' : 'a vaga não pôde ser reservada, e a plataforma vai tentar de novo');
       throw erro;
@@ -829,9 +837,9 @@ export class Preparos {
     const naSubida = this.naSubida;
     const feitas = await Promise.allSettled(vms.map(async ({ projetoId, id, ligada, emTransicao }) => {
       // Sem esperar nada entre conferir e pedir: quem começar a trabalhar depois liga a VM depois de ela desligar.
-      if (this.atual?.id === id || this.parou) return;
+      if ((this.atual?.id === id && this.atual.comVaga) || this.parou) return;
       if (linhas.has(id)) {
-        if (ligada && linhas.get(id)!.estado === 'aguardando') await this.d.vm.desligar(projetoId, id);
+        if (ligada && ['aguardando', 'na-fila'].includes(linhas.get(id)!.estado)) await this.d.vm.desligar(projetoId, id);
         return;
       }
       if (naSubida && ligada && !emTransicao) await this.recuperarAnotacoes(projetoId, id);
