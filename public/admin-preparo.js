@@ -7,13 +7,14 @@ import { dataEHora, emDolares } from './inicio-estado.js';
 
 const EM_ANDAMENTO = ['na-fila', 'explorando', 'provando', 'estudando', 'aguardando'];
 const FALHOU = ['nao-conseguiu', 'interrompido'];
+const SESSAO_TERMINOU = 'Sua sessão terminou. Copie a resposta antes de entrar de novo.';
 const NADA_GASTO = 'Nada foi gasto.';
 const ANTERIOR = 'Os clientes continuam usando a versão anterior.';
 const ESTUDO_NAO_MUDA = 'O estudo não muda o que os clientes usam.';
 
 export const preparando = (projeto) => EM_ANDAMENTO.includes(projeto.preparo?.estado);
 
-/** O teto é o de quem não tem o próprio. A plataforma de antes não os diz, nem quantas são as `provas`. */
+/** O teto é o de quem não tem o próprio. A plataforma de antes não os diz. */
 export function limitesDoPreparo(opcoes) {
   return { tetoUsd: 10, horas: 2, ...opcoes?.preparo };
 }
@@ -49,7 +50,7 @@ function paraOsClientes({ ativo, imagemBase, preparo }) {
 const SITUACOES = {
   'na-fila': ({ preparo, tetoDoPreparoUsd }, limites) => {
     const { posicaoNaFila: posicao, limiteMs } = preparo;
-    const tetoUsd = tetoDoPreparoUsd ?? limites.tetoUsd; // o que ainda não começou usa o de quando chegar a vez
+    const tetoUsd = tetoDoPreparoUsd ?? limites.tetoUsd ?? preparo.tetoUsd; // o que ainda não começou usa o de quando chegar a vez
     const lugar = posicao === 1 ? ': é o próximo' : posicao ? `: ${posicao}º lugar` : '';
     const custo = !nemComecou(preparo) ? 'Este continua sozinho quando chegar a vez.'
       : `Este começa sozinho quando chegar a vez, e pode gastar até ${emDolares(tetoUsd)} e trabalhar até ${duracao(limiteMs)}.`;
@@ -105,8 +106,8 @@ function semSucesso({ preparo }, oQueHouve) {
 
 const VAZIO = { situacao: '', textos: [], citados: [], acoes: [] };
 
-/** `cancelados`: os ids dos que foram cancelados por aqui, e cuja máquina ainda pode estar saindo. */
-export function montarPreparo(projeto, limites = limitesDoPreparo(), cancelados = new Set()) {
+/** `limites`: os que a plataforma diz em `opcoes.preparo`; a de antes não os diz. `cancelados`: os ids dos que foram cancelados por aqui, e cuja máquina ainda pode estar saindo. */
+export function montarPreparo(projeto, limites = {}, cancelados = new Set()) {
   const { preparo, ativo, imagemBase } = projeto;
   if (!preparo) {
     const acoes = acoesDeInicio(projeto);
@@ -216,6 +217,9 @@ export function avisoDeDesativar(projeto) {
 /** Na edição do projeto. Vazia se o próximo preparo já parte do repositório novo sem ninguém pedir. */
 export function dicaDoRepositorio(projeto) {
   const { preparo, imagemBase } = projeto;
+  if (['aguardando', 'na-fila'].includes(preparo?.estado) && !nemComecou(preparo)) {
+    return 'Se mudar o repositório ou a branch, o preparo que está esperando não continua: cancele-o e comece outro, na lista.';
+  }
   if (preparando(projeto) && !nemComecou(preparo)) return 'Se mudar para outro repositório, prepare o projeto de novo depois: o preparo em andamento usa o código do anterior.';
   if (imagemBase === 'ausente') return '';
   const botao = FALHOU.includes(preparo?.estado) && !eEstudo(preparo) ? 'Tentar de novo' : 'Preparar de novo';
@@ -257,49 +261,15 @@ function criarCitado() {
   return area;
 }
 
-const RASCUNHOS = 'respostas-ao-agente';
-
 /**
- * O que se começou a responder, por pergunta: fechar o formulário não o perde. Ao sair da página, como quando a sessão acaba,
- * fica no navegador até a volta. A resposta recusada, que pode ter uma chave, nunca fica.
- */
-function criarRascunhos() {
-  const recusadas = new Set();
-  const noNavegador = (fazer) => {
-    try {
-      return fazer(sessionStorage);
-    } catch {
-      return undefined; // o navegador pode não deixar guardar
-    }
-  };
-  const rascunhos = new Map(noNavegador((guardado) => JSON.parse(guardado.getItem(RASCUNHOS))) ?? []);
-  const esquecer = () => noNavegador((guardado) => guardado.removeItem(RASCUNHOS));
-  esquecer();
-  window.addEventListener('pagehide', () => {
-    const aGuardar = [...rascunhos].filter(([chave, texto]) => texto && !recusadas.has(chave));
-    if (aGuardar.length > 0) noNavegador((guardado) => guardado.setItem(RASCUNHOS, JSON.stringify(aGuardar)));
-  });
-  return {
-    ler: (chave) => rascunhos.get(chave),
-    anotar: (chave, texto) => rascunhos.set(chave, texto),
-    apagar(chave) {
-      rascunhos.delete(chave);
-      esquecer();
-    },
-    naoGuardar(chave) {
-      recusadas.add(chave);
-      esquecer();
-    },
-  };
-}
-
-/**
- * `agir`, `confirmar`, `abrirFormulario`, `fecharFormulario`, `abrirProjeto` e `pedir` são os da página. `projetoAtual` dá o da
+ * `agir`, `confirmar`, `abrirFormulario`, `fecharFormulario`, `abrirProjeto`, `consultar` e `pedir` são os da página. `aoAcabarASessao` é a de `api.js`. `projetoAtual` dá o da
  * última consulta, e `opcoes`, as do cadastro.
  */
-export function criarPreparo({ elementos, agir, confirmar, abrirFormulario, fecharFormulario, abrirProjeto, pedir, projetoAtual, opcoes }) {
+export function criarPreparo({
+  elementos, agir, confirmar, abrirFormulario, fecharFormulario, abrirProjeto, consultar, pedir, aoAcabarASessao, projetoAtual, opcoes,
+}) {
   const cancelados = new Set();
-  const rascunhos = criarRascunhos();
+  const rascunhos = new Map(); // o que se começou a responder, por pergunta, só nesta página: fechar o formulário não o perde
   let respondendo; // { projetoId, pergunta } da que está aberta, ou foi a última
   let ajusteAberto;
 
@@ -333,30 +303,35 @@ export function criarPreparo({ elementos, agir, confirmar, abrirFormulario, fech
     const { chave } = respondendo;
     escrever(elementos['resposta-pergunta'], preparo.pergunta);
     abrirFormulario('resposta', {
-      titulo: `Responder ao agente: ${nome}`, valores: { texto: rascunhos.ler(chave) }, salvar: 'Enviar resposta', salvando: 'Enviando…',
+      titulo: `Responder ao agente: ${nome}`, valores: { texto: rascunhos.get(chave) }, salvar: 'Enviar resposta', salvando: 'Enviando…',
       feito: `Resposta enviada: ${nome}. O preparo continua quando chegar a vez na fila.`,
       async enviar({ texto }) {
         const atual = projetoAtual(id)?.preparo;
         if (atual?.estado === 'aguardando' && chaveDo(atual) !== chave) {
           throw Object.assign(new Error('A pergunta do agente mudou, e nada foi enviado. Copie o que quiser aproveitar, feche e toque em "Responder" de novo.'), { status: 409, campo: 'texto' });
         }
-        try {
-          await pedir('POST', caminho(projeto, '/resposta'), { preparo: preparo.id, pergunta: preparo.pergunta, texto });
-        } catch (erro) {
-          if (erro.status === 400) rascunhos.naoGuardar(chave);
-          throw erro;
-        }
-        rascunhos.apagar(chave);
+        await pedir('POST', caminho(projeto, '/resposta'), { preparo: preparo.id, pergunta: preparo.pergunta, texto });
+        rascunhos.delete(chave);
       },
     });
   }
 
-  elementos['resposta-texto'].addEventListener('input', () => rascunhos.anotar(respondendo.chave, elementos['resposta-texto'].value));
+  elementos['resposta-texto'].addEventListener('input', () => rascunhos.set(respondendo.chave, elementos['resposta-texto'].value));
   elementos['resposta-segredos'].addEventListener('click', () => {
     const projeto = projetoAtual(respondendo.projetoId);
     if (!projeto || !fecharFormulario('resposta')) return;
     abrirProjeto(projeto);
     elementos['projeto-segredosDeTeste'].focus();
+  });
+
+  let semSessao = false;
+  aoAcabarASessao(() => {
+    semSessao = elementos.resposta.open && elementos['resposta-texto'].value.trim() !== '';
+    if (semSessao) escrever(elementos['resposta-erro'], SESSAO_TERMINOU);
+    return semSessao ? SESSAO_TERMINOU : '';
+  });
+  elementos.resposta.addEventListener('close', () => {
+    if (semSessao) consultar(); // já copiou: agora a página vai para a entrada
   });
 
   async function verAjuste({ id, nome }) {

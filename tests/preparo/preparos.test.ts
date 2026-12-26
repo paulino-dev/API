@@ -274,6 +274,17 @@ describe('os desvios', () => {
     expect(m.preparos.limites).toEqual({ tetoUsd: 10, horas: 2, provas: 3 });
   });
 
+  it('a máquina do agente que some no meio encerra o preparo, com o motivo em palavras simples', async () => {
+    const m = montar([{ preso: true }], { prazos: { filaMs: 20, ociosoMs: 40, tentativaMs: 5, limpezaMs: 20, semLigacaoMs: 20 } });
+    const { cliente } = depsDe(m);
+    depsDe(m).cliente = (id, host) => {
+      const real = cliente(id, host);
+      return { ...real, acompanhar(a) { const parar = real.acompanhar(a); a.aoMudarConexao(false); return parar; } };
+    };
+    await comecar(m);
+    expect((await m.ate('nao-conseguiu')).motivo).toContain('A máquina de teste do agente parou de responder.');
+  });
+
   it('no teto, encerra com o que foi tentado, e não pede mais nada', async () => {
     const m = montar([{ desfecho: ENTREGOU, custoUsd: 10, anotacoes: [comoRodar()] }]);
     m.provas.push(REPROVOU);

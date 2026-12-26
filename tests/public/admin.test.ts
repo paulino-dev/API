@@ -391,52 +391,44 @@ describe('preparo', () => {
     expect(elemento('resposta-texto').value).toBe('');
   });
 
-  it('a sessão que acaba não perde a resposta começada; a recusada como chave nunca é guardada', async () => {
-    const caminho = 'POST admin/projetos/loja/preparo/resposta';
-    const { elemento, botao, clicar, enviar, janela, guardados, respostas } = await abrir('projetos', com(ESPERANDO));
-    const digitar = (texto: string) => {
-      elemento('resposta-texto').value = texto;
-      elemento('resposta-texto').emitir('input');
-    };
-    await clicar(botao('Responder'));
-    digitar('a de vendas');
-    janela.emitir('pagehide');
-    expect([...guardados.values()].join()).toContain('a de vendas');
-    respostas[caminho] = { status: 400, dados: { erro: 'Parece uma chave.', campo: 'texto' } };
-    await enviar('resposta');
+  it('a resposta começada nunca fica no navegador, e a que uma versão anterior deixou é apagada ao abrir', async () => {
+    const guardados = new Map([['respostas-ao-agente', '[["p1 Qual?","de outra pessoa"]]']]);
+    const { elemento, botao, clicar, janela } = await abrir('projetos', com(ESPERANDO), {}, guardados);
     expect(guardados.size).toBe(0);
-    digitar('a de vendas, sim');
-    janela.emitir('pagehide');
-    expect(guardados.size).toBe(0);
-    delete respostas[caminho];
-    await enviar('resposta');
-    janela.emitir('pagehide');
-    expect(guardados.size).toBe(0);
-  });
-
-  it('ao voltar, a resposta começada está no formulário, e enviá-la a apaga', async () => {
-    const primeira = await abrir('projetos', com(ESPERANDO));
-    await primeira.clicar(primeira.botao('Responder'));
-    primeira.elemento('resposta-texto').value = 'a de vendas';
-    primeira.elemento('resposta-texto').emitir('input');
-    primeira.janela.emitir('pagehide');
-    vi.resetModules();
-    const volta = await abrir('projetos', com(ESPERANDO), {}, primeira.guardados);
-    await volta.clicar(volta.botao('Responder'));
-    expect(volta.elemento('resposta-texto').value).toBe('a de vendas');
-    await volta.enviar('resposta');
-    volta.janela.emitir('pagehide');
-    expect(volta.guardados.size).toBe(0);
-  });
-
-  it('sem acesso ao armazenamento do navegador, a página funciona', async () => {
-    const { elemento, botao, clicar, enviar, janela, mudancas } = await abrir('projetos', com(ESPERANDO), {}, null);
     await clicar(botao('Responder'));
     elemento('resposta-texto').value = 'a de vendas';
     elemento('resposta-texto').emitir('input');
     janela.emitir('pagehide');
+    expect(guardados.size).toBe(0);
+  });
+
+  it('sem acesso ao armazenamento do navegador, a página funciona', async () => {
+    const { linhas } = await abrir('projetos', com(ESPERANDO), {}, null);
+    expect(linhas()).toHaveLength(1);
+  });
+
+  it('se a sessão acaba com uma resposta escrita, avisa para copiá-la, e só vai para a entrada ao fechar', async () => {
+    const { elemento, botao, clicar, enviar, local, respostas } = await abrir('projetos', com(ESPERANDO));
+    const semSessao = { status: 401, dados: { erro: 'Entre de novo.' } };
+    await clicar(botao('Responder'));
+    elemento('resposta-texto').value = 'a de vendas';
+    Object.assign(respostas, { 'GET admin/projetos': semSessao, 'POST admin/projetos/loja/preparo/resposta': semSessao });
+    await passar(5000);
+    const AVISO = 'Sua sessão terminou. Copie a resposta antes de entrar de novo.';
+    expect([local.replace.mock.calls.length, elemento('resposta').open, elemento('resposta-erro').textContent]).toEqual([0, true, AVISO]);
     await enviar('resposta');
-    expect(mudancas()).toHaveLength(1);
+    expect([local.replace.mock.calls.length, elemento('resposta-texto').value, elemento('resposta-erro').textContent]).toEqual([0, 'a de vendas', AVISO]);
+    elemento('resposta-cancelar').emitir('click');
+    await passar();
+    expect(local.replace).toHaveBeenCalledOnce();
+  });
+
+  it('se a sessão acaba sem nada escrito, vai para a entrada na hora', async () => {
+    const { botao, clicar, local, respostas } = await abrir('projetos', com(ESPERANDO));
+    await clicar(botao('Responder'));
+    respostas['GET admin/projetos'] = { status: 401, dados: { erro: 'Entre de novo.' } };
+    await passar(5000);
+    expect(local.replace).toHaveBeenCalledOnce();
   });
 
   it('o foco numa caixa de texto que a atualização tira passa ao título do projeto', async () => {

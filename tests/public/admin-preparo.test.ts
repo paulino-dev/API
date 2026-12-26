@@ -35,6 +35,7 @@ describe('cada situação diz o que acontece, quanto custa e o que fazer', () =>
     const novo = { estado: 'na-fila', posicaoNaFila: 2, gastoUsd: 0, trabalhadoMs: 0, tetoUsd: 7 };
     expect(montar(novo, { tetoDoPreparoUsd: 3 }).textos[0]).toContain('até US$ 3,00');
     expect(montar(novo).textos[0]).toContain('até US$ 10,00');
+    expect(montarPreparo(projeto(novo)).textos[0]).toContain('até US$ 7,00'); // a plataforma de antes não diz o dela
     expect(montar({ ...novo, gastoUsd: 1 }, { tetoDoPreparoUsd: 3 }).textos.join()).toContain('US$ 1,00 de US$ 7,00');
   });
 
@@ -181,6 +182,9 @@ it('mudar de repositório: o que fazer depois, com o nome do botão que estará 
   expect(dicaDoRepositorio(projeto(undefined, EM_USO))).toMatch(/"Preparar de novo".*o que as salas usam hoje/);
   expect(dicaDoRepositorio(projeto({ estado: 'nao-conseguiu' }, EM_USO))).toContain('"Tentar de novo"');
   expect(dicaDoRepositorio(projeto({}, EM_USO))).toMatch(/preparo em andamento usa o código do anterior/);
+  for (const estado of ['aguardando', 'na-fila']) { // a que voltou para a fila com a resposta também para
+    expect(dicaDoRepositorio(projeto({ estado }, EM_USO))).toBe('Se mudar o repositório ou a branch, o preparo que está esperando não continua: cancele-o e comece outro, na lista.');
+  }
   expect(dicaDoRepositorio(projeto({ estado: 'na-fila', gastoUsd: 0, trabalhadoMs: 0 }))).toBe('');
 });
 

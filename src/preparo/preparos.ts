@@ -618,7 +618,7 @@ export class Preparos {
     let semLigacao: NodeJS.Timeout | undefined;
     const contarSemLigacao = () => {
       clearTimeout(semLigacao);
-      semLigacao = setTimeout(() => fim.reject(new Error('A VM do agente parou de responder.')), this.prazos.semLigacaoMs);
+      semLigacao = setTimeout(() => fim.reject(new Error('A máquina de teste do agente parou de responder.')), this.prazos.semLigacaoMs);
     };
     contarSemLigacao();
     const pararDeOuvir = cliente.acompanhar({

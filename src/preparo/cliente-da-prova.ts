@@ -103,7 +103,7 @@ export class ClienteDaProva implements ServicoDaProva {
   private async chamar(metodo: string, caminho: string, corpo: string | undefined, prazoMs: number): Promise<{ status?: number; texto: string }> {
     this.desistir?.throwIfAborted();
     const parada = new AbortController();
-    const prazo = setTimeout(() => parada.abort(new Error('O serviço da VM de prova não respondeu a tempo.')), prazoMs);
+    const prazo = setTimeout(() => parada.abort(new Error('A máquina de teste da prova não respondeu a tempo.')), prazoMs);
     const resposta = () => this.receber(metodo, caminho, corpo, parada.signal).catch((erro: unknown) => {
       throw parada.signal.aborted ? parada.signal.reason : erro;
     });

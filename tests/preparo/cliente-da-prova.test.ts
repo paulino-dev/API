@@ -94,8 +94,8 @@ it('para no prazo e quando se desiste', async () => {
   responder = () => {};
   const { porta } = { porta: (servidor.address() as AddressInfo).port };
   const apressado = new ClienteDaProva({ host: '127.0.0.1', porta }, 't', { leituraMs: 30, publicacaoMs: 30 });
-  await expect(apressado.ler('/')).rejects.toThrow('não respondeu a tempo');
-  await expect(apressado.desfazer()).rejects.toThrow('não respondeu a tempo');
+  await expect(apressado.ler('/')).rejects.toThrow('A máquina de teste da prova não respondeu a tempo.');
+  await expect(apressado.desfazer()).rejects.toThrow('A máquina de teste da prova não respondeu a tempo.');
   const desistencia = new AbortController();
   const pedido = cliente.comDesistencia(desistencia.signal).ler('/');
   setTimeout(() => desistencia.abort(new Error('parou')), 10);

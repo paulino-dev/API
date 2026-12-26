@@ -8,7 +8,7 @@ import {
   avisoDeDesativar, avisoDoCadastro, criarPreparo, dicaDoRepositorio, limitesDoPreparo, novidadesDoPreparo, preparando,
 } from './admin-preparo.js';
 import { criarSegredos } from './admin-segredos.js';
-import { agora, encerrarSala, motivoDaFalha, pedir } from './api.js';
+import { agora, aoAcabarASessao, encerrarSala, motivoDaFalha, pedir } from './api.js';
 import { montarCabecalho } from './cabecalho.js';
 import { estadoInicial, reduzir } from './chat-estado.js';
 import { criarMensagem } from './chat-mensagens.js';
@@ -27,7 +27,7 @@ const conhecimento = criarConhecimento({
   elementos, agir, confirmar, abrirFormulario, consultar, pedir: (metodo, caminho, dados) => pedir(metodo, caminho, LIMITE_MS, dados),
 });
 const preparo = criarPreparo({
-  elementos, agir, confirmar, abrirFormulario, fecharFormulario, abrirProjeto, pedir: (metodo, caminho, dados) => pedir(metodo, caminho, LIMITE_MS, dados),
+  elementos, agir, confirmar, abrirFormulario, fecharFormulario, abrirProjeto, consultar, aoAcabarASessao, pedir: (metodo, caminho, dados) => pedir(metodo, caminho, LIMITE_MS, dados),
   projetoAtual: (id) => dados.projetos?.projetos.find((projeto) => projeto.id === id), opcoes: () => dados.projetos?.opcoes,
 });
 const ACOES = {
@@ -134,7 +134,7 @@ async function consultar() {
   if (esta !== consultaCorrente) return; // a pessoa mudou de aba, ou uma ação terminou depois
   consultaPendente = false;
   escrever(elementos.aviso, aviso);
-  if (novo && deQual === 'projetos') escrever(elementos.anuncio, novidadesDoPreparo(dados.projetos?.projetos, novo.projetos, limitesDoPreparo(novo.opcoes)));
+  if (novo && deQual === 'projetos') escrever(elementos.anuncio, novidadesDoPreparo(dados.projetos?.projetos, novo.projetos, novo.opcoes?.preparo));
   if (novo) dados[deQual] = deQual === 'salas' && dados.salas ? { ...novo, ...juntarEncerradas(dados.salas, novo) } : novo;
   desenhar();
   if (!document.hidden) proximaConsulta = setTimeout(consultar, intervalo());

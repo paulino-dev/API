@@ -5,6 +5,16 @@ import { enderecoDaEntrada } from './volta.js';
 const API = `${location.origin}/_plataforma/api`;
 
 let adiantamentoDoServidor = 0;
+let segurar = () => '';
+
+try {
+  sessionStorage.removeItem('respostas-ao-agente'); // uma versão anterior deixava aqui a resposta começada, que outra pessoa podia ver
+} catch { /* o navegador pode não dar acesso */ }
+
+/** `funcao`: chamada quando a sessão acaba. Se devolver um aviso, a página fica, e o pedido falha com ele. */
+export function aoAcabarASessao(funcao) {
+  segurar = funcao;
+}
 
 /** A hora do servidor, segundo a última resposta. */
 export function agora() {
@@ -24,8 +34,9 @@ export async function pedir(metodo, caminho, limiteMs, dadosDoPedido) {
   const data = Date.parse(resposta.headers.get('Date'));
   if (data) adiantamentoDoServidor = data - Date.now();
   if (ok) return dados;
-  if (status === 401) location.replace(enderecoDaEntrada(location)); // a sessão acabou
-  throw Object.assign(new Error(dados.erro), { status, campo: dados.campo, problemas: dados.problemas });
+  const aviso = status === 401 ? segurar() : '';
+  if (status === 401 && !aviso) location.replace(enderecoDaEntrada(location)); // a sessão acabou
+  throw Object.assign(new Error(aviso || dados.erro), { status, campo: dados.campo, problemas: dados.problemas });
 }
 
 /** O que dizer quando uma ação da pessoa não deu certo. */
