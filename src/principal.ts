@@ -7,6 +7,7 @@ import { Chat } from './chat/chat.js';
 import { ClienteDoAgente, tokenDoAgente } from './chat/cliente-do-agente.js';
 import { executarEmGrupo, executarProcesso } from './comando.js';
 import { carregarConfiguracao } from './config.js';
+import { Conhecimento } from './conhecimento/conhecimento.js';
 import { lerDemonstracao } from './demonstracao.js';
 import { encerrarComSinal } from './encerramento.js';
 import { conferirAcesso } from './github/acesso.js';
@@ -110,7 +111,7 @@ try {
     salas, token: (salaId) => tokenDoAgente(segredo, salaId), receber: (socket, salaId) => portao.receber(socket, salaId),
   });
   const servidor = criarServidor({
-    salas, projetos, chat, usuarios, sessoes, verificarProntidao, lerDemonstracao, pastaPublica: PASTA_PUBLICA,
+    salas, projetos, chat, usuarios, conhecimento: new Conhecimento(banco, projetos), sessoes, verificarProntidao, lerDemonstracao, pastaPublica: PASTA_PUBLICA,
     usou: (salaId) => ciclo.usou(salaId), porQueNaoGuardou: (salaId) => ciclo.porQueNaoGuardou(salaId),
     conferirPermissao: (projetoId) => espelho.conferirPermissao(projetoId),
   });

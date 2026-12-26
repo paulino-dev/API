@@ -32,12 +32,16 @@ h3 { margin: 0; font-size: 1rem; line-height: 1.4; overflow-wrap: anywhere; }
 [data-estado='falhou'] .situacao::before { background: var(--ruim); }
 .linha { font-size: 0.875rem; color: var(--texto-suave); overflow-wrap: anywhere; }
 .aviso-do-item { margin-top: 0.5rem; padding-left: 0.75rem; font-size: 0.875rem; border-left: 3px solid var(--ruim); overflow-wrap: anywhere; }
+.texto-do-item { margin: 0.5rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.texto-do-item + .texto-do-item { padding-left: 0.75rem; border-left: 3px solid var(--linha); }
 .comando { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.5rem; }
 .comando code { padding: 0.5rem 0.75rem; font: 0.8125rem/1.5 ui-monospace, monospace; overflow-wrap: anywhere; background: var(--fundo-do-bloco); border: 1px solid var(--linha); border-radius: 4px; }
 .motivo { max-height: 12rem; margin-top: 0.5rem; padding: 0.75rem; overflow: auto; font: 0.8125rem/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--fundo-do-bloco); border: 1px solid var(--linha); border-radius: 4px; }
 .acoes { display: grid; grid-template-columns: repeat(2, 9rem); align-content: start; gap: 0.5rem; }
 .acoes :is(button, .botao) { padding: 0.375rem 0.5rem; font-size: 0.875rem; }
 .acoes .botao { display: grid; place-items: center; }
+.filtros { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr)); gap: 0 1rem; margin-top: 0.5rem; }
+[data-estado='produto'] .situacao::before { display: none; }
 #mais-encerradas { margin-top: 1rem; }
 
 dialog { max-height: calc(100vh - 2rem); max-height: calc(100dvh - 2rem); overflow-y: auto; }
@@ -47,7 +51,8 @@ dialog .formulario { display: block; }
 .formulario p { margin: 0; }
 .campo { margin-top: 1rem; }
 .campo label, .campo legend { display: block; margin-bottom: 0.25rem; padding: 0; font-size: 0.875rem; font-weight: 600; }
-.campo :is(input, select) { width: 100%; min-height: 2.75rem; padding: 0.5rem 0.75rem; font: inherit; color: var(--texto); background: var(--fundo); border: 1px solid var(--borda-do-botao); border-radius: 4px; }
+.campo :is(input, select, textarea) { width: 100%; min-height: 2.75rem; padding: 0.5rem 0.75rem; font: inherit; color: var(--texto); background: var(--fundo); border: 1px solid var(--borda-do-botao); border-radius: 4px; }
+.campo textarea { display: block; resize: vertical; }
 .campo [aria-invalid='true'] { border-color: var(--ruim); outline-color: var(--ruim); }
 .campo p:not(:empty) { margin-top: 0.25rem; font-size: 0.875rem; }
 fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
@@ -64,7 +69,8 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 @media (max-width: 760px) {
   .lista li { grid-template-columns: minmax(0, 1fr); }
   .acoes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .abas button { flex: 1; padding: 0.5rem; }
+  .abas { overflow-x: auto; }
+  .abas button { flex: 1 0 auto; padding: 0.5rem; }
 }
 </style>
 </head>
@@ -76,6 +82,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
     <button type="button" role="tab" id="aba-projetos" aria-controls="painel-projetos">Projetos</button>
     <button type="button" role="tab" id="aba-pessoas" aria-controls="painel-pessoas">Pessoas</button>
     <button type="button" role="tab" id="aba-salas" aria-controls="painel-salas">Salas</button>
+    <button type="button" role="tab" id="aba-conhecimento" aria-controls="painel-conhecimento">Conhecimento</button>
   </div>
   <div class="recados">
     <p class="suave" id="aviso" role="status"></p>
@@ -110,6 +117,27 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
     <p class="vazio suave" id="vazio-encerradas">Consultando…</p>
     <ul class="lista" id="lista-encerradas" role="list" aria-labelledby="titulo-encerradas" hidden></ul>
     <button type="button" id="mais-encerradas" hidden>Mostrar mais encerradas</button>
+  </section>
+
+  <section role="tabpanel" id="painel-conhecimento" aria-labelledby="aba-conhecimento" hidden>
+    <div class="filtros">
+      <div class="campo">
+        <label for="filtro-projeto">Projeto</label>
+        <select id="filtro-projeto"></select>
+      </div>
+      <div class="campo">
+        <label for="filtro-tecnologia">Tecnologia, na lista técnica</label>
+        <select id="filtro-tecnologia"></select>
+      </div>
+    </div>
+    <div class="topo"><h2 id="titulo-conhecimento" tabindex="-1">Produto</h2></div>
+    <p class="linha">O que o agente aprendeu sobre cada projeto. Só o próprio projeto recebe.</p>
+    <p class="vazio suave" id="vazio-conhecimento">Consultando…</p>
+    <ul class="lista" id="lista-conhecimento" role="list" aria-labelledby="titulo-conhecimento" hidden></ul>
+    <div class="topo"><h2 id="titulo-tecnico" tabindex="-1">Técnico</h2></div>
+    <p class="linha">O que ele aprendeu sobre as tecnologias. O que vem de uma sala só vai aos outros projetos com "Usar em outros projetos".</p>
+    <p class="vazio suave" id="vazio-tecnico">Consultando…</p>
+    <ul class="lista" id="lista-tecnico" role="list" aria-labelledby="titulo-tecnico" hidden></ul>
   </section>
 </main>
 
@@ -273,6 +301,41 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
     <div class="botoes">
       <button type="button" id="teto-cancelar">Cancelar</button>
       <button class="principal" id="teto-salvar">Salvar</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="anotacao" class="largo" aria-labelledby="anotacao-titulo">
+  <h2 id="anotacao-titulo"></h2>
+  <form class="formulario" id="anotacao-formulario" novalidate>
+    <div class="campo" id="anotacao-area-do-produto">
+      <label for="anotacao-texto">Texto</label>
+      <textarea id="anotacao-texto" rows="10" maxlength="4000" aria-describedby="anotacao-texto-erro"></textarea>
+      <p class="erro" id="anotacao-texto-erro"></p>
+    </div>
+    <div id="anotacao-area-tecnica">
+      <div class="campo">
+        <label for="anotacao-tecnologias">Tecnologias</label>
+        <textarea id="anotacao-tecnologias" rows="3" spellcheck="false" aria-describedby="anotacao-tecnologias-erro anotacao-tecnologias-dica"></textarea>
+        <p class="erro" id="anotacao-tecnologias-erro"></p>
+        <p class="suave" id="anotacao-tecnologias-dica">Uma por linha, com a versão depois de dois-pontos, como em "PostgreSQL: 17".</p>
+      </div>
+      <div class="campo">
+        <label for="anotacao-funcionou">O que funcionou</label>
+        <textarea id="anotacao-funcionou" rows="8" maxlength="4000" aria-describedby="anotacao-funcionou-erro"></textarea>
+        <p class="erro" id="anotacao-funcionou-erro"></p>
+      </div>
+      <div class="campo">
+        <label for="anotacao-naoFuncionou">O que não funcionou (opcional)</label>
+        <textarea id="anotacao-naoFuncionou" rows="5" maxlength="4000" aria-describedby="anotacao-naoFuncionou-erro"></textarea>
+        <p class="erro" id="anotacao-naoFuncionou-erro"></p>
+      </div>
+    </div>
+    <p class="suave" id="anotacao-dica"></p>
+    <p class="erro" id="anotacao-erro" role="alert"></p>
+    <div class="botoes">
+      <button type="button" id="anotacao-cancelar">Cancelar</button>
+      <button class="principal" id="anotacao-salvar">Salvar</button>
     </div>
   </form>
 </dialog>

@@ -178,6 +178,20 @@ export class Projetos {
     return { projeto: paraProjeto(linha), chave: this.cifra.decifrar(linha.github) };
   }
 
+  /** O projeto e tudo dele que não pode aparecer num texto, para conferir o que vem de fora. Nunca em resposta ou log. */
+  async comSegredos(id: string): Promise<{ projeto: Projeto; segredos: string[] }> {
+    const linha = await this.ler(id);
+    if (!linha) throw naoEncontrado();
+    const segredos = [linha.github, linha.anthropic].flatMap((cifrada) => {
+      try {
+        return cifrada === null ? [] : [this.cifra.decifrar(cifrada)];
+      } catch {
+        return []; // com a chave mestra perdida, ninguém mais a lê
+      }
+    });
+    return { projeto: paraProjeto(linha), segredos };
+  }
+
   /** Guarda o que `perguntar` responder. Sem `agora`, não há o que conferir, ou a chave foi trocada nesse meio-tempo. */
   async conferirPermissao(
     id: string, perguntar: (repositorio: string, chave: string) => Promise<Permissao>,

@@ -34,7 +34,7 @@ export function criarLista({ lista, titulo, acoes, copiar, distinguir = () => ''
 
   function criarItem() {
     const item = {
-      linha: criar('li'), titulo: criar('h3'), situacao: criar('p', 'situacao'), linhas: criar('div'), avisos: criar('div'),
+      linha: criar('li'), titulo: criar('h3'), situacao: criar('p', 'situacao'), textos: criar('div'), linhas: criar('div'), avisos: criar('div'),
       comando: criar('div', 'comando'), codigo: criar('code'), motivo: criar('pre', 'motivo'), acoes: criar('div', 'acoes'), botoes: new Map(),
     };
     item.motivo.tabIndex = 0;
@@ -43,7 +43,7 @@ export function criarLista({ lista, titulo, acoes, copiar, distinguir = () => ''
     item.copiar = criarBotao('Copiar', () => copiar(item.codigo.textContent));
     item.comando.append(item.codigo, item.copiar);
     const dados = criar('div');
-    dados.append(item.titulo, item.situacao, item.linhas, item.avisos, item.comando, item.motivo);
+    dados.append(item.titulo, item.situacao, item.textos, item.linhas, item.avisos, item.comando, item.motivo);
     item.linha.append(dados, item.acoes);
     return item;
   }
@@ -52,6 +52,7 @@ export function criarLista({ lista, titulo, acoes, copiar, distinguir = () => ''
     item.linha.dataset.estado = descricao.estado;
     escrever(item.titulo, descricao.titulo);
     escrever(item.situacao, descricao.situacao);
+    escreverParagrafos(item.textos, descricao.textos, 'texto-do-item');
     escreverParagrafos(item.linhas, descricao.linhas, 'linha');
     escreverParagrafos(item.avisos, descricao.avisos, 'aviso-do-item');
     escrever(item.codigo, descricao.comando);

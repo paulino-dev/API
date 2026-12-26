@@ -49,7 +49,7 @@ afterAll(async () => {
 let hora: number;
 let registro: ReturnType<typeof vi.spyOn>;
 beforeEach(async () => {
-  await banco.consultar('TRUNCATE sessoes, salas');
+  await banco.consultar('TRUNCATE sessoes, salas CASCADE');
   hora = INICIO;
   registro = vi.spyOn(console, 'error').mockImplementation(() => {});
 });

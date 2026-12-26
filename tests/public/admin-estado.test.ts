@@ -11,8 +11,8 @@ describe('abas', () => {
   });
 
   it('as setas dão a volta, e Home e End vão às pontas', () => {
-    expect(['ArrowRight', 'ArrowLeft', 'Home', 'End', 'a'].map((tecla) => abaPelaTecla('projetos', tecla))).toEqual(['pessoas', 'salas', 'projetos', 'salas', undefined]);
-    expect(abaPelaTecla('salas', 'ArrowRight')).toBe('projetos');
+    expect(['ArrowRight', 'ArrowLeft', 'Home', 'End', 'a'].map((tecla) => abaPelaTecla('projetos', tecla))).toEqual(['pessoas', 'conhecimento', 'projetos', 'conhecimento', undefined]);
+    expect(abaPelaTecla('conhecimento', 'ArrowRight')).toBe('projetos');
   });
 });
 

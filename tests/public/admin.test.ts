@@ -21,12 +21,21 @@ const SALA = {
   id: 'aaaaaaa1', projetoId: 'loja', projetoNome: 'Loja', donoNome: 'Bia', minha: false, estado: 'pronta', branch: 'main', commit: 'abc',
   criadaEm: '2026-12-25T10:00:00Z', usadaEm: '2026-12-25T11:00:00Z', tetoUsd: 10, gastoUsd: 1,
 };
+const ANOTACAO = {
+  id: 'k1', projetoId: 'loja', projetoNome: 'Loja', assunto: 'Tela de pedidos', texto: 'Lista os pedidos.', salaId: 'aaaaaaa1', branch: 'main', commit: 'abcdef0123',
+  atualizadaEm: '2026-12-25T11:00:00Z', corrigida: false, revisao: 3,
+};
+const TECNICA = {
+  ...ANOTACAO, id: 't1', assunto: 'Recarga', texto: undefined, tipo: 'problema', tecnologias: [{ nome: '.NET', versao: '10' }, { nome: 'Nginx' }], funcionou: 'Reiniciar.',
+  naoFuncionou: 'Esperar.', nosOutros: 'nada',
+};
 type Resposta = { status?: number; dados?: unknown; texto?: string };
 
 async function abrir(aba: string, mudar: Record<string, any> = {}, respostas: Record<string, Resposta> = {}) {
   const dados: Record<string, any> = {
     projetos: [PROJETO], opcoes: { receitas: ['receitas/loja.json', 'receitas/outra.json'], modelos: ['modelo-a', 'modelo-b'] },
-    usuarios: [PESSOA], abertas: [SALA], encerradas: [], haMais: false, semIncus: false, ...mudar,
+    usuarios: [PESSOA], abertas: [SALA], encerradas: [], haMais: false, semIncus: false,
+    produto: [ANOTACAO], tecnico: [TECNICA], tecnologias: ['.NET', 'Nginx'], ...mudar,
   };
   const fixas: Record<string, () => Resposta> = {
     'GET sessao': () => ({ dados: { nome: 'Ana', papel: 'administrador' } }),
@@ -34,9 +43,10 @@ async function abrir(aba: string, mudar: Record<string, any> = {}, respostas: Re
     'GET admin/usuarios': () => ({ dados: { usuarios: dados.usuarios, projetos: dados.projetos } }),
     'GET admin/salas': () => ({ dados: { abertas: dados.abertas, encerradas: dados.encerradas, haMais: dados.haMais, semIncus: dados.semIncus } }),
   };
+  const conhecimento = () => ({ dados: { produto: dados.produto, tecnico: dados.tecnico, tecnologias: dados.tecnologias, projetos: dados.projetos } });
   const pagina = montarPagina(lerPublico('admin.html'), (caminho, metodo) => {
     const pedido = `${metodo} ${caminho}`;
-    return respostas[pedido] ?? fixas[pedido]?.() ?? { status: 204 };
+    return respostas[pedido] ?? fixas[pedido]?.() ?? (/^GET admin\/conhecimento(\?|$)/.test(pedido) ? conhecimento() : undefined) ?? { status: 204 };
   }, `?aba=${aba}`);
   await import('../../public/admin.js');
   await passar();
@@ -62,7 +72,7 @@ async function abrir(aba: string, mudar: Record<string, any> = {}, respostas: Re
 }
 
 describe('abas', () => {
-  const visiveis = (elemento: (id: string) => NoFalso) => ['projetos', 'pessoas', 'salas'].filter((aba) => !elemento(`painel-${aba}`).hidden);
+  const visiveis = (elemento: (id: string) => NoFalso) => ['projetos', 'pessoas', 'salas', 'conhecimento'].filter((aba) => !elemento(`painel-${aba}`).hidden);
 
   it('a do endereço abre, consulta só o que é dela, e as setas mudam a aba, o foco e o endereço', async () => {
     const { elemento, documento, local, pedidos } = await abrir('pessoas');
@@ -337,6 +347,102 @@ describe('salas', () => {
     const { elemento, botao, clicar } = await abrir('salas', {}, { 'GET admin/salas/aaaaaaa1/conversa?desde=0': { dados: { eventos: [] } } });
     await clicar(botao('Conversa'));
     expect([elemento('recado-conversa').textContent, elemento('conversa-mensagens').hidden]).toEqual(['Nenhuma conversa nesta sala.', true]);
+  });
+});
+
+describe('conhecimento', () => {
+  it('mostra as duas listas, com a origem, e o texto de fora entra como texto', async () => {
+    const { linhas, texto, botao } = await abrir('conhecimento', { produto: [{ ...ANOTACAO, texto: '<img src=x>\nlinha 2' }] });
+    const [produto, tecnica] = [texto(linhas()[0]!), texto(linhas('tecnico')[0]!)];
+    expect(produto).toContain('Tela de pedidos');
+    expect(produto).toContain('<img src=x>\nlinha 2');
+    expect(produto).toContain('Loja · sala aaaaaaa1 · branch main · abcdef0');
+    for (const trecho of ['Problema e solução', '.NET 10, Nginx', 'O que funcionou:\nReiniciar.', 'O que não funcionou:\nEsperar.', 'Só este projeto usa']) expect(tecnica).toContain(trecho);
+    expect([botao('Usar em outros projetos', 0, 'tecnico') !== undefined, botao('Usar em outros projetos') === undefined]).toEqual([true, true]);
+    expect(lerPublico('admin-conhecimento.js') + lerPublico('admin-lista.js')).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML/);
+  });
+
+  it('os filtros consultam de novo, e a atualização os mantém', async () => {
+    const { elemento, pedidos, dados } = await abrir('conhecimento');
+    expect(elemento('filtro-projeto').children.map(({ value, textContent }) => [value, textContent])).toEqual([['', 'Todos os projetos'], ['loja', 'Loja']]);
+    const antes = elemento('filtro-tecnologia').children[0];
+    elemento('filtro-projeto').value = 'loja';
+    elemento('filtro-projeto').emitir('change');
+    elemento('filtro-tecnologia').value = '.NET';
+    elemento('filtro-tecnologia').emitir('change');
+    await passar();
+    expect(pedidos.at(-1)).toBe('GET admin/conhecimento?projeto=loja&tecnologia=.NET');
+    expect(elemento('filtro-tecnologia').children[0]).toBe(antes); // sem opção nova, a lista aberta não é refeita
+    dados.tecnologias = ['Vue'];
+    await passar(ATUALIZACAO);
+    expect(pedidos.at(-1)).toBe('GET admin/conhecimento?projeto=loja&tecnologia=.NET');
+    expect([elemento('filtro-tecnologia').value, elemento('filtro-tecnologia').children.map(({ value }) => value)]).toEqual(['.NET', ['', '.NET', 'Vue']]);
+  });
+
+  it('sem nada, diz; com filtro, diz que é por causa dele', async () => {
+    const { elemento } = await abrir('conhecimento', { produto: [], tecnico: [] });
+    expect([elemento('vazio-conhecimento').textContent, elemento('vazio-tecnico').textContent]).toEqual(['Nenhuma anotação ainda.', 'Nenhuma anotação ainda.']);
+    elemento('filtro-tecnologia').value = '.NET';
+    elemento('filtro-tecnologia').emitir('change');
+    await passar();
+    expect([elemento('vazio-conhecimento').textContent, elemento('vazio-tecnico').textContent]).toEqual(['Nenhuma anotação ainda.', 'Nenhuma anotação com este filtro.']);
+  });
+
+  it('corrige só o que mudou, com a revisão lida; a recusa aparece no formulário', async () => {
+    const { elemento, botao, clicar, enviar, mudancas, respostas } = await abrir('conhecimento');
+    await clicar(botao('Corrigir'));
+    expect([elemento('anotacao-titulo').textContent, elemento('anotacao-texto').value]).toEqual(['Corrigir: Tela de pedidos', 'Lista os pedidos.']);
+    expect([elemento('anotacao-area-do-produto').hidden, elemento('anotacao-area-tecnica').hidden]).toEqual([false, true]);
+    respostas['PATCH admin/conhecimento/k1'] = { status: 400, dados: { erro: 'Traz uma chave.' } };
+    await enviar('anotacao', { texto: 'Outro.' });
+    expect([elemento('anotacao').open, elemento('anotacao-erro').textContent]).toEqual([true, 'Traz uma chave.']);
+    delete respostas['PATCH admin/conhecimento/k1'];
+    await enviar('anotacao');
+    expect(mudancas().at(-1)).toEqual(['PATCH admin/conhecimento/k1', { texto: 'Outro.', revisao: 3 }]);
+    await clicar(botao('Corrigir'));
+    await enviar('anotacao');
+    expect(mudancas()).toHaveLength(2); // nada mudou
+  });
+
+  it('as tecnologias são editadas uma por linha', async () => {
+    const { elemento, botao, clicar, enviar, mudancas } = await abrir('conhecimento');
+    await clicar(botao('Corrigir', 0, 'tecnico'));
+    expect(elemento('anotacao-tecnologias').value).toBe('.NET: 10\nNginx');
+    await enviar('anotacao', { tecnologias: ' .NET : 9 \n\nSQL Server', naoFuncionou: '' });
+    expect(mudancas()).toEqual([['PATCH admin/conhecimento/t1', { tecnologias: [{ nome: '.NET', versao: '9' }, { nome: 'SQL Server' }], naoFuncionou: '', revisao: 3 }]]);
+  });
+
+  it('apagar pede confirmação, e diz quando os outros projetos também a perdem', async () => {
+    const { elemento, botao, clicar, confirmar, mudancas } = await abrir('conhecimento', { tecnico: [{ ...TECNICA, nosOutros: 'atual' }] });
+    expect(botao('Apagar').querySelector('span')!.textContent).toBe(': Tela de pedidos, Loja'); // para o leitor de tela
+    await clicar(botao('Apagar', 0, 'tecnico'));
+    expect(elemento('confirmacao-texto').textContent).toContain('outros projetos');
+    await confirmar('cancelar');
+    expect(mudancas()).toEqual([]);
+    await clicar(botao('Apagar'));
+    await confirmar();
+    expect(mudancas()).toEqual([['DELETE admin/conhecimento/k1']]);
+  });
+
+  it('"Usar em outros projetos" manda a revisão lida, e some quando a versão atual já é usada', async () => {
+    const { elemento, linhas, texto, botao, clicar, mudancas, dados } = await abrir('conhecimento', { tecnico: [{ ...TECNICA, nosOutros: 'anterior', liberada: { tecnologias: [{ nome: '.NET', versao: '9' }], funcionou: 'Versão velha.' } }] });
+    expect(texto(linhas('tecnico')[0]!)).toContain('Os outros projetos ainda recebem a versão anterior (.NET 9).\nO que funcionou:\nVersão velha.');
+    dados.tecnico = [{ ...TECNICA, nosOutros: 'atual' }];
+    await clicar(botao('Usar em outros projetos', 0, 'tecnico'));
+    expect(mudancas()).toEqual([['POST admin/conhecimento/t1/liberar', { revisao: 3 }]]);
+    expect([botao('Usar em outros projetos', 0, 'tecnico'), elemento('andamento').textContent]).toEqual([undefined, 'Em uso em outros projetos: Recarga.']);
+  });
+
+  it('a proposta do agente aparece ao lado da correção, e pode ser aceita ou descartada', async () => {
+    const proposta = { texto: 'Do agente.', salaId: 'bbbbbbb2', branch: 'main', commit: 'fedcba9876', em: '2026-12-25T11:30:00Z' };
+    const { linhas, texto, botao, clicar, confirmar, mudancas } = await abrir('conhecimento', { produto: [{ ...ANOTACAO, corrigida: true, proposta }] });
+    expect(texto(linhas()[0]!)).toMatch(/Corrigida pelo administrador[^]*O agente propõe outro texto \(sala bbbbbbb2 · branch main · fedcba9\)\.\nDo agente\./);
+    await clicar(botao('Descartar proposta'));
+    await clicar(botao('Aceitar proposta'));
+    await confirmar();
+    expect(mudancas()).toEqual([
+      ['POST admin/conhecimento/k1/proposta', { aceitar: false, revisao: 3 }], ['POST admin/conhecimento/k1/proposta', { aceitar: true, revisao: 3 }],
+    ]);
   });
 });
 

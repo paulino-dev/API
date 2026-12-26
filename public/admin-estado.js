@@ -1,9 +1,9 @@
 import { dataEHora, emDolares, ultimoUso } from './inicio-estado.js';
 
 // O que a administração mostra, sem tocar na página. Cada lista vira itens com a mesma forma:
-// { id, estado, titulo, situacao, linhas, avisos, comando, motivo, acoes }, em que `acoes` são nomes que a tela conhece.
+// { id, estado, titulo, situacao, textos, linhas, avisos, comando, motivo, acoes }, em que `acoes` são nomes que a tela conhece.
 
-export const ABAS = { projetos: 'Projetos', pessoas: 'Pessoas', salas: 'Salas' };
+export const ABAS = { projetos: 'Projetos', pessoas: 'Pessoas', salas: 'Salas', conhecimento: 'Conhecimento' };
 const NOMES = Object.keys(ABAS);
 
 export function abaDoEndereco(consulta) {
@@ -23,8 +23,8 @@ export function abaPelaTecla(atual, tecla) {
   return { Home: NOMES[0], End: NOMES.at(-1) }[tecla];
 }
 
-const ITEM = { linhas: [], avisos: [], comando: '', motivo: '' };
-const juntos = (partes) => partes.filter(Boolean).join(' · ');
+export const ITEM = { textos: [], linhas: [], avisos: [], comando: '', motivo: '' };
+export const juntos = (partes) => partes.filter(Boolean).join(' · ');
 
 export function montarProjetos({ projetos }) {
   return projetos.map((projeto) => {

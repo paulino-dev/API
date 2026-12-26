@@ -45,7 +45,7 @@ afterAll(async () => {
   rmSync(raiz, { recursive: true, force: true });
 });
 beforeEach(async () => {
-  await banco.consultar('TRUNCATE sessoes, salas, clientes_do_projeto');
+  await banco.consultar('TRUNCATE sessoes, salas, clientes_do_projeto CASCADE');
   await banco.consultar('UPDATE projetos SET ativo = true, teto_por_sala_usd = 2.5');
   for (const { id } of [ana, bia]) await projetos.vincular('demo', id);
 });
@@ -733,12 +733,12 @@ describe('pausa e retomada', () => {
 
   it('uma abertura e uma retomada na última vaga: só uma passa, e a que está sendo retomada conta', async () => {
     for (let i = 0; i < 5; i++) {
-      await banco.consultar('TRUNCATE sessoes, salas');
+      await banco.consultar('TRUNCATE sessoes, salas CASCADE');
       const { salas } = await comSalas({ [A]: 'pausada' }, { ativas: 1 });
       const fins = await Promise.allSettled([salas.abrir(ana, 'demo'), salas.retomar(ana, A)]);
       expect(fins.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
     }
-    await banco.consultar('TRUNCATE sessoes, salas');
+    await banco.consultar('TRUNCATE sessoes, salas CASCADE');
     const { gerente, salas } = await comSalas({ [A]: 'pausada', [B]: 'pausada' }, { ativas: 1 });
     const demora = Promise.withResolvers<void>();
     const retomar = gerente.retomar.bind(gerente);
@@ -1022,7 +1022,7 @@ describe('pausa e retomada', () => {
 
     it('com a espera pela VM, o último envio só tem o que sobrar da reserva para remover; sem nada, nem começa', async () => {
       for (const [esperaMs, envioMs] of [[25_000, 5000], [30_000, undefined]] as const) {
-        await banco.consultar('TRUNCATE sessoes, salas');
+        await banco.consultar('TRUNCATE sessoes, salas CASCADE');
         const { aguardarParada, guardar, encerrar, terminarEspelho } = await preparar();
         aguardarParada.mockImplementationOnce(() => dormir(esperaMs));
         guardar.mockImplementation(async () => { await dormir(60_000); return true; });
@@ -1074,7 +1074,7 @@ describe('pausa e retomada', () => {
       await ate(() => noLimite.pedido.fim);
       expect([noLimite.pedido.fim, noLimite.gerente.guardadas.length, noLimite.destruir.mock.calls]).toEqual(['encerrada', 1, [[A, 25_001]]]);
 
-      await banco.consultar('TRUNCATE sessoes, salas');
+      await banco.consultar('TRUNCATE sessoes, salas CASCADE');
       const semTempo = await comEspera(30_001, 0);
       await ate(() => semTempo.pedido.fim);
       expect([semTempo.pedido.fim, semTempo.destruir.mock.calls.length]).toEqual([new ErroDeEncerramento(), 0]);

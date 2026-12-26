@@ -342,3 +342,13 @@ describe('o acesso ao GitHub', () => {
     for (const id of ['loja', 'nada']) expect(await projetos.conferirPermissao(id, () => expect.unreachable())).toEqual({});
   });
 });
+
+describe('comSegredos', () => {
+  it('devolve as chaves que existem, e a que não pode ser lida não impede', async () => {
+    await projetos.criar({ ...DADOS, github: CHAVES.github });
+    expect(await projetos.comSegredos('loja')).toMatchObject({ projeto: { id: 'loja' }, segredos: [CHAVES.github] });
+    const comOutraChaveMestra = new Projetos(banco, criarCifra(randomBytes(32)), raiz);
+    expect((await comOutraChaveMestra.comSegredos('loja')).segredos).toEqual([]);
+    await expect(projetos.comSegredos('nenhum')).rejects.toThrow(ErroDeProjeto);
+  });
+});

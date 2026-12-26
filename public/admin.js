@@ -1,3 +1,4 @@
+import { criarConhecimento, montarProduto, montarTecnico } from './admin-conhecimento.js';
 import {
   ABAS, abaDoEndereco, abaPelaTecla, dicaDaChave, enderecoDaAba, juntarEncerradas, lerDolares, montarEncerradas, montarPessoas,
   montarProjetos, montarSalas, mudancas, nomeDaSala, perguntaDoEncerramento, vinculosAMudar,
@@ -17,7 +18,11 @@ const LIMITE_MS = 20_000;
 
 const elementos = Object.fromEntries([...document.querySelectorAll('[id]')].map((elemento) => [elemento.id, elemento]));
 
+const conhecimento = criarConhecimento({
+  elementos, agir, confirmar, abrirFormulario, consultar, pedir: (metodo, caminho, dados) => pedir(metodo, caminho, LIMITE_MS, dados),
+});
 const ACOES = {
+  ...conhecimento.acoes,
   editarProjeto: { rotulo: 'Editar', agir: abrirProjeto },
   desativarProjeto: { rotulo: 'Desativar', agir: desativarProjeto },
   reativarProjeto: { rotulo: 'Reativar', agir: (projeto) => ativar('projetos', projeto, true) },
@@ -34,13 +39,19 @@ const ACOES = {
   encerrar: { rotulo: 'Encerrar', agir: confirmarEncerramento },
 };
 const daSala = ({ id }) => `, sala ${id}`; // a mesma pessoa pode ter várias do mesmo projeto
+const doProjeto = ({ projetoNome }) => `, ${projetoNome}`; // o mesmo assunto pode estar em vários projetos
 const listas = {
   projetos: criarLista({ lista: elementos['lista-projetos'], titulo: elementos['titulo-projetos'], acoes: ACOES, copiar }),
   pessoas: criarLista({ lista: elementos['lista-pessoas'], titulo: elementos['titulo-pessoas'], acoes: ACOES, copiar }),
   salas: criarLista({ lista: elementos['lista-salas'], titulo: elementos['titulo-salas'], acoes: ACOES, copiar, distinguir: daSala }),
   encerradas: criarLista({ lista: elementos['lista-encerradas'], titulo: elementos['titulo-encerradas'], acoes: ACOES, copiar, distinguir: daSala }),
+  conhecimento: criarLista({ lista: elementos['lista-conhecimento'], titulo: elementos['titulo-conhecimento'], acoes: ACOES, copiar, distinguir: doProjeto }),
+  tecnico: criarLista({ lista: elementos['lista-tecnico'], titulo: elementos['titulo-tecnico'], acoes: ACOES, copiar, distinguir: doProjeto }),
 };
-const CAMINHOS = { projetos: 'admin/projetos', pessoas: 'admin/usuarios', salas: 'admin/salas' };
+const LISTAS_DA_ABA = { salas: ['salas', 'encerradas'], conhecimento: ['conhecimento', 'tecnico'] }; // nas outras, só a do mesmo nome
+const CAMINHOS = {
+  projetos: () => 'admin/projetos', pessoas: () => 'admin/usuarios', salas: () => 'admin/salas', conhecimento: conhecimento.caminho,
+};
 
 const dados = {}; // a última resposta de cada aba; sem a aba até a primeira que der certo
 const ocupados = new Set(); // os ids com uma ação em andamento
@@ -104,7 +115,7 @@ async function consultar() {
   let novo;
   let aviso = '';
   try {
-    novo = await pedir('GET', CAMINHOS[deQual], LIMITE_MS);
+    novo = await pedir('GET', CAMINHOS[deQual](), LIMITE_MS);
   } catch (erro) {
     aviso = avisoDaConsulta(erro);
   }
@@ -120,12 +131,17 @@ function desenhar() {
   const atual = dados[aba];
   if (!atual) {
     const texto = elementos.aviso.textContent ? '' : 'Consultando…';
-    for (const nome of aba === 'salas' ? ['salas', 'encerradas'] : [aba]) escrever(elementos[`vazio-${nome}`], texto);
+    for (const nome of LISTAS_DA_ABA[aba] ?? [aba]) escrever(elementos[`vazio-${nome}`], texto);
   } else if (aba === 'projetos') {
     elementos['novo-projeto'].disabled = false;
     desenharLista('projetos', montarProjetos(atual), atual.projetos, 'Nenhum projeto cadastrado.');
   } else if (aba === 'pessoas') {
     desenharLista('pessoas', montarPessoas(atual), atual.usuarios, 'Nenhuma pessoa cadastrada.');
+  } else if (aba === 'conhecimento') {
+    const { produto, tecnico } = conhecimento.seVazia();
+    conhecimento.desenharFiltros(atual);
+    desenharLista('conhecimento', montarProduto(atual.produto), atual.produto, produto);
+    desenharLista('tecnico', montarTecnico(atual.tecnico), atual.tecnico, tecnico);
   } else {
     elementos['sem-incus'].hidden = !atual.semIncus;
     desenharLista('salas', montarSalas(atual.abertas, agora()), atual.abertas, 'Nenhuma sala aberta.');
@@ -247,6 +263,7 @@ const CAMPOS = {
   vinculos: [],
   senha: ['senhaAtual', 'senha'],
   teto: ['tetoUsd'],
+  anotacao: ['texto', 'tecnologias', 'funcionou', 'naoFuncionou'],
 };
 const SECRETOS = ['github', 'anthropic', 'senhaAtual', 'senha'];
 let formulario; // o que está aberto: { nome, campos, enviar, feito, enviando }

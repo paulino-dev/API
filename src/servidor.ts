@@ -6,6 +6,7 @@ import { ErroDoBanco } from './banco/banco.js';
 import type { Chat } from './chat/chat.js';
 import { rotasDoChat, SEM_SESSAO } from './chat/rotas.js';
 import { comLimite } from './com-limite.js';
+import type { Conhecimento } from './conhecimento/conhecimento.js';
 import type { Demonstracao } from './demonstracao.js';
 import { LimiteDeTentativas } from './limite-de-tentativas.js';
 import type { Projetos } from './projetos/projetos.js';
@@ -25,6 +26,7 @@ export interface DependenciasDoServidor {
   projetos: Projetos;
   chat: Chat;
   usuarios: Usuarios;
+  conhecimento: Conhecimento;
   sessoes: Sessoes;
   verificarProntidao: (endereco: Endereco, caminho: string) => Promise<number | undefined>; // status HTTP
   lerDemonstracao: (caminho: string) => Demonstracao;
@@ -175,11 +177,12 @@ export function criarServidor(d: DependenciasDoServidor): Server {
   }
 
   function rotasDaApi(recurso: string, req: IncomingMessage, res: ServerResponse, acesso: Acesso): Record<string, Metodos> {
-    const { chat, projetos, usuarios, sessoes, usou, porQueNaoGuardou, conferirPermissao, intervaloDoComentarioMs } = d;
+    const { chat, projetos, usuarios, conhecimento, sessoes, usou, porQueNaoGuardou, conferirPermissao, intervaloDoComentarioMs } = d;
+    const daAdministracao = { salas, projetos, usuarios, conhecimento, chat, limite, acesso, porQueNaoGuardou, conferirPermissao };
     return {
       ...rotasDoChat({ chat, salas, acesso, usou, intervaloDoComentarioMs, lerDemonstracao }, req, res),
       ...rotasDasSalas({ salas, projetos, sessoes, conexoes, acesso, aplicacaoPronta, usou }, recurso, req, res),
-      ...rotasDaAdministracao({ salas, projetos, usuarios, chat, limite, acesso, porQueNaoGuardou, conferirPermissao }, recurso, req, res),
+      ...rotasDaAdministracao(daAdministracao, recurso, req, res),
     };
   }
 

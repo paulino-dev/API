@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Chat } from '../chat/chat.js';
 import { lerConsulta, SEM_SESSAO } from '../chat/rotas.js';
 import { comLimite } from '../com-limite.js';
+import { ErroDeConhecimento, type Conhecimento } from '../conhecimento/conhecimento.js';
 import { lerCorpo } from '../corpo-do-pedido.js';
 import { eObjeto } from '../json.js';
 import { conferirComLimite, type LimiteDeTentativas } from '../limite-de-tentativas.js';
@@ -11,12 +12,14 @@ import { responderJson } from '../resposta-json.js';
 import { eIdDeSala } from '../salas/configuracao-da-sala.js';
 import { ErroDeAcesso, ErroDeTeto, SALA_NAO_ENCONTRADA, type SalaAberta, type Salas } from '../salas/salas.js';
 import { ErroDeProtecao, ErroDeUsuario, ErroDeUsuarioInexistente, type Usuario, type Usuarios } from '../usuarios/usuarios.js';
+import { ROTAS_DO_CONHECIMENTO } from './conhecimento.js';
 import type { Acesso } from './sessao.js';
 
 export interface DependenciasDaAdministracao {
   salas: Salas;
   projetos: Pick<Projetos, 'criar' | 'alterar' | 'listar' | 'receitas' | 'vincular' | 'desvincular' | 'porCliente'>;
   usuarios: Usuarios;
+  conhecimento: Conhecimento;
   chat: Pick<Chat, 'lerGuardada'>;
   limite: LimiteDeTentativas;
   acesso: Acesso;
@@ -31,13 +34,14 @@ interface Pedido {
 }
 /** O que responder; sem `dados`, 204. */
 type Resposta = { status?: number; dados: unknown; cabecalhos?: Record<string, string> } | void;
-type Tratar = (d: DependenciasDaAdministracao, pedido: Pedido) => Promise<Resposta>;
+export type Tratar = (d: DependenciasDaAdministracao, pedido: Pedido) => Promise<Resposta>;
 
 const PREFIXO = 'api/admin/';
 const LIMITE_DA_PERMISSAO_MS = 5000; // a conferência continua depois, e a lista mostra o resultado quando ele chegar
 
 /** O que começa por `:` é um id. Quem deixa só o administrador chegar aqui é o servidor, pelo prefixo do endereço. */
 export const ROTAS_DA_ADMINISTRACAO: Record<string, Record<string, Tratar>> = {
+  ...ROTAS_DO_CONHECIMENTO,
   projetos: {
     async GET({ projetos, salas }) {
       const [lista, gastos, imagens] = await Promise.all([projetos.listar(), salas.gastoPorProjeto(), salas.imagensProntas()]);
@@ -176,6 +180,7 @@ function recusaDoErro(erro: unknown): Resposta {
   if (erro instanceof ErroDeUsuarioInexistente) return recusa(404, erro.message);
   if (erro instanceof ErroDeProtecao) return recusa(409, erro.message, erro.campo);
   if (erro instanceof ErroDeUsuario) return recusa(400, erro.message, erro.campo);
+  if (erro instanceof ErroDeConhecimento) return recusa(erro.status, erro.message);
   if (erro instanceof ErroDeTeto) return recusa(400, erro.message, 'tetoUsd');
   throw erro;
 }

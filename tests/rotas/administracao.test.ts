@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { abrirBanco, type Banco } from '../../src/banco/banco.js';
 import { Chat } from '../../src/chat/chat.js';
 import { ClienteDoAgente } from '../../src/chat/cliente-do-agente.js';
+import { Conhecimento } from '../../src/conhecimento/conhecimento.js';
 import { LimiteDeTentativas } from '../../src/limite-de-tentativas.js';
 import { criarPortao } from '../../src/portao/portao.js';
 import { Projetos } from '../../src/projetos/projetos.js';
@@ -29,6 +30,7 @@ vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 }); // conferir uma senh
 
 const SENHA = 'senha inventada da ana';
 const [A, B] = ['aaaaaaa1', 'bbbbbbb2'];
+const ANOTACAO = '11111111-1111-4111-8111-111111111111';
 const ADMIN = '/_plataforma/api/admin';
 const NAO_ENCONTRADO = { status: 404, dados: { erro: 'Não encontrado.' } };
 
@@ -46,7 +48,7 @@ let cookieDaBia: string;
 beforeAll(async () => {
   raiz = criarRaizDeTeste();
   mkdirSync(join(raiz, 'public'));
-  for (const nome of ['inicio.html', 'admin.html', 'admin.js', 'admin-estado.js', 'cabecalho.js']) writeFileSync(join(raiz, 'public', nome), nome);
+  for (const nome of ['inicio.html', 'admin.html', 'admin.js', 'admin-estado.js', 'admin-conhecimento.js', 'cabecalho.js']) writeFileSync(join(raiz, 'public', nome), nome);
   esquema = await criarEsquemaDeTeste();
   banco = await abrirBanco(esquema.url);
   sessoes = new Sessoes(banco);
@@ -90,7 +92,7 @@ async function subir(gerente = new GerenteFalso(), outras: Partial<DependenciasD
   const pastaDeDados = mkdtempSync(join(raiz, 'dados-'));
   const salas = new Salas({ banco, projetos, gerente, limites: { ativas: 3, total: 8 }, pastaDeDados });
   const servidor = criarServidor({
-    salas, projetos, usuarios, sessoes, usou: () => {}, porQueNaoGuardou: () => undefined, verificarProntidao: async () => 200,
+    salas, projetos, usuarios, conhecimento: new Conhecimento(banco, projetos), sessoes, usou: () => {}, porQueNaoGuardou: () => undefined, verificarProntidao: async () => 200,
     conferirPermissao: async () => undefined,
     lerDemonstracao: () => { throw new Error('sem demonstração'); }, pastaPublica: join(raiz, 'public'),
     chat: new Chat({ pastaDeDados, contas: new ContasFalsas(), conectar: () => { throw new Error('sem agente'); } }), ...outras,
@@ -129,24 +131,29 @@ describe('acesso', () => {
   const rotas = Object.entries(ROTAS_DA_ADMINISTRACAO).flatMap(([padrao, metodos]) => (
     Object.keys(metodos).map((metodo) => [metodo, padrao] as const)
   ));
-  const preencher = (padrao: string) => padrao.replace(':projeto', 'demo').replace(':usuario', bia.id).replace(':sala', A);
+  const preencher = (padrao: string) => padrao.replace(':projeto', 'demo').replace(':usuario', bia.id).replace(':sala', A).replace(':anotacao', ANOTACAO);
 
   it('a lista tem as rotas do plano', () => {
     expect(rotas.map((rota) => rota.join(' ')).sort()).toEqual([
-      'DELETE projetos/:projeto/clientes/:usuario', 'GET projetos', 'GET salas', 'GET salas/:sala/conversa', 'GET usuarios',
-      'PATCH projetos/:projeto', 'PATCH salas/:sala', 'PATCH usuarios/:usuario', 'POST projetos', 'POST usuarios',
+      'DELETE conhecimento/:anotacao', 'DELETE projetos/:projeto/clientes/:usuario', 'GET conhecimento', 'GET projetos', 'GET salas', 'GET salas/:sala/conversa', 'GET usuarios',
+      'PATCH conhecimento/:anotacao', 'PATCH projetos/:projeto', 'PATCH salas/:sala', 'PATCH usuarios/:usuario',
+      'POST conhecimento/:anotacao/liberar', 'POST conhecimento/:anotacao/proposta', 'POST projetos', 'POST usuarios',
       'PUT projetos/:projeto/clientes/:usuario',
     ]);
   });
 
   it.each(rotas)('%s %s: 404 de endereço inexistente ao cliente, 401 ao visitante, 403 a outra origem, e nada muda', async (metodo, padrao) => {
     const { pedir } = await subir(new GerenteFalso([novaSala({ id: A })]));
+    await banco.consultar(
+      `INSERT INTO conhecimento_tecnico (id, projeto_id, tipo, assunto, tecnologias, funcionou, sala_id, branch, commit, proposta)
+       VALUES ($1, 'demo', 'dica', 'a', '[{"nome":"Node"}]', 'x', $2, 'main', 'c', '{}')`, [ANOTACAO, A]);
     const tudo = async () => JSON.stringify([
+      await banco.consultar('SELECT * FROM conhecimento_tecnico'),
       await banco.consultar('SELECT * FROM usuarios ORDER BY id'), await banco.consultar('SELECT * FROM projetos'),
       await banco.consultar('SELECT * FROM clientes_do_projeto'), await banco.consultar('SELECT id, teto_usd FROM salas'),
     ]);
     const antes = await tudo();
-    const corpo = metodo === 'GET' ? undefined : { nome: 'Invadido', ativo: false, tetoUsd: 99 };
+    const corpo = metodo === 'GET' ? undefined : { nome: 'Invadido', ativo: false, tetoUsd: 99, funcionou: 'invadido', aceitar: false, revisao: 1 };
     const caminho = preencher(padrao);
     const doCliente = await pedir(metodo, caminho, corpo, { cookie: cookieDaBia });
     const inexistente = await pedir(metodo, '/_plataforma/api/nao-existe', corpo, { cookie: cookieDaBia });
@@ -164,7 +171,7 @@ describe('acesso', () => {
 
   it('a página e o que ela carrega: o cliente recebe o mesmo 404, também com o endereço disfarçado, e o visitante vai à entrada', async () => {
     const { pedir } = await subir();
-    for (const nome of ['admin.html', 'admin.js', 'admin-estado.js', '%61dmin.html', 'admin%2ehtml']) {
+    for (const nome of ['admin.html', 'admin.js', 'admin-estado.js', 'admin-conhecimento.js', '%61dmin.html', 'admin%2ehtml']) {
       expect(semCabecalhos(await pedir('GET', `/_plataforma/${nome}`, undefined, { cookie: cookieDaBia })), nome).toEqual(NAO_ENCONTRADO);
       expect((await pedir('GET', `/_plataforma/${nome}`)).status, nome).toBe(200);
     }
@@ -633,5 +640,61 @@ describe('conversa', () => {
     for (const desde of ['-1', 'x', '1.5', '1e3', '99999999999999999999']) {
       expect((await pedir('GET', `salas/${A}/conversa?desde=${desde}`)).status, desde).toBe(400);
     }
+  });
+});
+
+describe('conhecimento', () => {
+  const ORIGEM = { projetoId: 'demo', salaId: A, branch: 'main', commit: 'c1' };
+  async function comAnotacoes() {
+    const servidor = await subir(new GerenteFalso([novaSala({ id: A })]));
+    const conhecimento = new Conhecimento(banco, projetos);
+    const anotar = (n: number, funcionou: string) => conhecimento.receber(ORIGEM, [
+      { n, sobre: 'tecnico', tipo: 'dica', tecnologias: [{ nome: 'Node', versao: '24' }], assunto: 'Recarga', funcionou },
+    ]);
+    await conhecimento.receber(ORIGEM, [{ n: 1, sobre: 'produto', assunto: 'Pedidos', texto: '<b>texto</b>' }]);
+    await anotar(2, 'passos');
+    const listar = async (consulta = '') => (await servidor.pedir('GET', `conhecimento${consulta}`)).dados;
+    return { ...servidor, conhecimento, anotar, listar };
+  }
+
+  it('lista as duas, com o projeto e as opções de filtro', async () => {
+    const { listar } = await comAnotacoes();
+    await projetos.criar({ ...DADOS, ...CHAVES, id: 'outro', nome: 'Outro' });
+    expect(await listar()).toEqual({
+      produto: [expect.objectContaining({ projetoId: 'demo', projetoNome: 'Demonstração', assunto: 'Pedidos', texto: '<b>texto</b>', commit: 'c1', salaId: A, revisao: 1 })],
+      tecnico: [expect.objectContaining({ assunto: 'Recarga', tipo: 'dica', nosOutros: 'nada' })],
+      tecnologias: ['Node'], projetos: [{ id: 'demo', nome: 'Demonstração' }, { id: 'outro', nome: 'Outro' }],
+    });
+    expect(await listar('?projeto=outro')).toMatchObject({ produto: [], tecnico: [], tecnologias: ['Node'] });
+    expect(await listar('?tecnologia=vue&projeto=')).toMatchObject({ produto: [{}], tecnico: [] });
+    expect(await listar('?projeto=%00&tecnologia=%00')).toMatchObject({ produto: [], tecnico: [] });
+  });
+
+  it('corrige, libera, responde à proposta e apaga', async () => {
+    const { pedir, listar, anotar, conhecimento } = await comAnotacoes();
+    const ler = async () => (await listar()).tecnico[0];
+    const { id } = await ler();
+    expect((await pedir('PATCH', `conhecimento/${id}`, { funcionou: 'corrigido', revisao: 1 })).status).toBe(204);
+    expect((await pedir('POST', `conhecimento/${id}/liberar`, { revisao: 2 })).status).toBe(204);
+    expect((await conhecimento.tecnicoPara('x', []))[0]!.funcionou).toBe('corrigido');
+    await anotar(3, 'outro');
+    expect((await ler()).proposta).toMatchObject({ funcionou: 'outro' });
+    expect((await pedir('POST', `conhecimento/${id}/proposta`, { aceitar: true, revisao: 4 })).status).toBe(204);
+    expect(await ler()).toMatchObject({ funcionou: 'outro', corrigida: false, nosOutros: 'anterior' });
+    expect((await pedir('DELETE', `conhecimento/${id}`)).status).toBe(204);
+    expect(semCabecalhos(await pedir('DELETE', `conhecimento/${id}`))).toEqual(comErro(404, 'Anotação não encontrada.'));
+  });
+
+  it('recusa o que mudou depois de lido, o que o filtro não aceita e o pedido sem a revisão', async () => {
+    const { pedir, listar } = await comAnotacoes();
+    const { id } = (await listar()).tecnico[0];
+    const caminho = `conhecimento/${id}`;
+    expect((await pedir('POST', `${caminho}/liberar`, { revisao: 7 })).status).toBe(409);
+    const recusada = await pedir('PATCH', caminho, { funcionou: CHAVES.github, revisao: 1 });
+    expect([recusada.status, JSON.stringify(recusada.dados)]).toEqual([400, expect.not.stringContaining(CHAVES.github)]);
+    for (const [metodo, final, corpo] of [['PATCH', '', { funcionou: 'x' }], ['POST', '/liberar', {}], ['POST', '/proposta', { aceitar: true, revisao: '1' }], ['POST', '/proposta', { revisao: 1 }]] as const) {
+      expect((await pedir(metodo, caminho + final, corpo)).status, metodo + final).toBe(400);
+    }
+    expect((await pedir('PATCH', 'conhecimento/%00', { funcionou: 'x', revisao: 1 })).status).toBe(404);
   });
 });

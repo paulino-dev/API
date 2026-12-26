@@ -38,7 +38,7 @@ describe('migrações', () => {
   it('a primeira subida cria as tabelas da plataforma; a segunda não repete nada', async () => {
     const primeiro = await abrir();
     expect(await tabelas(primeiro)).toEqual([
-      'clientes_do_projeto', 'migracoes', 'projetos', 'salas', 'sessoes', 'usuarios',
+      'clientes_do_projeto', 'conhecimento_do_produto', 'conhecimento_tecnico', 'migracoes', 'projetos', 'salas', 'sessoes', 'usuarios',
     ]);
     const antes = await primeiro.consultar('SELECT * FROM migracoes');
     expect(await (await abrir()).consultar('SELECT * FROM migracoes')).toEqual(antes);
@@ -130,6 +130,16 @@ describe('tabelas', () => {
       `SELECT salas.repositorio = projetos.repositorio AS mesmo, branch_commit, branch_erro, branch_pendente, permissao_do_github
        FROM salas JOIN projetos ON projetos.id = projeto_id`,
     )).toEqual([{ mesmo: true, branch_commit: null, branch_erro: null, branch_pendente: false, permissao_do_github: null }]);
+  });
+
+  it('a migração do conhecimento: a sala de antes começa sem nenhuma anotação recebida', async () => {
+    const daPlataforma = new URL('../../src/banco/migracoes/', import.meta.url);
+    for (const nome of readdirSync(daPlataforma).filter((nome) => nome < '005')) cpSync(new URL(nome, daPlataforma), join(pasta, nome));
+    const antes = await abrir(pasta);
+    const [{ id }] = await novoUsuario(antes, 'ana@exemplo.com');
+    await novoProjeto(antes, 'p');
+    await antes.consultar(`INSERT INTO salas (id, projeto_id, usuario_id, branch, teto_usd) VALUES ('s1', 'p', $1, 'main', 10)`, [id]);
+    expect(await (await abrir()).consultar('SELECT id, ultima_anotacao FROM salas')).toEqual([{ id: 's1', ultima_anotacao: 0 }]);
   });
 });
 
