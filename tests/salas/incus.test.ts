@@ -25,27 +25,17 @@ const operacoes: [string, (c: ClienteIncus) => Promise<unknown>, string[]][] = [
   [
     'lancarVm',
     (c) => c.lancarVm('images:ubuntu/24.04', 'api-base-x'),
-    ['launch', 'images:ubuntu/24.04', 'api-base-x', '--vm', '--profile', 'api-sala'],
+    ['launch', 'images:ubuntu/24.04', 'api-base-x', '--vm', '--profile', 'api-sala', ...PLACA],
   ],
   [
     'lancarVm com configuração',
     (c) => c.lancarVm('images:ubuntu/24.04', 'api-nova-x', { 'user.api.imagem': 'a1' }),
-    ['launch', 'images:ubuntu/24.04', 'api-nova-x', '--vm', '--profile', 'api-sala', '--config', 'user.api.imagem=a1'],
+    ['launch', 'images:ubuntu/24.04', 'api-nova-x', '--vm', '--profile', 'api-sala', '--config', 'user.api.imagem=a1', ...PLACA],
   ],
   [
     'copiar com configuração',
     (c) => c.copiar('api-nova-x/pronta', 'prova-x-1a2b3c4d', { 'user.api.prova': '1' }),
-    ['copy', 'api-nova-x/pronta', 'prova-x-1a2b3c4d', '--config', 'user.api.prova=1'],
-  ],
-  [
-    'lancarVm sem poder se passar por outra',
-    (c) => c.lancarVm('images:ubuntu/24.04', 'api-nova-x', { 'user.api.imagem': 'a1' }, { semSePassarPorOutra: true }),
-    ['launch', 'images:ubuntu/24.04', 'api-nova-x', '--vm', '--profile', 'api-sala', '--config', 'user.api.imagem=a1', ...PLACA],
-  ],
-  [
-    'copiar sem poder se passar por outra',
-    (c) => c.copiar('api-nova-x/pronta', 'prova-x-1a2b3c4d', {}, { semSePassarPorOutra: true }),
-    ['copy', 'api-nova-x/pronta', 'prova-x-1a2b3c4d', ...PLACA],
+    ['copy', 'api-nova-x/pronta', 'prova-x-1a2b3c4d', '--config', 'user.api.prova=1', ...PLACA],
   ],
   ['voltarAPlacaDoPerfil', (c) => c.voltarAPlacaDoPerfil('api-nova-x'), ['config', 'device', 'remove', 'api-nova-x', 'eth0']],
   ['desligarNoPrazo', (c) => c.desligarNoPrazo('preparo-x', 60_000), ['stop', 'preparo-x', '--timeout', '60']],
@@ -54,7 +44,7 @@ const operacoes: [string, (c: ClienteIncus) => Promise<unknown>, string[]][] = [
   [
     'copiar',
     (c) => c.copiar('api-base-x/pronta', 'sala-x-1a2b3c4d'),
-    ['copy', 'api-base-x/pronta', 'sala-x-1a2b3c4d'],
+    ['copy', 'api-base-x/pronta', 'sala-x-1a2b3c4d', ...PLACA],
   ],
   [
     'criarSnapshot',

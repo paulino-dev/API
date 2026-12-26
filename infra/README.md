@@ -321,7 +321,7 @@ O teto do preparo tem a mesma ressalva do das salas: a última chamada pode pass
 - O tempo em que a plataforma ficou parada conta como tempo de trabalho do preparo interrompido por uma queda, no máximo até completar o limite de `API_PREPARO_HORAS`.
 - Do erro de um comando, a plataforma guarda só a primeira linha e o fim. Uma linha única com mais de 16 mil caracteres no fim dele não aparece.
 - A anotação "como rodar" é uma por projeto. Dois projetos com as mesmas tecnologias podem gravar duas quase iguais.
-- As VMs do preparo e da prova têm um filtro que impede uma de se passar por outra na rede das salas. As salas não têm esse filtro. Um programa que a receita instale como root vai na imagem e roda também nelas.
+- Toda VM nasce com um filtro que impede uma de se passar por outra na rede das salas. As salas abertas antes de 26/12/2026 não o têm: encerre-as e abra outras. Um programa que a receita instale como root vai na imagem e roda também nas salas.
 - Uma anotação técnica nascida no preparo vale para todos os projetos sem ninguém ler antes, e o repositório que o agente leu pode influenciá-la. Confira a aba Conhecimento depois de preparar um projeto de origem que você não conhece.
 - O prazo para a aplicação responder é o `limiteSegundos` da receita, de até 900, tanto na abertura da sala como depois de reiniciar numa publicação. Na receita do projeto atual são 600: uma versão que trave sem dizer nada leva até 10 minutos para ser desfeita.
 

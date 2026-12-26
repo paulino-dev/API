@@ -89,6 +89,7 @@ O armazenamento passou de 6,83 para 9,97 GiB usados, contando as salas abertas n
 - **Troca da imagem com salas abertas.** As que vieram da imagem antiga continuaram publicando e desfazendo; uma delas foi pausada pelo prazo de 30 min, voltou em menos de 1 s e funcionou.
 - **Receita errada não entra em uso.** Com a porta errada, a prova a recusou, a imagem em uso não mudou e nada sobrou.
 - **VM do preparo.** Com um projeto PHP inventado e respostas prontas no lugar do modelo, em 4 min 27 s: instalação, captura da tela, recusas, e o desligamento forçado, em 61 s, de uma VM presa. Com o filtro de endereço, uma VM não se passou por outra; sem ele, no controle, sim.
+- **Filtro de endereço nas salas.** Numa cópia da imagem do projeto atual, com o filtro, a internet e o Docker funcionaram, também depois de pausar e retomar, e a VM não respondeu por um endereço que não era dela; na cópia sem o filtro, respondeu.
 - **Segredo de teste.** Um valor com aspas, `$`, `#` e acento chegou exato à aplicação e não apareceu na unidade, nos argumentos nem no registro. Um commit com o valor foi barrado, e a branch não mudou.
 - **Chaves.** Nenhuma credencial do GitHub na VM da sala que enviou para a branch.
 

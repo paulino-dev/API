@@ -222,7 +222,7 @@ export async function construirImagemBase(
   }
 
   aoAvancar('criando a máquina de teste');
-  await incus.lancarVm(receita.imagemBase, nome, { [CHAVE_DA_IMAGEM]: versao }, { semSePassarPorOutra: true });
+  await incus.lancarVm(receita.imagemBase, nome, { [CHAVE_DA_IMAGEM]: versao });
   aoAvancar('esperando a máquina de teste ligar');
   await incus.aguardarAgente(nome, LIMITE_DO_AGENTE_MS);
 

@@ -87,7 +87,7 @@ export class VmDoPreparo {
   criar(projeto: Projeto, id: string, opcoes: OpcoesDaCriacao = {}): Promise<{ host: string; commit: string }> {
     return this.montar(projeto, id, opcoes, senhasDaDemonstracao(projeto.demonstracao), async ({ incus, nome, desistir, aoAvancar, segredos, senhas }) => {
       aoAvancar('criando a máquina de teste');
-      await incus.lancarVm(IMAGEM, nome, Object.fromEntries([MARCA_DO_PREPARO]), { semSePassarPorOutra: true });
+      await incus.lancarVm(IMAGEM, nome, Object.fromEntries([MARCA_DO_PREPARO]));
       await incus.aguardarAgente(nome, LIMITE_DA_VM_MS, desistir);
       for (const [indice, comando] of PREPARO_COMUM.entries()) {
         aoAvancar(`preparando a máquina de teste, ${indice + 1} de ${PREPARO_COMUM.length}`);
@@ -114,7 +114,7 @@ export class VmDoPreparo {
       const receita = await this.d.usarImagem(projeto.id, async () => {
         const lida = await this.d.lerReceita(projeto.id);
         const origem = `${nomeDaImagem('base', projeto.id)}/${SNAPSHOT_PRONTO}`;
-        await incus.copiar(origem, nome, Object.fromEntries([MARCA_DO_PREPARO]), { semSePassarPorOutra: true });
+        await incus.copiar(origem, nome, Object.fromEntries([MARCA_DO_PREPARO]));
         return lida;
       });
       senhas.push(...senhasDaDemonstracao(projeto.demonstracao, receita.demonstracao));

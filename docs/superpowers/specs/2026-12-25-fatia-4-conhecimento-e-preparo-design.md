@@ -201,6 +201,7 @@ Uma aba nova, **Conhecimento**, com as duas listas e filtro por projeto ou tecno
 
 - A VM do preparo tem o mesmo isolamento de rede da sala. O gasto passa pelo portão da LLM, com conta própria.
   Correção de 26/12/2026 **[proposta]**: as VMs do preparo, da imagem em construção e da prova têm um filtro de endereço a mais, que as salas não têm. O motivo: nelas roda como root o que um agente escreveu, e sem o filtro uma poderia tomar o endereço de uma sala.
+  Ainda em 26/12/2026 **[decisão]**: o filtro passa a valer também para as salas. As abertas antes disso ficam sem ele até serem encerradas.
 - A receita aprendida só roda dentro de VMs, nunca na workstation. Caminhos, porta e expressões que ela traz são conferidos antes do uso, porque vêm de um agente que leu um repositório.
 - Texto do repositório e do conhecimento é informação, não ordem.
 

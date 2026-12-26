@@ -23,6 +23,10 @@ import { CONSULTA } from '../apoio/executor-falso.js';
 import { AJUSTE, DEMONSTRACAO, TELA_E_API } from '../apoio/receitas-de-exemplo.js';
 import { incusFalso } from '../apoio/incus-falso.js';
 
+const PLACA = [
+  'type=nic', 'network=apibr0', 'name=eth0', 'security.port_isolation=true', 'security.mac_filtering=true', 'security.ipv4_filtering=true',
+].flatMap((opcao) => ['--device', `eth0,${opcao}`]);
+
 vi.setConfig({ testTimeout: 60_000 });
 
 const projeto: Projeto = {
@@ -233,7 +237,7 @@ describe('GerenteIncus: criar', () => {
     const montagem = chamadas.filter(([operacao]) => operacao !== 'query' && operacao !== 'config');
     const roteiro = enviados[2]!.origem;
     expect(montagem).toEqual([
-      ['copy', 'api-base-x/pronta', nome],
+      ['copy', 'api-base-x/pronta', nome, ...PLACA],
       ['start', nome],
       ['exec', nome, '--', 'true'],
       ['file', 'push', pacote, `${nome}/tmp/projeto.tar.gz`],
@@ -837,8 +841,8 @@ describe('GerenteIncus: várias salas', () => {
     ]);
     for (const { id } of [a, b]) expect((await terminar(id)).estado).toBe('pronta');
     expect([...instancias.keys()].sort()).toEqual(['sala-x-00000001', 'sala-x-y-00000002']);
-    expect(chamadas).toContainEqual(['copy', 'api-base-x/pronta', 'sala-x-00000001']);
-    expect(chamadas).toContainEqual(['copy', 'api-base-x-y/pronta', 'sala-x-y-00000002']);
+    expect(chamadas).toContainEqual(['copy', 'api-base-x/pronta', 'sala-x-00000001', ...PLACA]);
+    expect(chamadas).toContainEqual(['copy', 'api-base-x-y/pronta', 'sala-x-y-00000002', ...PLACA]);
     expect(enviados.filter(({ destino }) => destino === '/srv/iniciar-aplicacao.sh').map(({ conteudo }) => conteudo.split('exit 1\n')[1]).sort())
       .toEqual(['npm run dev -- --nome "a b"\n', 'subir outra\n']);
     expect((await gerente.consultar()).salas.map(({ sala, endereco, prontidao }) => [sala.projetoId, endereco?.porta, prontidao])).toEqual([

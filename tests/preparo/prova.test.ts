@@ -152,7 +152,7 @@ it('nem a imagem nem a VM de prova, montada como uma sala, têm o `sudo` complet
   expect(JSON.stringify(incus.chamadas)).not.toMatch(/NOPASSWD: ALL|api-preparo/);
 });
 
-it('na construção e na prova, a VM não fala por outro endereço; a imagem, de onde saem as salas, fica sem essa placa', async () => {
+it('na construção, na prova e na sala, a VM não fala por outro endereço; a imagem fica sem placa, e cada cópia ganha a sua', async () => {
   const placas: Record<string, unknown> = {};
   interceptar = (argumentos) => {
     if (argumentos.at(-1)!.includes('useradd')) placas.construcao = structuredClone(incus.instancias.get('api-nova-x')!.placas);
@@ -164,7 +164,7 @@ it('na construção e na prova, a VM não fala por outro endereço; a imagem, de
   expect(placas).toEqual({ construcao: { eth0: PLACA }, prova: { eth0: PLACA }, imagem: {} });
   // Como uma sala faria: a cópia do snapshot só tem a placa do perfil.
   await incus.cliente.copiar('api-nova-x/pronta', 'sala-x-ffffffff');
-  expect(incus.instancias.get('sala-x-ffffffff')!.placas).toBeUndefined();
+  expect(incus.instancias.get('sala-x-ffffffff')!.placas).toEqual({ eth0: PLACA });
 });
 
 it('se a placa própria não puder ser retirada, não há imagem', async () => {
