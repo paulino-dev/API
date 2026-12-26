@@ -39,6 +39,84 @@ describe('sala.js', () => {
     return { ...pagina, sala, quadro, carregar };
   }
 
+  /** A janela da aplicação em `pagina`, com o que se faz nela. */
+  const naPagina = (janela: NoFalso, pagina: string) => {
+    const { origin, pathname, search, hash } = new URL(pagina, 'http://sala.invalid');
+    return (janela.location = { origin, pathname, search, hash, assign: vi.fn(), reload: vi.fn() });
+  };
+
+  it('o campo de endereço leva a outra página sem sair da sala, e mostra a que está aberta', async () => {
+    const { elemento, documento, quadro, carregar } = await abrir();
+    expect(quadro()!.src).toBe('/');
+    expect(elemento('barra').hidden).toBe(false);
+    const janela = carregar();
+    const local = naPagina(janela, '/clientes?a=1');
+    await passar(1000);
+    expect(elemento('endereco').value).toBe('/clientes?a=1');
+
+    elemento('endereco').focus();
+    elemento('endereco').value = 'http://localhost:8080/swagger/index.html';
+    elemento('endereco').emitir('input');
+    await passar(1000);
+    documento.activeElement = documento.body; // o toque em "Ir" tira o foco antes do envio
+    await passar(1000);
+    expect(elemento('endereco').value).toBe('http://localhost:8080/swagger/index.html');
+    elemento('barra').emitir('submit');
+    expect(local.assign).toHaveBeenCalledExactlyOnceWith('/swagger/index.html');
+
+    naPagina(janela, '/swagger/index.html');
+    await passar(1000);
+    expect(elemento('endereco').value).toBe('/swagger/index.html');
+    elemento('barra').emitir('submit');
+    expect(janela.location.reload).toHaveBeenCalledOnce();
+  });
+
+  it('o endereço de fora é recusado com um aviso, que some no próximo que serve', async () => {
+    const { elemento, quadro, carregar } = await abrir();
+    const local = naPagina(carregar(), '/');
+    elemento('endereco').value = 'https://fora.invalid/';
+    elemento('barra').emitir('submit');
+    expect(elemento('erro-do-endereco').textContent).toBe('Aqui só abrem páginas desta aplicação, como /clientes.');
+    expect(local.assign).not.toHaveBeenCalled();
+    Object.defineProperty(quadro()!.contentWindow, 'location', { get() { throw new Error('a pessoa saiu da aplicação'); } });
+    elemento('endereco').value = '/clientes';
+    elemento('barra').emitir('submit');
+    expect(elemento('erro-do-endereco').textContent).toBe('');
+    expect(quadro()!.src).toBe('/clientes');
+  });
+
+  it('sem uma página inicial, começa pela que a API diz; e, se a pessoa já escolheu outra, fica nela', async () => {
+    const comCaminho = async () => {
+      const respostas: Record<string, () => Promise<Response>> = {};
+      const inicial = new Promise<Response>((resolver) => { respostas.inicial = async () => { const r = new Response('oi', { headers: { 'content-type': 'text/plain' } }); resolver(r); return r; }; });
+      const aberta = await abrir('criando');
+      const daPlataforma = globalThis.fetch;
+      vi.stubGlobal('fetch', (endereco: string, opcoes: RequestInit) => (endereco === 'http://sala.invalid/' ? inicial
+        : endereco === 'http://sala.invalid/docs/' ? Promise.resolve(new Response('', { headers: { 'content-type': 'text/html' } })) : daPlataforma(endereco, opcoes)));
+      Object.assign(aberta.sala, { estado: 'pronta', caminho: '/docs/' });
+      await passar(2000);
+      return { ...aberta, responder: respostas.inicial! };
+    };
+    const primeira = await comCaminho();
+    expect(primeira.quadro()!.src).toBeUndefined();
+    await primeira.responder();
+    await passar();
+    expect(primeira.quadro()!.src).toBe('/docs/');
+
+    vi.resetModules();
+    const segunda = await comCaminho();
+    segunda.elemento('endereco').value = '/minha';
+    segunda.elemento('barra').emitir('submit');
+    await segunda.responder();
+    await passar();
+    expect(segunda.quadro()!.src).toBe('/minha');
+  });
+
+  it('sem aplicação para mostrar, não há campo de endereço', async () => {
+    const { elemento } = await abrir('pausada');
+    expect(elemento('barra').hidden).toBe(true);
+  });
+
   it('avisa do uso na própria tela e dentro da aplicação, a cada página que ela carrega, no máximo uma vez por minuto', async () => {
     const { janela, carregar, usos } = await abrir();
     janela.emitir('pointerdown');

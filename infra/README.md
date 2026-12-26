@@ -125,6 +125,8 @@ A plataforma sobe mesmo sem projeto cadastrado; quem não está ligado a nenhum 
 
 A plataforma fica em `https://<domínio>/_plataforma/`, que é a página de início: as salas da pessoa, com a situação de cada uma, e "Abrir sala". Cada sala tem o próprio endereço, `/_plataforma/sala.html?sala=<id>`. O resto do domínio é a aplicação da sala em que a pessoa entrou por último. Na primeira visita, o plano gratuito do ngrok mostra uma página de aviso; toque em "Visit Site".
 
+**A página da aplicação.** Dentro da sala, acima da aplicação, um campo mostra a página aberta e leva a outra: escreva o caminho, como `/clientes`, e toque em "Ir". Um endereço com `localhost`, como os da documentação do projeto, também serve; um de fora da aplicação é recusado. A sala abre na página inicial. Se ela não for uma página, como numa API que só responde um texto, abre no caminho de `prontidao` da receita, se ele for uma.
+
 O túnel deixa a plataforma acessível pela internet, protegida pelo login de cada usuário. Feche-o (`Ctrl+C`) quando não estiver usando. A cota gratuita do ngrok conta requisições, e as páginas de início e da sala consultam o estado enquanto estão visíveis: feche a aba quando terminar.
 
 ### Atualizar da fatia 2

@@ -180,6 +180,8 @@ O proxy:
 
 Sem sala ativa, `/` leva à página inicial da plataforma.
 
+**Campo de endereço.** **[decisão]** Em 26/12/2026: a sala mostra, acima da aplicação, a página aberta, e a pessoa vai a outra por ali, sem perder o chat. O motivo foi um projeto sem telas próprias, só com a página de testes da API, que não é a inicial. A sala também passa a começar por essa página quando a inicial não é uma.
+
 ### 5.5 O agente
 
 Há um agente por sala, rodando dentro da VM com o Claude Agent SDK. Ele lê o código e os `.md` do projeto, conversa com o cliente, altera, compila e confere. O chat passa pela plataforma, que guarda as mensagens.

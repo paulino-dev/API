@@ -56,6 +56,11 @@ export class NoFalso {
   }
   hasAttribute(nome: string) { return this.atributos.has(nome); }
   focus() { (globalThis.document as unknown as NoFalso).activeElement = this; }
+  blur() {
+    const documento = globalThis.document as unknown as NoFalso;
+    if (documento.activeElement === this) documento.activeElement = documento.body;
+  }
+  select() {}
   close() {
     if (!this.open) return;
     this.open = false;

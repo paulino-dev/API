@@ -605,6 +605,19 @@ describe('API da sala', () => {
     });
   });
 
+  it('GET api/sala diz por onde a aplicação pode começar só na pronta, e só se não for a página inicial', async () => {
+    const parada = novaSala({ id: 'bbbbbbb2', estado: 'pausada' });
+    const gerente = new GerenteFalso([novaSala(), parada], { host: '127.0.0.1', porta: 1 });
+    const consultar = gerente.consultar.bind(gerente);
+    gerente.consultar = async () => {
+      const panorama = await consultar();
+      return { ...panorama, salas: panorama.salas.map((item) => (item.prontidao ? { ...item, prontidao: { caminho: '/docs/', status: 200 } } : item)) };
+    };
+    const servidor = await subir(gerente);
+    expect(JSON.parse((await pedir(servidor, CONSULTA)).texto)).toMatchObject({ caminho: '/docs/' });
+    expect(JSON.parse((await pedir(servidor, `${API}?sala=${parada.id}`)).texto)).not.toHaveProperty('caminho');
+  });
+
   it('GET api/sala responde o mesmo 404 para id ausente, inválido, inexistente, de sala encerrada e de outra pessoa', async () => {
     const gerente = new GerenteFalso([novaSala(), novaSala({ id: 'bbbbbbb2' }), novaSala({ id: 'ccccccc3' })]);
     const servidor = await subir(gerente);

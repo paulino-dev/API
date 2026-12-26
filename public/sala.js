@@ -1,6 +1,7 @@
 import { agora, encerrarSala, motivoDaFalha, pedir } from './api.js';
 import { montarCabecalho } from './cabecalho.js';
 import { criarChat } from './chat.js';
+import { enderecoAtual, lerEndereco, paginaDeAbertura } from './endereco.js';
 import { entrarNaAplicacao } from './entrar.js';
 import { escrever } from './escrever.js';
 import { lerResposta } from './resposta.js';
@@ -63,6 +64,7 @@ let salaDaDemonstracao; // o id da sala cujos usuários estão na tela, ou sendo
 let mudou = false; // houve publicação ao vivo que o preview pode não ter
 let mudouNaCarga = false; // desde que ele começou a carregar
 let acompanharUsoEm; // também na janela do preview
+let enderecoMexido = false; // a pessoa digitou no campo e ainda não foi
 let camposMexidos = new Set(); // pela pessoa, na página que está no preview
 
 if (window.parent !== window) {
@@ -103,6 +105,10 @@ if (window.parent !== window) {
   });
   chat = criarChat({ agora, conferirSala: acompanharVisibilidade, aoPublicar: anotarMudanca, aoTerminar: atualizarPreview, aoEntrar: entrarComo });
   setInterval(desenharEtapas, 1000);
+  elementos.barra.addEventListener('submit', irParaPagina);
+  elementos.endereco.addEventListener('focus', () => elementos.endereco.select());
+  elementos.endereco.addEventListener('input', () => (enderecoMexido = true));
+  setInterval(mostrarEndereco, 1000); // a aplicação pode trocar de página sem carregar outra
   document.addEventListener('visibilitychange', acompanharVisibilidade);
   // Ao voltar pelo histórico, a página pode reaparecer como estava: é como abri-la de novo.
   window.addEventListener('pageshow', ({ persisted }) => {
@@ -289,17 +295,60 @@ function desenharPreview(tela) {
     elementos.pergunta.hidden = true;
     mostrarVista('conversa');
     elementos.sinal.hidden = true;
+    limparEndereco();
     if (salaDoPreview) {
       quadro = document.createElement('iframe');
       quadro.title = 'Aplicação da sala';
       quadro.dataset.sala = salaDoPreview;
-      quadro.src = '/';
       quadro.addEventListener('load', aoCarregarPreview);
       elementos.preview.append(quadro);
+      abrirAplicacao(quadro, sala.caminho);
     }
   }
+  elementos.barra.hidden = !salaDoPreview;
   elementos['sem-preview'].hidden = Boolean(salaDoPreview);
   escrever(elementos['sem-preview'], tela.semPreview);
+}
+
+async function abrirAplicacao(quadro, caminho) {
+  if (!caminho) return void (quadro.src = '/');
+  const pagina = await paginaDeAbertura(caminho, location.origin);
+  // Enquanto isso, a sala pode ter acabado, ou a pessoa ter escolhido uma página.
+  if (quadro.isConnected && !quadro.src) quadro.src = pagina;
+}
+
+function irParaPagina(evento) {
+  evento.preventDefault();
+  const quadro = elementos.preview.querySelector('iframe');
+  if (!quadro) return;
+  const pagina = lerEndereco(elementos.endereco.value, location);
+  escrever(elementos['erro-do-endereco'], pagina === undefined ? 'Aqui só abrem páginas desta aplicação, como /clientes.' : '');
+  if (pagina === undefined) return;
+  enderecoMexido = false;
+  elementos.endereco.value = pagina;
+  elementos.endereco.blur(); // no celular, recolhe o teclado
+  // Pela janela, a página a que já se foi é recarregada, e as visitadas ficam no histórico. Fora da aplicação, não há acesso a ela.
+  try {
+    if (!quadro.src) throw new Error('ainda não abriu nenhuma');
+    if (enderecoAtual(quadro.contentWindow, location.origin) === pagina) quadro.contentWindow.location.reload();
+    else quadro.contentWindow.location.assign(pagina);
+  } catch {
+    quadro.src = pagina;
+  }
+}
+
+/** O que a pessoa está digitando fica como está. */
+function mostrarEndereco() {
+  const { endereco } = elementos;
+  if (enderecoMexido || document.activeElement === endereco) return;
+  const atual = enderecoAtual(elementos.preview.querySelector('iframe')?.contentWindow, location.origin);
+  if (endereco.value !== atual) endereco.value = atual;
+}
+
+function limparEndereco() {
+  enderecoMexido = false;
+  elementos.endereco.value = '';
+  escrever(elementos['erro-do-endereco'], '');
 }
 
 /** Os usuários são buscados uma vez por sala; se falhar, a próxima consulta tenta de novo. */
@@ -404,6 +453,8 @@ function mostrarVista(vista) {
 function aoCarregarPreview({ target }) {
   mudou = mudouNaCarga;
   elementos.pergunta.hidden = true;
+  if (document.activeElement !== elementos.endereco) enderecoMexido = false;
+  mostrarEndereco();
   camposMexidos = new Set();
   const mexidos = camposMexidos;
   const anotar = (evento) => mexidos.add(evento.composedPath()[0]);

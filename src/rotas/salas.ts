@@ -89,7 +89,9 @@ export function rotasDasSalas(d: DependenciasDasSalas, recurso: string, req: Inc
         // O administrador obtém até a instância sem dono, em que não se entra: ela não está aberta no banco.
         const sala = (await d.salas.podeAcessar(usuario, id)) && (await d.salas.obter(usuario, id));
         if (!sala) return recusar(404, SALA_NAO_ENCONTRADA);
-        responderJson(res, 200, { ...paraTela(sala, usuario), ativa: id === salaAtiva });
+        // Por onde a tela pode começar, se a página inicial da aplicação não for uma página.
+        const caminho = sala.estado === 'pronta' ? (await d.salas.destino(id).catch(() => undefined))?.prontidao.caminho : undefined;
+        responderJson(res, 200, { ...paraTela(sala, usuario), ...(caminho && caminho !== '/' && { caminho }), ativa: id === salaAtiva });
       },
     },
     /** A pessoa mexeu na tela ou na aplicação. Quem avisa diz de que sala é: a sessão pode ter entrado em outra. */
