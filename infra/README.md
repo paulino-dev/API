@@ -316,6 +316,7 @@ O teto do preparo tem a mesma ressalva do das salas: a última chamada pode pass
 **Limites conhecidos.**
 
 - Nem todo projeto vai ficar pronto sozinho. Só servem sites que rodem em Linux.
+- Quando o agente não pode ter algum dado, como o de um arquivo cifrado sem a chave, ele pode pôr dados inventados no lugar em vez de perguntar. A tela diz que o projeto está pronto, sem aviso: isso só aparece nas anotações de produto, na aba Conhecimento. Leia-as antes de liberar o projeto para clientes.
 - Numa queda da plataforma, o gasto da chamada em andamento pode não ser registrado. O valor certo é o do painel da Anthropic.
 - O preparo que estava na fila quando a plataforma parou diz que "estava em andamento", embora não tivesse começado.
 - A anotação "como rodar" é uma por projeto. Dois projetos com as mesmas tecnologias podem gravar duas quase iguais.

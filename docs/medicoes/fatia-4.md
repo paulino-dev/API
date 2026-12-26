@@ -15,11 +15,14 @@ Feitas entre a noite de 25/12 e a madrugada de 26/12/2026, na workstation, com o
 | Site de exemplo | `pronto` | 8 min 18 s | 461 s | 0,52 | 1 |
 | O mesmo site, como outro projeto, com o conhecimento técnico do primeiro | `pronto` | 8 min 58 s, com cerca de 62 s de fila | 478 s | 0,56 | 1 |
 | Programa de linha de comando, que não é site | `nao-conseguiu`, com motivo claro | 4 min 28 s, com cerca de 46 s de fila | 223 s | 0,09 | não anotado |
+| Variação do site de exemplo, com o acervo cifrado e sem a chave dele | `pronto`, com dados inventados | 7 min 20 s, com cerca de 41 s de fila | 400 s | 0,42 | 1 |
 | "Estudar o projeto", no projeto atual | `pronto` | 5 min 31 s | não anotado | 1,58 | não se aplica |
 
 No primeiro, explorar levou cerca de 275 s, em dois trechos; provar, cerca de 184 s; e estudar, 41 s. São tempos aproximados, e a soma passa do tempo de trabalho gravado.
 
 **O conhecimento técnico não trouxe ganho nesta comparação.** O segundo preparo do mesmo site demorou e custou um pouco mais que o primeiro. O site é pequeno, e os dois passaram na primeira prova. Com uma amostra de cada, isso não diz se ele ajuda ou não num projeto maior, nem se a diferença é mais do que variação.
+
+**Sem a chave, o agente não perguntou.** O acervo cifrado só abre com uma chave que só uma pessoa tem, e a prova foi feita para ver o preparo parar em `aguardando`. O agente não abriu nem contornou o arquivo: gerou documentos fictícios, com uma chave aleatória, e registrou isso nas anotações de produto. A tela disse só que o projeto estava pronto, sem aviso.
 
 **O que foi anotado:**
 
@@ -75,14 +78,13 @@ O armazenamento passou de 6,83 para 9,97 GiB usados, contando as salas abertas n
 
 - **Do repositório à sala, sem receita escrita à mão:** o site de exemplo ficou pronto, apesar do README errado, e uma sala dele atendeu pedidos. O repositório era local, e por isso a branch dessa sala não foi enviada a lugar nenhum.
 - **O que não serve termina cedo.** O programa que não é site terminou em `nao-conseguiu`, com o motivo, e nenhuma VM sobrou.
-- **Plataforma derrubada (`kill -9`) em cada situação.** Ela voltou em 2 s na primeira queda. Nada recomeçou sozinho, e as VMs foram apagadas:
+- **Plataforma derrubada (`kill -9`) em três situações.** Ela voltou em 2 s na primeira queda. Nada recomeçou sozinho, e as VMs foram apagadas:
 
 | Situação na queda | Depois da subida |
 |---|---|
 | `explorando`, com outro projeto na fila | Os dois `interrompido`, e as imagens de antes mantidas |
 | `provando` | `interrompido`; a imagem candidata apagada e a em uso, a mesma. Gasto registrado: US$ 0,46 |
 | `estudando` | `pronto`, com o aviso de que o estudo não terminou, e a imagem nova em uso. Gasto registrado: US$ 0,38 |
-| `aguardando` | **RESULTADO PENDENTE: a prova está em andamento** |
 
 - **Troca da imagem com salas abertas.** As que vieram da imagem antiga continuaram publicando e desfazendo; uma delas foi pausada pelo prazo de 30 min, voltou em menos de 1 s e funcionou.
 - **Receita errada não entra em uso.** Com a porta errada, a prova a recusou, a imagem em uso não mudou e nada sobrou.
@@ -104,7 +106,7 @@ A suíte tinha 2.995 testes no commit medido por último (`94ae085`), pelo relat
 
 - **Cancelar um preparo** e **responder a uma pergunta pela tela**. Exigem uma conta de administração, que não foi criada para o teste. Os dois têm testes automáticos.
 - **Um preparo que precise de mais de uma prova.** Todos os que ficaram prontos passaram na primeira: a correção da receita pelo agente depois de uma recusa não foi vista de verdade.
-- **O estado `aguardando`: RESULTADO PENDENTE.** Uma prova está em andamento, com um site que precisa de uma chave que só uma pessoa tem.
+- **O estado `aguardando`**, e uma queda nele. A prova feita para isso terminou em `pronto`, porque o agente inventou os dados em vez de perguntar. Só os testes automáticos cobrem os dois.
 - **Um segundo projeto real**, com o repositório no GitHub, cadastrado pela tela.
 - **O ganho das anotações** no trabalho de uma sala, que não foi medido.
 
@@ -113,13 +115,13 @@ A suíte tinha 2.995 testes no commit medido por último (`94ae085`), pelo relat
 | | US$ |
 |---|---|
 | Preparos medidos | de 0,09 a 1,58 |
-| Site de exemplo e programa de teste: três preparos completos e três quedas | 2,01 |
+| Projetos de teste: quatro preparos que chegaram ao fim e três interrompidos por quedas | 2,44 |
 | Sala do site de exemplo | 0,27 |
 | Estudo do projeto atual | 1,58 |
 | Prova do conhecimento em duas salas | 1,50 |
 | Prova das receitas e dos segredos numa sala | 0,67 |
 
-**O gasto da chamada cortada por uma queda não é registrado.** Na queda em `explorando`, depois de 45 s, a plataforma mostra US$ 0,00. A plataforma grava o custo quando a resposta do modelo começa e, depois, a cada 5 s; o que vem antes disso se perde. Essa situação também inclui criar a VM, e não foi conferido no painel da Anthropic quanto a chamada custou.
+**O gasto da chamada cortada por uma queda pode não ser registrado.** A plataforma grava o custo quando a resposta do modelo começa e, depois, a cada 5 s; o que vem antes disso se perde. Na queda em `explorando`, depois de cerca de 45 s, ela mostra US$ 0,00, mas essa situação inclui criar a VM: não se sabe se já havia uma chamada em andamento.
 
 ## Os limites de US$ 10 e 2 horas
 
@@ -133,6 +135,7 @@ A suíte tinha 2.995 testes no commit medido por último (`94ae085`), pelo relat
 
 ## Limites conhecidos
 
+- Quando o agente troca por dados inventados algo que ele não pode ter, a tela diz que o projeto está pronto, sem aviso. Isso só aparece na aba Conhecimento.
 - O preparo interrompido na fila diz que "estava em andamento", embora não tivesse começado.
 - Dois projetos com as mesmas tecnologias gravam anotações "como rodar" quase iguais.
 - Os da operação estão em "O preparo dos projetos", no [infra/README.md](../../infra/README.md).
