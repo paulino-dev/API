@@ -6,7 +6,7 @@ Feitas entre a noite de 25/12 e a madrugada de 26/12/2026, na workstation, com o
 
 **Método:** o tempo de trabalho e o gasto de cada preparo são os que a plataforma grava. O tempo de trabalho não conta a fila. Cada caso foi medido uma vez, a não ser quando a tabela mostra mais de um valor. Os projetos de teste e o pedido de estudo entraram direto no banco, sem passar pela tela.
 
-**O teste do dono do produto está pendente.** É ele o critério de pronto da fatia: um segundo projeto de verdade, de outra tecnologia, do cadastro à mudança na branch da sala.
+**O dono do produto testou e aprovou em 26/12/2026.** Cadastrou pela tela um segundo projeto de verdade, uma API em .NET 9 com SQL Server, sem telas próprias além da página de testes dela. O preparo terminou em `pronto` em 26 min 27 s, na primeira prova, por US$ 1,80, com o que foi simulado dito na tela. Ele abriu uma sala, pediu uma mudança (US$ 0,26 na sala até ali) e viu o commit na branch da sala no GitHub.
 
 ## Preparos
 
@@ -108,14 +108,13 @@ A suíte tinha 2.995 testes no commit medido por último (`94ae085`), pelo relat
 - **Cancelar um preparo** e **responder a uma pergunta pela tela**. Exigem uma conta de administração, que não foi criada para o teste. Os dois têm testes automáticos.
 - **Um preparo que precise de mais de uma prova.** Todos os que ficaram prontos passaram na primeira: a correção da receita pelo agente depois de uma recusa não foi vista de verdade.
 - **O estado `aguardando`**, e uma queda nele. A prova feita para isso terminou em `pronto`, porque o agente inventou os dados em vez de perguntar. Só os testes automáticos cobrem os dois.
-- **Um segundo projeto real**, com o repositório no GitHub, cadastrado pela tela.
 - **O ganho das anotações** no trabalho de uma sala, que não foi medido.
 
 ## Gasto
 
 | | US$ |
 |---|---|
-| Preparos medidos | de 0,09 a 1,58 |
+| Preparos medidos | de 0,09 a 1,80 |
 | Projetos de teste: quatro preparos que chegaram ao fim e três interrompidos por quedas | 2,44 |
 | Sala do site de exemplo | 0,27 |
 | Estudo do projeto atual | 1,58 |
@@ -126,7 +125,7 @@ A suíte tinha 2.995 testes no commit medido por último (`94ae085`), pelo relat
 
 ## Os limites de US$ 10 e 2 horas
 
-**Proposta: manter os dois até o segundo projeto real ser medido.** O preparo mais caro usou 16% do limite de gasto, e o mais longo, cerca de 7% do de tempo. Mas esses números não servem para baixar os limites:
+**Proposta: manter os dois.** No segundo projeto real, o mais caro e o mais longo, o preparo usou 18% do limite de gasto e 22% do de tempo. Mas esses números não servem para baixar os limites:
 
 - quase todos são de sites pequenos, que passaram na primeira prova. Num projeto maior, uma receita recusada pode custar mais duas rodadas de correção e prova;
 - o limite não é uma previsão de gasto: o preparo que termina antes não custa mais por causa dele. Um limite baixo demais joga fora o que já foi gasto;
@@ -136,7 +135,7 @@ A suíte tinha 2.995 testes no commit medido por último (`94ae085`), pelo relat
 
 ## Limites conhecidos
 
-- Nas provas acima, quando o agente trocou por dados inventados algo que ele não podia ter, a tela disse que o projeto estava pronto, sem aviso, e isso só apareceu na aba Conhecimento. Corrigido depois das medições: ele informa o que trocou ao entregar a receita, e a tela mostra em "O que o agente simulou". Isso ainda não foi provado com um agente de verdade.
+- Nas provas acima, quando o agente trocou por dados inventados algo que ele não podia ter, a tela disse que o projeto estava pronto, sem aviso, e isso só apareceu na aba Conhecimento. Corrigido depois das medições: ele informa o que trocou ao entregar a receita, e a tela mostra em "O que o agente simulou". No segundo projeto real, o agente preencheu o campo, com o banco e a chave que ele trocou.
 - Nas provas acima, o preparo interrompido na fila disse que "estava em andamento", embora não tivesse começado. Corrigido depois das medições: agora diz que a plataforma parou antes de ele começar.
 - Dois projetos com as mesmas tecnologias gravam anotações "como rodar" quase iguais.
 - Os da operação estão em "O preparo dos projetos", no [infra/README.md](../../infra/README.md).

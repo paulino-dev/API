@@ -9,14 +9,14 @@ Uma plataforma em que o cliente abre uma **sala**: a aplicação dele rodando nu
 - Plano da fatia 2, já executado: `docs/superpowers/plans/2026-12-24-fatia-2-chat-e-agente.md`
 - Plano da fatia 3, já executado: `docs/superpowers/plans/2026-12-25-fatia-3-plataforma.md`
 - Desenho da fatia 4: `docs/superpowers/specs/2026-12-25-fatia-4-conhecimento-e-preparo-design.md`
-- Plano da fatia 4, já executado, menos o teste do dono do produto: `docs/superpowers/plans/2026-12-25-fatia-4-conhecimento-e-preparo.md`
+- Plano da fatia 4, já executado: `docs/superpowers/plans/2026-12-25-fatia-4-conhecimento-e-preparo.md`
 - Medições de cada fatia: `docs/medicoes/`
 - Operação: `infra/README.md`
 - Melhorias futuras: issues deste repositório, com o label `enhancement`
 
 ## Estado
 
-O MVP serve para validar que a solução é viável e é entregue em fatias. As fatias 1 (sala sem agente), 2 (chat e agente), 3 (plataforma) e 4 (conhecimento, preparo do projeto e branch da sala) estão implementadas e medidas. O dono do produto testou e aprovou as três primeiras: a fatia 1 em 24/12/2026, e as fatias 2 e 3 em 25/12/2026. Em 25/12/2026 ele decidiu que a solução é viável, o que libera as fatias 3 a 6. **O teste da fatia 4 pelo dono do produto está pendente** e é o critério de pronto dela: cadastrar um segundo projeto, um site de outra tecnologia, esperar ele ficar pronto, abrir uma sala como cliente e ver uma mudança na tela e na branch da sala no GitHub. O que foi provado, e o que não foi, está em `docs/medicoes/fatia-4.md`.
+O MVP serve para validar que a solução é viável e é entregue em fatias. As fatias 1 (sala sem agente), 2 (chat e agente), 3 (plataforma) e 4 (conhecimento, preparo do projeto e branch da sala) estão implementadas e medidas. O dono do produto testou e aprovou as quatro: a fatia 1 em 24/12/2026, as fatias 2 e 3 em 25/12/2026, e a fatia 4 em 26/12/2026, com um segundo projeto de verdade. Em 25/12/2026 ele decidiu que a solução é viável, o que libera as fatias 3 a 6. O que foi provado, e o que não foi, está em `docs/medicoes/fatia-4.md`.
 
 ## Regras deste repositório
 
