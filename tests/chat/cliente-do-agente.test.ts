@@ -154,6 +154,39 @@ describe('ClienteDoAgente: anotações', () => {
   });
 });
 
+describe('ClienteDoAgente: pontos', () => {
+  const operacao = (n: number) => ({ n, tipo: 'remover' as const, numero: n });
+
+  it('o agente de verdade entrega as operações e as imagens, e recebe a lista e quem escreveu', async () => {
+    const conversa = new ConversaFalsa();
+    const servico = await escutar(criarServidorDoAgente(conversa, TOKEN, {
+      pontos: (desde) => [operacao(desde + 1)],
+      imagem: (mudanca, tela, momento) => (mudanca === 1 ? Buffer.from([0xff, tela, momento === 'antes' ? 1 : 2]) : undefined),
+    }));
+    encerramentos.push(servico.parar);
+    const cliente = new ClienteDoAgente(servico.endereco, TOKEN);
+    expect(await cliente.pontos(4)).toEqual([operacao(5)]);
+    expect(await cliente.imagem(1, 2, 'depois')).toEqual(Buffer.from([0xff, 2, 2]));
+    expect(await cliente.imagem(9, 0, 'antes')).toBeUndefined();
+    const extras = { pontos: { lista: [], proximo: 1 }, autor: 'Bia' };
+    expect(await cliente.pedir('oi', 1, extras)).toBe('aceito');
+    expect(conversa.extras).toEqual([extras]);
+  });
+
+  it('na sala de antes dos pontos, não há nenhuma operação', async () => {
+    const { endereco } = await subirComConversa();
+    expect(await new ClienteDoAgente(endereco, TOKEN).pontos(0)).toEqual([]);
+  });
+
+  it('a imagem de mais de 5 MB conta como sem imagem; outra falha lança', async () => {
+    let [status, bytes] = [200, 5 * 1024 * 1024 + 1];
+    const cliente = new ClienteDoAgente(await subirCru((_req, res) => void res.writeHead(status).end(Buffer.alloc(bytes))), TOKEN);
+    expect(await cliente.imagem(1, 0, 'antes')).toBeUndefined();
+    [status, bytes] = [500, 0];
+    await expect(cliente.imagem(1, 0, 'antes')).rejects.toThrow();
+  });
+});
+
 describe('ClienteDoAgente: desfecho do preparo', () => {
   const MUDANCA = { arquivo: 'public/index.php', de: 'Bem-vindo', para: 'Olá', pagina: '/' };
   const pedir = async (corpo: unknown, status = 200) => {

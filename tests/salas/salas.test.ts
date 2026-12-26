@@ -59,8 +59,8 @@ async function criarUsuario(nome: string, papel: Usuario['papel']): Promise<Usua
   return usuario!;
 }
 
-function montar(gerente: GerenteDeSalas = new GerenteFalso(), limites: Partial<Limites> = {}, prazoDaConsultaMs?: number, terminarEspelho?: (id: string, prazoMs: number) => Promise<void>, terminarAnotacoes?: (id: string, prazoMs: number) => Promise<void>) {
-  const salas = new Salas({ banco, projetos, gerente, limites: { ativas: 3, total: 8, ...limites }, prazoDaConsultaMs, pastaDeDados: '/dados', terminarEspelho, terminarAnotacoes });
+function montar(gerente: GerenteDeSalas = new GerenteFalso(), limites: Partial<Limites> = {}, prazoDaConsultaMs?: number, terminarEspelho?: (id: string, prazoMs: number) => Promise<void>, terminarAnotacoes?: (id: string, prazoMs: number) => Promise<void>, terminarPontos?: (id: string, prazoMs: number) => Promise<void>) {
+  const salas = new Salas({ banco, projetos, gerente, limites: { ativas: 3, total: 8, ...limites }, prazoDaConsultaMs, pastaDeDados: '/dados', terminarEspelho, terminarAnotacoes, terminarPontos });
   const encerradas: string[] = [];
   const avisos: string[] = [];
   salas.aoEncerrar((id) => encerradas.push(id));
@@ -1043,7 +1043,8 @@ describe('pausa e retomada', () => {
       await inserirSala(A, ana);
       const terminarEspelho = vi.fn(async (_id: string, _prazoMs: number) => {});
       const terminarAnotacoes = vi.fn(async (_id: string, _prazoMs: number) => {});
-      const { salas } = montar(gerente, {}, undefined, terminarEspelho, terminarAnotacoes);
+      const terminarPontos = vi.fn(async (_id: string, _prazoMs: number) => {});
+      const { salas } = montar(gerente, {}, undefined, terminarEspelho, terminarAnotacoes, terminarPontos);
       // Com uma consulta ao banco em andamento, adiantar o relógio venceria o limite dela.
       const acesso = vi.spyOn(salas, 'podeAcessar');
       const guardar = vi.spyOn(gerente, 'guardarAlteracoes');
@@ -1057,7 +1058,7 @@ describe('pausa e retomada', () => {
         return pedido;
       };
       const listadas = async () => (await salas.listar(ana)).map(({ id }) => id);
-      return { gerente, salas, acesso, guardar, destruir, aguardarParada, encerrar, listadas, terminarEspelho, terminarAnotacoes };
+      return { gerente, salas, acesso, guardar, destruir, aguardarParada, encerrar, listadas, terminarEspelho, terminarAnotacoes, terminarPontos };
     }
 
     it('guardar para em 75 s, e a remoção recebe o que falta dos 115', async () => {
@@ -1093,19 +1094,21 @@ describe('pausa e retomada', () => {
       expect([pedido.fim, destruir.mock.calls]).toEqual(['encerrada', [[A, removerMs]]]);
     });
 
-    it('as anotações são buscadas junto com o último envio, em até 5 s, sem somar tempo a ele', async () => {
-      const { guardar, destruir, encerrar, terminarEspelho, terminarAnotacoes } = await preparar();
+    it('as anotações e os pontos são buscados junto com o último envio, em até 5 s, sem somar tempo a ele', async () => {
+      const { guardar, destruir, encerrar, terminarEspelho, terminarAnotacoes, terminarPontos } = await preparar();
       guardar.mockImplementation(async () => { await dormir(75_000); return true; });
       terminarEspelho.mockImplementation((_id, prazoMs) => dormir(prazoMs));
-      terminarAnotacoes.mockImplementation(async (_id, prazoMs) => {
-        expect(destruir).not.toHaveBeenCalled();
-        await dormir(prazoMs);
-      });
+      for (const terminar of [terminarAnotacoes, terminarPontos]) {
+        terminar.mockImplementation(async (_id, prazoMs) => {
+          expect(destruir).not.toHaveBeenCalled();
+          await dormir(prazoMs);
+        });
+      }
       const pedido = encerrar();
       await ate(() => guardar.mock.calls.length);
       await passar(75_000);
       await ate(() => terminarAnotacoes.mock.calls.length);
-      expect(terminarAnotacoes.mock.calls).toEqual([[A, 5000]]);
+      expect([terminarAnotacoes.mock.calls, terminarPontos.mock.calls]).toEqual([[[A, 5000]], [[A, 5000]]]);
       await passar(15_000);
       await ate(() => pedido.fim);
       expect([pedido.fim, destruir.mock.calls]).toEqual(['encerrada', [[A, 25_000]]]);

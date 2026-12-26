@@ -43,6 +43,9 @@ export function trazChaveOuSegredo(texto: string, segredos: string[]): boolean {
 /** Como o texto é guardado: conferir outra forma deixaria passar o que só aparece depois. */
 export const emNfc = (texto: string) => texto.normalize('NFC');
 
+export const emUmaLinha = (texto: string) => emNfc(texto).trim().replace(/\s+/g, ' ');
+export const emLinhas = (texto: string) => emNfc(texto).replace(/\r\n?/g, '\n').trim();
+
 /** Letras largas e outras variantes viram as comuns, que é como alguém as leria. */
 const compativel = (texto: string) => texto.normalize('NFKC').replace(DE_EMOJI, '');
 
@@ -67,7 +70,7 @@ function problemaDaTecnica({ tipo, tecnologias, funcionou, naoFuncionou }: Recor
 
 const ausente = (opcional: unknown) => opcional === undefined || opcional === '';
 
-function problemaDoTexto(qual: string, valor: unknown, limite: number, comLinhas = false): string | undefined {
+export function problemaDoTexto(qual: string, valor: unknown, limite: number, comLinhas = false): string | undefined {
   if (typeof valor !== 'string' || !valor.trim()) return `${qual} precisa ser um texto, e não pode ficar vazio.`;
   const guardado = emNfc(valor);
   if (guardado.length > limite) return `${qual} passa de ${limite} caracteres.`;

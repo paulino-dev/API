@@ -1,4 +1,6 @@
-import type { Evento, EventoGuardado, EventoPassageiro } from '../../agente/src/protocolo.ts';
+import type { Evento, EventoGuardado, EventoPassageiro, PontosDoPedido } from '../../agente/src/protocolo.ts';
+import type { BuscaDePontos } from '../pontos/busca.js';
+import type { Pontos } from '../pontos/pontos.js';
 import type { Portao } from '../portao/portao.js';
 import type { Endereco, Sala } from '../salas/gerente.js';
 import type { ClienteDoAgente, RespostaDoPedido } from './cliente-do-agente.js';
@@ -12,12 +14,15 @@ export interface DependenciasDoChat {
   aoMudarCodigo?: (salaId: string) => void; // uma publicação ou um "desfazer" acabou de chegar
   aoPoderMudar?: (salaId: string) => void; // o código pode ter mudado sem que isso fosse dito
   aoPoderAnotar?: (salaId: string) => void; // pode haver anotações novas do agente
+  aoPoderHaverPontos?: (salaId: string) => void; // o mesmo, com operações de mudanças e pontos
+  pontos?: Pick<BuscaDePontos, 'buscarAgora'> & Pick<Pontos, 'paraAgente'>; // a lista que vai com cada pedido
   limiteDoHistorico?: number; // por sala, em bytes
   esperaDaReposicaoMs?: number;
 }
 
 const MENOR_SALDO_USD = 0.01; // o mesmo do agente: com menos, nenhum pedido chega ao fim
 const ESPERA_DA_REPOSICAO_MS = 5000; // ao ligar, o agente manda o que faltou, sem dizer onde termina
+const PRAZO_DOS_PONTOS_MS = 5000; // antes de cada pedido
 const PRAZO_DA_GRAVACAO_MS = 2000; // depois dele, a entrega não espera mais o disco
 
 /** O que a tela precisa saber além dos eventos. */
@@ -72,20 +77,30 @@ export class Chat {
     this.abrir(sala, endereco);
   }
 
-  async pedir(sala: Sala, endereco: Endereco, texto: string): Promise<RespostaDoPedido> {
+  /** `autor`: o nome de quem escreve, se não for quem abriu a sala. */
+  async pedir(sala: Sala, endereco: Endereco, texto: string, autor?: string): Promise<RespostaDoPedido> {
     const conversa = this.abrir(sala, endereco);
+    const pontos = conversa && (await this.pontosParaPedido(sala.id));
     const conta = conversa && (await this.d.contas.conta(sala.id));
-    if (!conta) return 'indisponivel';
+    // A sala pode ter sido pausada ou encerrada durante a espera.
+    if (!conta || this.conversas.get(sala.id) !== conversa || !conversa.endereco) return 'indisponivel';
     const saldoUsd = conta.tetoUsd - conta.gastoUsd;
     if (saldoUsd < MENOR_SALDO_USD) return 'teto';
     conversa.enviados++; // antes: o evento pode chegar antes da resposta
-    const resposta = await conversa.cliente.pedir(texto, saldoUsd);
+    const resposta = await conversa.cliente.pedir(texto, saldoUsd, { ...(pontos && { pontos }), ...(autor !== undefined && { autor }) });
     if (resposta === 'aceito') {
       conversa.aceito = true;
       this.d.usou?.(sala.id);
     } else if (conversa.enviados > 0) conversa.enviados--;
     else conversa.daqui = false;
     return resposta;
+  }
+
+  /** A lista toma o lugar da que o agente tem: sem trazer antes o que falta, ele esqueceria o ponto que acabou de registrar. */
+  private async pontosParaPedido(salaId: string): Promise<PontosDoPedido | undefined> {
+    const { pontos } = this.d;
+    await pontos?.buscarAgora(salaId, PRAZO_DOS_PONTOS_MS).catch(() => {}); // já está no log, e o pedido vale mais
+    return pontos?.paraAgente(salaId);
   }
 
   /** Lança se o serviço não confirmar. */
@@ -114,6 +129,12 @@ export class Chat {
     if (conversa.parcial) entregar(tela, conversa.parcial);
     conversa.telas.add(tela);
     return () => void conversa.telas.delete(tela);
+  }
+
+  /** Diz às telas que a lista de pontos mudou. */
+  avisarPontos(salaId: string): void {
+    const conversa = this.conversas.get(salaId);
+    if (conversa) this.enfileirar(conversa, { tipo: 'pontos' });
   }
 
   /** Uma parte da conversa guardada, também de sala encerrada. `desde`: a `proxima` da parte anterior. */
@@ -198,10 +219,12 @@ export class Chat {
         // Ao conectar, o serviço manda de novo o que estiver em andamento.
         if (conectado) conversa.atividade = conversa.parcial = undefined;
         this.mudarConexao(conversa, conectado);
-        if (conectado) protegido(() => this.d.aoPoderAnotar?.(salaId));
+        if (!conectado) return;
+        protegido(() => this.d.aoPoderAnotar?.(salaId));
+        protegido(() => this.d.aoPoderHaverPontos?.(salaId));
       },
       receber: (evento) => {
-        if (evento.tipo === 'pontos') return; // é para a plataforma, e não para as telas
+        if (evento.tipo === 'pontos') return protegido(() => this.d.aoPoderHaverPontos?.(salaId)); // as telas são avisadas depois da busca
         if (!('n' in evento)) return this.enfileirar(conversa, evento);
         if (evento.n > conversa.recebido) {
           conversa.recebido = evento.n;
@@ -211,6 +234,7 @@ export class Chat {
           if (evento.tipo === 'fim') {
             protegido(() => this.d.aoPoderMudar?.(salaId));
             protegido(() => this.d.aoPoderAnotar?.(salaId));
+            protegido(() => this.d.aoPoderHaverPontos?.(salaId));
           }
           return this.guardar(salaId, conversa, evento);
         }

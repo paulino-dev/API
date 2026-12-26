@@ -2,7 +2,10 @@ import { createHmac } from 'node:crypto';
 import { request, type RequestOptions } from 'node:http';
 import { setTimeout as esperar } from 'node:timers/promises';
 import { conferirDesfecho, type DesfechoDoPreparo } from '../../agente/src/entrega.ts';
-import type { Anotacao, Atividade, Evento, Situacao } from '../../agente/src/protocolo.ts';
+import type { Momento } from '../../agente/src/imagens.ts';
+import { LIMITES_DOS_PONTOS } from '../../agente/src/pontos.ts';
+import type { Anotacao, Atividade, Evento, OperacaoDePonto, Situacao } from '../../agente/src/protocolo.ts';
+import type { ExtrasDoPedido } from '../../agente/src/servidor.ts';
 import { eNumero } from '../conhecimento/filtro.js';
 import { eObjeto } from '../json.js';
 import type { Endereco } from '../salas/gerente.js';
@@ -27,9 +30,9 @@ const PRAZOS: PrazosDoCliente = {
 };
 const PRAZO_DA_SAUDE_MS = 2000;
 const LIMITE_DA_LINHA = 4 * 1024 * 1024;
-const LIMITE_DAS_ANOTACOES = 1024 * 1024; // em bytes
+const LIMITE_DAS_LINHAS = 1024 * 1024; // anotações ou operações de uma vez, em bytes
 const LIMITE_DO_DESFECHO = 1024 * 1024; // em bytes; a receita tem até 500 KB
-const ANOTACOES_POR_VEZ = 50;
+const LINHAS_POR_VEZ = 50;
 
 const SITUACOES: Record<Situacao, true> = { concluido: true, interrompido: true, falhou: true, teto: true };
 const ATIVIDADES: Record<Atividade, true> = {
@@ -71,8 +74,8 @@ export class ClienteDoAgente {
     this.prazos = { ...PRAZOS, ...prazos };
   }
 
-  async pedir(texto: string, saldoUsd: number): Promise<RespostaDoPedido> {
-    const status = await this.solicitar('POST', '/pedidos', this.prazos.respostaMs, JSON.stringify({ texto, saldoUsd }));
+  async pedir(texto: string, saldoUsd: number, extras: ExtrasDoPedido = {}): Promise<RespostaDoPedido> {
+    const status = await this.solicitar('POST', '/pedidos', this.prazos.respostaMs, JSON.stringify({ texto, saldoUsd, ...extras }));
     if (status === 202) return 'aceito';
     if (status === 409) return 'ocupado';
     return status === 402 ? 'teto' : 'indisponivel';
@@ -88,16 +91,27 @@ export class ClienteDoAgente {
   }
 
   /** As primeiras com `n` maior que `desde`, em ordem; o conteúdo não foi conferido. Lança, sem citar o que veio, se a resposta não servir. */
-  async anotacoes(desde: number, desistir?: AbortSignal): Promise<Anotacao[]> {
-    const { status, corpo } = await this.baixar(`/anotacoes?desde=${desde}`, LIMITE_DAS_ANOTACOES, desistir);
-    if (status === 404) return []; // a sala é de antes das anotações
-    if (status !== 200) throw new Error(`O serviço do agente respondeu ${status} ao pedido das anotações.`);
-    const dados = lerJson(corpo);
-    if (!Array.isArray(dados)) throw new RespostaInvalida('O serviço do agente mandou anotações num formato inválido.');
-    const numeradas = dados.filter((item): item is Anotacao => eObjeto(item) && eNumero(item.n));
-    if (numeradas.length < dados.length) console.error('O serviço do agente mandou anotações sem número válido, que foram ignoradas.');
-    // O cursor passa a ser o maior número recebido: as que ficam para a próxima vez têm de ser as últimas.
-    return numeradas.filter(({ n }) => n > desde).sort((a, b) => a.n - b.n).slice(0, ANOTACOES_POR_VEZ);
+  anotacoes(desde: number, desistir?: AbortSignal): Promise<Anotacao[]> {
+    return this.numeradas('/anotacoes', 'anotações', desde, desistir);
+  }
+
+  /** Como `anotacoes`, do que aconteceu com as mudanças e os pontos. */
+  pontos(desde: number, desistir?: AbortSignal): Promise<OperacaoDePonto[]> {
+    return this.numeradas('/pontos', 'operações dos pontos', desde, desistir);
+  }
+
+  /** `undefined` se não há imagem que sirva; não se sabe se é mesmo uma. Lança se a falha puder ser passageira. */
+  async imagem(mudanca: number, tela: number, momento: Momento, desistir?: AbortSignal): Promise<Buffer | undefined> {
+    try {
+      const caminho = `/imagens?mudanca=${mudanca}&tela=${tela}&momento=${momento}`;
+      const { status, corpo } = await this.baixar(caminho, LIMITES_DOS_PONTOS.bytesDaImagem, desistir);
+      if (status === 200) return corpo;
+      if (status === 404) return undefined;
+      throw new Error(`O serviço do agente respondeu ${status} ao pedido de uma imagem.`);
+    } catch (erro) {
+      if (erro instanceof RespostaInvalida) return undefined; // passou do limite
+      throw erro;
+    }
   }
 
   /**
@@ -108,7 +122,7 @@ export class ClienteDoAgente {
   async desfecho(desistir?: AbortSignal): Promise<DesfechoDoPreparo | null> {
     const { status, corpo } = await this.baixar('/desfecho', LIMITE_DO_DESFECHO, desistir);
     if (status !== 200) throw new Error(`O serviço do agente respondeu ${status} ao pedido do desfecho.`);
-    const dados = lerJson(corpo);
+    const dados = lerJson(corpo.toString());
     if (dados === undefined) throw new RespostaInvalida('O serviço do agente mandou o desfecho num formato inválido.');
     if (dados === null) return null;
     try {
@@ -116,6 +130,18 @@ export class ClienteDoAgente {
     } catch (erro) {
       throw new RespostaInvalida((erro as Error).message);
     }
+  }
+
+  private async numeradas<T extends { n: number }>(rota: string, quais: string, desde: number, desistir?: AbortSignal): Promise<T[]> {
+    const { status, corpo } = await this.baixar(`${rota}?desde=${desde}`, LIMITE_DAS_LINHAS, desistir);
+    if (status === 404) return []; // a sala é de antes delas
+    if (status !== 200) throw new Error(`O serviço do agente respondeu ${status} ao pedido das ${quais}.`);
+    const dados = lerJson(corpo.toString());
+    if (!Array.isArray(dados)) throw new RespostaInvalida(`O serviço do agente mandou ${quais} num formato inválido.`);
+    const numeradas = dados.filter((item): item is T => eObjeto(item) && eNumero(item.n));
+    if (numeradas.length < dados.length) console.error(`O serviço do agente mandou ${quais} sem número válido, que foram ignoradas.`);
+    // O cursor passa a ser o maior número recebido: as que ficam para a próxima vez têm de ser as últimas.
+    return numeradas.filter(({ n }) => n > desde).sort((a, b) => a.n - b.n).slice(0, LINHAS_POR_VEZ);
   }
 
   /** Recebe os eventos, reconectando sempre que a conexão cai, até a função devolvida ser chamada. */
@@ -197,7 +223,7 @@ export class ClienteDoAgente {
   }
 
   /** Lança se a resposta não chegar inteira no prazo, ou se passar do limite. */
-  private baixar(caminho: string, limite: number, desistir?: AbortSignal): Promise<{ status: number; corpo: string }> {
+  private baixar(caminho: string, limite: number, desistir?: AbortSignal): Promise<{ status: number; corpo: Buffer }> {
     const prazo = AbortSignal.timeout(this.prazos.respostaMs);
     return new Promise((resolver, rejeitar) => {
       const falhou = () => rejeitar(new Error('O serviço do agente não respondeu.'));
@@ -214,7 +240,7 @@ export class ClienteDoAgente {
           rejeitar(new RespostaInvalida(`A resposta do serviço do agente passou de ${limite} bytes.`));
           pedido.destroy();
         });
-        resposta.on('end', () => resolver({ status: resposta.statusCode!, corpo: Buffer.concat(partes).toString() }));
+        resposta.on('end', () => resolver({ status: resposta.statusCode!, corpo: Buffer.concat(partes) }));
       });
       pedido.end();
     });

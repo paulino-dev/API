@@ -14,6 +14,8 @@ import { lerDemonstracao } from './demonstracao.js';
 import { encerrarComSinal } from './encerramento.js';
 import { conferirAcesso } from './github/acesso.js';
 import { branchExiste, enviarBranch } from './github/branch-da-sala.js';
+import { BuscaDePontos } from './pontos/busca.js';
+import { Pontos } from './pontos/pontos.js';
 import { ligarPortao } from './portao/ligacao.js';
 import { criarPortao } from './portao/portao.js';
 import { montarPreparo } from './preparo/composicao.js';
@@ -58,6 +60,7 @@ try {
   await criarPrimeiroAdministrador(usuarios, configuracao.primeiroAdministrador);
   const projetos = new Projetos(banco, cifra);
   const conhecimento = new Conhecimento(banco, projetos);
+  const pontos = new Pontos(banco, projetos);
   const clienteDoAgente = (host: string, salaId: string) =>
     new ClienteDoAgente({ host, porta: PORTA_DO_AGENTE }, tokenDoAgente(segredo, salaId));
   const portao = criarPortao({
@@ -75,6 +78,11 @@ try {
     aoMudarCodigo: (salaId) => espelho.mudou(salaId),
     aoPoderMudar: (salaId) => espelho.conferir(salaId),
     aoPoderAnotar: (salaId) => anotacoes.buscar(salaId),
+    aoPoderHaverPontos: (salaId) => buscaDePontos.buscar(salaId),
+    pontos: {
+      buscarAgora: (salaId, prazoMs) => buscaDePontos.buscarAgora(salaId, prazoMs),
+      paraAgente: (salaId) => pontos.paraAgente(salaId),
+    },
     // Chamado também quando a VM muda de endereço: o portão acompanha a sala junto com a conversa.
     conectar: (sala, { host }) => {
       conexoesDoPortao.manter(sala.id, { host, porta: PORTA_DO_AGENTE });
@@ -82,6 +90,9 @@ try {
     },
   });
   const anotacoes = new BuscaDeAnotacoes({ banco, conhecimento, cliente: (salaId) => chat.cliente(salaId) });
+  const buscaDePontos = new BuscaDePontos({
+    pontos, pastaDeDados, cliente: (salaId) => chat.cliente(salaId), aoAplicar: (salaId) => chat.avisarPontos(salaId),
+  });
   const incus = new ClienteIncus(executarProcesso);
   const entregaPara = (projetoId: string, tecnologias: Tecnologia[], commit: string, comOutrasTecnologias = false) => montarEntrega(
     { conhecimento, alterados: (de, ate) => arquivosAlterados(executarProcesso, projetoId, pastaDeDados, de, ate) },
@@ -114,8 +125,12 @@ try {
     banco, projetos, gerente, limites: configuracao.limites, pastaDeDados,
     terminarEspelho: (id, prazoMs) => espelho.terminar(id, prazoMs),
     terminarAnotacoes: (id, prazoMs) => anotacoes.terminar(id, prazoMs),
+    terminarPontos: (id, prazoMs) => buscaDePontos.terminar(id, prazoMs),
   });
-  salas.aoEncerrar((id) => anotacoes.esquecer(id));
+  salas.aoEncerrar((id) => {
+    anotacoes.esquecer(id);
+    buscaDePontos.esquecer(id);
+  });
   const preparos = new Preparos({
     banco, projetos, conhecimento, trocas, limites: configuracao.preparo,
     vm: new VmDoPreparo({
@@ -159,6 +174,7 @@ try {
     pararPrazos();
     pararTrocas();
     anotacoes.parar();
+    buscaDePontos.parar();
   };
   encerrarComSinal({ pararPrazos: pararDeRepetir, servidor, conexoes: conexoesDoPortao, portao, espelho, preparos, banco });
   await escutar(servidor, porta);

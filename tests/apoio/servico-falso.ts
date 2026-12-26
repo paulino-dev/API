@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import type { AddressInfo, Server, Socket } from 'node:net';
 import type { Evento, EventoGuardado } from '../../agente/src/protocolo.ts';
-import { criarServidorDoAgente, type ConversaDoServico } from '../../agente/src/servidor.ts';
+import { criarServidorDoAgente, type ConversaDoServico, type ExtrasDoPedido } from '../../agente/src/servidor.ts';
 import type { Endereco } from '../../src/salas/gerente.js';
 
 export const pedido = (n: number, texto = `pedido ${n}`): EventoGuardado => ({
@@ -15,12 +15,14 @@ export class ConversaFalsa implements ConversaDoServico {
   desdes: number[] = [];
   pedidos: string[] = [];
   saldos: number[] = [];
+  extras: (ExtrasDoPedido | undefined)[] = [];
   interrupcoes = 0;
   resposta: 'aceito' | 'ocupado' | 'teto' = 'aceito';
   readonly assinantes = new Set<(evento: Evento) => void>();
 
-  pedir(texto: string, saldoUsd: number) {
+  pedir(texto: string, saldoUsd: number, extras?: ExtrasDoPedido) {
     this.pedidos.push(texto);
+    this.extras.push(extras);
     this.saldos.push(saldoUsd);
     return this.resposta;
   }

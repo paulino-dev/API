@@ -104,6 +104,7 @@ export interface DependenciasDasSalas {
   pastaDeDados: string;
   prazoDaConsultaMs?: number;         // ao Incus
   terminarAnotacoes?: (id: string, prazoMs: number) => Promise<void>; // busca as últimas do agente; também nunca rejeita
+  terminarPontos?: (id: string, prazoMs: number) => Promise<void>; // o mesmo, das mudanças e dos pontos
   terminarEspelho?: (id: string, prazoMs: number) => Promise<void>; // o último envio da branch; nunca rejeita nem passa do prazo
 }
 
@@ -142,7 +143,7 @@ const PRAZO_PARA_GUARDAR_MS = 75_000;
 const MINIMO_PARA_GUARDAR_MS = 60_000; // com menos que isso não se tenta, porque a sala é destruída mesmo se não der certo
 const RESERVA_PARA_REMOVER_MS = 25_000; // a VM que estava ligando pode recusar a remoção por até 15 s
 const PRAZO_DO_ULTIMO_ENVIO_MS = 15_000; // da branch, dentro do que sobrar dos outros
-const PRAZO_DAS_ANOTACOES_MS = 5000; // ao mesmo tempo que o envio
+const PRAZO_DAS_ANOTACOES_MS = 5000; // e dos pontos; ao mesmo tempo que o envio
 const VALIDADE_DO_INICIO_MS = 2000;
 const SEM_DONO = 'sem dono';
 const ENCERRADAS_POR_VEZ = 20;
@@ -391,6 +392,7 @@ export class Salas {
     await Promise.all([
       this.d.terminarEspelho?.(id, Math.min(PRAZO_DO_ULTIMO_ENVIO_MS, sobraMs)),
       this.d.terminarAnotacoes?.(id, Math.min(PRAZO_DAS_ANOTACOES_MS, sobraMs)),
+      this.d.terminarPontos?.(id, Math.min(PRAZO_DAS_ANOTACOES_MS, sobraMs)),
     ]);
   }
 
@@ -498,6 +500,11 @@ export class Salas {
       [id, usuario.papel === 'administrador', usuario.id],
     );
     return achadas.length > 0;
+  }
+
+  /** Se foi esta pessoa que abriu a sala. O administrador também acessa as dos outros. */
+  async eDeQuemAbriu({ id: usuarioId }: Usuario, id: string): Promise<boolean> {
+    return (await this.d.banco.consultar('SELECT 1 FROM salas WHERE id = $1 AND usuario_id = $2', [id, usuarioId])).length > 0;
   }
 
   /** Onde a aplicação da sala responde, se ela estiver pronta. Pode vir da memória. Não confere o acesso. */

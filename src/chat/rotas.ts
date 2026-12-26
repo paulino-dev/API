@@ -81,7 +81,8 @@ export function rotasDoChat(d: DependenciasDasRotas, req: IncomingMessage, res: 
         if (texto === undefined) return recusar(400, 'Escreva um pedido de 1 a 8.000 caracteres.');
         const pronta = await exigirSala(true);
         if (!pronta) return;
-        const resposta = await d.chat.pedir(pronta.sala, pronta.endereco, texto);
+        const autor = (await d.salas.eDeQuemAbriu(usuario, pronta.sala.id)) ? undefined : usuario.nome;
+        const resposta = await d.chat.pedir(pronta.sala, pronta.endereco, texto, autor);
         if (resposta !== 'aceito') {
           const [status, erro] = RECUSAS[resposta];
           return recusar(status, erro);

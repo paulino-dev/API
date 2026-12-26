@@ -2,7 +2,7 @@ import type { Anotacao, AnotacaoDeProduto, AnotacaoTecnica, Tecnologia } from '.
 import type { Banco } from '../banco/banco.js';
 import { eObjeto } from '../json.js';
 import type { Projetos } from '../projetos/projetos.js';
-import { emNfc, eNumero, motivoDaRecusa } from './filtro.js';
+import { emLinhas, emUmaLinha, eNumero, motivoDaRecusa } from './filtro.js';
 import { criarCitador } from './nomes.js';
 import { lerTecnologia, medidorDe, type Proximidade } from './proximidade.js';
 
@@ -351,8 +351,6 @@ async function atualizar(banco: Banco, sobre: Sobre, id: string, valores: Record
 
 const liberar = (conteudo: Conteudo) => JSON.stringify({ conteudo, em: new Date().toISOString() });
 const naoEncontrada = () => new ErroDeConhecimento('Anotação não encontrada.', 404);
-const emUmaLinha = (texto: string) => emNfc(texto).trim().replace(/\s+/g, ' ');
-const emLinhas = (texto: string) => emNfc(texto).replace(/\r\n?/g, '\n').trim();
 
 /** Só os campos conhecidos: o que mais a anotação trouxer não é guardado. */
 function conteudoLimpo(anotacao: Anotacao): Conteudo {

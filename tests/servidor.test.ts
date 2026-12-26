@@ -1341,6 +1341,15 @@ describe('chat', () => {
     expect((await pedir(servidor, INTERROMPER, { method: 'POST' })).status).toBe(503);
   });
 
+  it('o pedido de quem não abriu a sala leva o nome de quem escreveu', async () => {
+    const { conversa, servidor } = await montar();
+    const bento = await novoCliente('bento');
+    await registrar([novaSala()], bento.id);
+    expect((await postar(servidor, '{"texto":"ajuda"}')).status).toBe(202);
+    expect((await pedir(servidor, CHAT, { method: 'POST', headers: { cookie: await novoCookie(bento.id) } }, '{"texto":"oi"}')).status).toBe(202);
+    expect(conversa.extras).toEqual([{ autor: ana.nome }, {}]);
+  });
+
   it('POST inválido, grande demais ou de outra origem não chega ao serviço', async () => {
     const { conversa, servidor } = await montar();
     for (const corpo of ['', '{', 'null', '{}', '{"texto":1}', '{"texto":" \\n"}', JSON.stringify({ texto: 'x'.repeat(8001) })]) {

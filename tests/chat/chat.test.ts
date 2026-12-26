@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Evento, EventoGuardado } from '../../agente/src/protocolo.ts';
-import { Chat } from '../../src/chat/chat.js';
+import { Chat, type DependenciasDoChat } from '../../src/chat/chat.js';
 import { ClienteDoAgente } from '../../src/chat/cliente-do-agente.js';
 import type { Endereco, Sala } from '../../src/salas/gerente.js';
 import { ContasFalsas, ConversaFalsa, pedido, subirServico, TOKEN } from '../apoio/servico-falso.js';
@@ -51,12 +51,12 @@ afterEach(async () => {
   rmSync(dados, { recursive: true, force: true });
 });
 
-function novoChat(limiteDoHistorico?: number, esperaDaReposicaoMs = 0, aoMudarCodigo?: (salaId: string) => void, aoPoderMudar?: (salaId: string) => void, aoPoderAnotar?: (salaId: string) => void) {
+function novoChat(limiteDoHistorico?: number, esperaDaReposicaoMs = 0, aoMudarCodigo?: (salaId: string) => void, aoPoderMudar?: (salaId: string) => void, aoPoderAnotar?: (salaId: string) => void, outras: Partial<DependenciasDoChat> = {}) {
   const enderecos: Endereco[] = [];
   const usos: string[] = [];
   const chat = new Chat({
     pastaDeDados: dados, contas,
-    limiteDoHistorico, esperaDaReposicaoMs, aoMudarCodigo, aoPoderMudar, aoPoderAnotar, usou: (id) => usos.push(id),
+    limiteDoHistorico, esperaDaReposicaoMs, aoMudarCodigo, aoPoderMudar, aoPoderAnotar, usou: (id) => usos.push(id), ...outras,
     conectar: (_sala, endereco) => {
       enderecos.push(endereco);
       return new ClienteDoAgente(endereco, TOKEN, { esperaInicialMs: 10, esperaMaximaMs: 40 });
@@ -99,6 +99,54 @@ describe('Chat', () => {
     await vi.waitFor(() => expect(tela.eventos).toHaveLength(2));
     expect(tela.eventos).toEqual([pedido(1), fim(2)]);
     expect(gravados()).toEqual([pedido(1), fim(2)]);
+  });
+
+  it('avisa da hora de buscar os pontos ao se ligar, a cada aviso da VM e a cada `fim` novo', async () => {
+    const buscar = vi.fn((_id: string) => { throw new Error('quebrou'); });
+    const tela = abrirTela(novoChat(undefined, 0, undefined, undefined, undefined, { aoPoderHaverPontos: buscar }).chat);
+    await vi.waitFor(() => expect(buscar.mock.calls).toEqual([[sala.id]]));
+    conversa.emitir(pedido(1), { tipo: 'pontos' });
+    await vi.waitFor(() => expect(buscar).toHaveBeenCalledTimes(2));
+    conversa.emitir(fim(2), fim(2));
+    await vi.waitFor(() => expect(tela.eventos).toHaveLength(2));
+    expect(buscar).toHaveBeenCalledTimes(3);
+  });
+
+  it('`avisarPontos` diz às telas que a lista mudou, sem gravar nada; a tela que entra depois não o recebe', async () => {
+    const { chat } = novoChat();
+    chat.avisarPontos(sala.id); // sem conversa, nada acontece
+    const tela = abrirTela(chat);
+    chat.avisarPontos(sala.id);
+    expect(tela.eventos).toEqual([{ tipo: 'pontos' }]);
+    expect(abrirTela(chat).eventos).toEqual([]);
+  });
+
+  it('o pedido leva a lista, montada depois de trazer o que faltava da VM, e quem escreveu', async () => {
+    const lista = { lista: [], proximo: 3 };
+    const passos: string[] = [];
+    const pontos = {
+      buscarAgora: vi.fn(async (id: string, prazoMs: number) => void passos.push(`buscou ${id} ${prazoMs}`)),
+      paraAgente: async (id: string) => (passos.push(`leu ${id}`), lista),
+    };
+    const { chat } = novoChat(undefined, 0, undefined, undefined, undefined, { pontos });
+    expect(await chat.pedir(sala, servico.endereco, 'oi', 'Bia')).toBe('aceito');
+    expect(passos).toEqual([`buscou ${sala.id} 5000`, `leu ${sala.id}`]);
+    expect(conversa.extras).toEqual([{ pontos: lista, autor: 'Bia' }]);
+    pontos.buscarAgora.mockRejectedValueOnce(new Error('caiu'));
+    expect(await chat.pedir(sala, servico.endereco, 'e mais')).toBe('aceito');
+    expect(conversa.extras[1]).toEqual({ pontos: lista });
+  });
+
+  it('a sala pausada ou encerrada enquanto os pontos vinham não recebe o pedido', async () => {
+    const porta = Promise.withResolvers<void>();
+    const buscarAgora = vi.fn(() => porta.promise);
+    const { chat } = novoChat(undefined, 0, undefined, undefined, undefined, { pontos: { buscarAgora, paraAgente: async () => ({ lista: [], proximo: 1 }) } });
+    const resposta = chat.pedir(sala, servico.endereco, 'oi');
+    await vi.waitFor(() => expect(buscarAgora).toHaveBeenCalled());
+    chat.pausar(sala.id);
+    porta.resolve();
+    expect(await resposta).toBe('indisponivel');
+    expect(conversa.pedidos).toEqual([]);
   });
 
   it('avisa que o código mudou a cada publicação e a cada "desfazer", só uma vez, e uma falha de quem é avisado não perde o evento', async () => {
