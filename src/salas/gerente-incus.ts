@@ -5,6 +5,7 @@ import type { EntregaDeConhecimento } from '../../agente/src/protocolo.ts';
 import { protegidos } from '../../agente/src/segredos.ts';
 import { conferirDadosFicticios, type Projeto } from '../projetos/projetos.js';
 import { comLimite } from '../com-limite.js';
+import { senhasDaDemonstracao } from '../demonstracao.js';
 import { comPastaTemporaria } from '../pasta-temporaria.js';
 import type { ApoioDaReceita, Receita } from '../receita.js';
 import { ocultarSegredos } from '../seguranca/ocultar.js';
@@ -17,7 +18,7 @@ import {
   PREPARO_DO_ENVIO,
   UNIDADE_DO_AGENTE,
 } from './agente.js';
-import { AMBIENTE_DA_APLICACAO, enviarAmbienteDaAplicacao } from './ambiente-da-aplicacao.js';
+import { AMBIENTE_DA_APLICACAO, ambienteDaMontagem, enviarAmbienteDaAplicacao, REMOCAO_DO_AMBIENTE_DA_MONTAGEM } from './ambiente-da-aplicacao.js';
 import type { CodigoObtido } from './codigo.js';
 import {
   configuracaoDaAplicacao,
@@ -78,7 +79,7 @@ const PRAZO_DAS_RECUSAS_MS = 15_000; // com a VM ligando, o Incus pode recusar a
 const INTERVALO_DA_REMOCAO_MS = 1000;
 
 const UNIDADE_DA_APLICACAO = 'api-app';
-const COM_O_AMBIENTE = { comoSala: true, pasta: PASTA_DO_PROJETO, arquivoDeAmbiente: AMBIENTE_DA_APLICACAO };
+const comOAmbiente = ({ senhas }: Montagem) => ({ comoSala: true, pasta: PASTA_DO_PROJETO, arquivoDeAmbiente: ambienteDaMontagem(senhas) });
 
 const RENOVAR_ENDERECO = 'for placa in /sys/class/net/en*; do networkctl renew "${placa##*/}"; done';
 
@@ -119,6 +120,7 @@ interface Montagem {
   instanciaCriada: boolean;
   copia: Promise<void>;
   segredos: Record<string, string>; // os de teste do projeto, por nome
+  senhas: string[]; // as de demonstração, na ordem dos usuários
 }
 
 class MontagemCancelada extends Error {}
@@ -158,6 +160,7 @@ export class GerenteIncus implements GerenteDeSalas {
       instanciaCriada: false,
       copia: Promise.resolve(),
       segredos: {},
+      senhas: [],
     };
     // Sem nenhuma espera antes: quem chamou conta com a sala já estar em `consultar`.
     this.montagens.set(id, montagem);
@@ -420,11 +423,13 @@ export class GerenteIncus implements GerenteDeSalas {
     try {
       const receita = await this.prepararReceita(montagem.projeto);
       montagem.segredos = await this.d.segredosDeTeste(montagem.projeto.id);
+      montagem.senhas = senhasDaDemonstracao(montagem.projeto.demonstracao, receita.demonstracao);
       await this.montarVm(montagem, receita);
       await this.montarCodigo(montagem, receita);
       await this.montarServicos(montagem, receita);
       const endereco = await this.montarAplicacao(montagem, receita);
       await this.montarDados(montagem, receita);
+      if (montagem.senhas.length > 0) await this.passo(montagem, () => this.incus.executarComSucesso(montagem.nome, REMOCAO_DO_AMBIENTE_DA_MONTAGEM));
       await this.montarAgente(montagem, receita, endereco);
       await this.gravar(montagem, { estado: 'pronta' });
       this.entregarAInstancia(montagem);
@@ -505,10 +510,10 @@ export class GerenteIncus implements GerenteDeSalas {
     await this.gravar(montagem, { etapa: 'servicos' });
     const inicio = this.agora();
     const limiteMs = this.d.prazoDoServicoMs ?? PRAZO_DO_SERVICO_MS;
-    await enviarAmbienteDaAplicacao(this.incus, nome, receita, montagem.segredos, (acao) => this.passo(montagem, acao));
+    await enviarAmbienteDaAplicacao(this.incus, nome, receita, montagem.segredos, montagem.senhas, (acao) => this.passo(montagem, acao));
     for (const comando of receita.servicos) {
       await this.passo(montagem, () =>
-        this.incus.executarComSucesso(nome, comando, { ...COM_O_AMBIENTE, limiteMs }),
+        this.incus.executarComSucesso(nome, comando, { ...comOAmbiente(montagem), limiteMs }),
       );
     }
     await this.gravarTempo(montagem, 'servicos', inicio);
@@ -552,7 +557,7 @@ export class GerenteIncus implements GerenteDeSalas {
         ),
       );
       await this.passo(montagem, () =>
-        this.incus.executarComSucesso(nome, comando, { ...COM_O_AMBIENTE, limiteMs: PRAZO_DOS_DADOS_MS }),
+        this.incus.executarComSucesso(nome, comando, { ...comOAmbiente(montagem), limiteMs: PRAZO_DOS_DADOS_MS }),
       );
       await this.passo(montagem, () => this.incus.executarComSucesso(nome, `rm ${SCRIPT_NA_VM}`));
     } catch (erro) {
@@ -851,8 +856,8 @@ function comEndereco({ ipv4, aplicacao, comPortao }: InstanciaDeSala, sala: Sala
 }
 
 /** Antes do resumo, que poderia deixar só um pedaço de um segredo, irreconhecível. */
-function resumirSemSegredos({ segredos }: Montagem, erro: unknown): string {
-  return resumirFalha(ocultarSegredos(erro instanceof Error ? erro.message : String(erro), protegidos(segredos)));
+function resumirSemSegredos({ segredos, senhas }: Montagem, erro: unknown): string {
+  return resumirFalha(ocultarSegredos(erro instanceof Error ? erro.message : String(erro), protegidos(segredos), senhas));
 }
 
 function avisarQueNaoVoltou(id: string, erro: unknown): void {

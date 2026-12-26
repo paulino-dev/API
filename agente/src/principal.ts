@@ -4,7 +4,7 @@
 //   API_AGENTE_TOKEN      token que a plataforma apresenta em cada chamada; sai do ambiente
 //   API_AGENTE_MODELO     modelo, como `claude-opus-5-6`
 //   API_AGENTE_RECEITA    JSON num objeto só: a parte `agente` da receita, em que só `instrucoes` é obrigatório,
-//                         mais porta e prontidao { caminho, status } da aplicação, e apoio [{ nome, porta, caminhos }]
+//                         mais porta e prontidao { caminho, status, limiteSegundos? } da aplicação, e apoio [{ nome, porta, caminhos }]
 //   API_AGENTE_SEGREDO_*  opcionais; os segredos de teste do projeto, um em cada, que também saem do ambiente
 //   API_AGENTE_DADOS      opcional; pasta do estado, das anotações, do demonstracao.json e do conhecimento.json
 //                         (padrão: /srv/agente-dados)
@@ -61,7 +61,7 @@ try {
     modelo,
     tetoAtingido: portao.tetoAtingido,
     pastaDeEstado: pastaDeDados,
-    instrucoes: montarInstrucoes(receita.instrucoes, conhecidas, Object.keys(segredos).sort()),
+    instrucoes: montarInstrucoes(receita.instrucoes, conhecidas, Object.keys(segredos).sort(), receita.apoio?.flatMap(({ caminhos = [] }) => caminhos)),
     ambiente: ambienteDoSdk(ambienteDoAgente, portao.porta),
     segredos: [token, ...protegidos(segredos)],
   });

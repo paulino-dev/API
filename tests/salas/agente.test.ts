@@ -73,7 +73,7 @@ describe('montarAmbienteDoAgente', () => {
     for (const nome of ['ASPNETCORE_URLS', 'ANTHROPIC_API_KEY', 'API_AGENTE_TETO_USD']) expect(ambiente).not.toHaveProperty(nome);
     expect(lerConfiguracao(ambiente)).toMatchObject({
       token: 'ab$1', modelo: 'claude-opus-5-6', pastaDeDados: '/srv/agente-dados',
-      receita: { ...receita.agente, porta: 5133, prontidao: { caminho: '/entrar', status: 200 } },
+      receita: { ...receita.agente, porta: 5133, prontidao: { caminho: '/entrar', status: 200, limiteSegundos: 600 } },
       ambienteDoAgente: { DOTNET_NOLOGO: '1', HOME: '/home/sala', LANG: 'C.UTF-8' },
     });
   });
@@ -83,7 +83,7 @@ it('o agente recebe os processos de apoio, e nunca o ajuste nem as senhas da dem
   const receita = { ...TELA_E_API, ajuste: AJUSTE, demonstracao: DEMONSTRACAO };
   const texto = montarAmbienteDoAgente({ token: 't', projeto: { modelo: 'm' }, receita });
   expect(lerConfiguracao(await lerComoShell(texto)).receita).toEqual({
-    ...TELA_E_API.agente, porta: 5173, prontidao: { caminho: '/', status: 200 },
+    ...TELA_E_API.agente, porta: 5173, prontidao: { caminho: '/', status: 200, limiteSegundos: 120 },
     apoio: [{ nome: 'api', porta: 3001, caminhos: ['/api', '/imagens'] }, { nome: 'fila', porta: 3002 }],
   });
   expect(texto).not.toMatch(/senha-de-mentira|diff --git/);

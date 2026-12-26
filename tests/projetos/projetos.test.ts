@@ -427,6 +427,24 @@ describe('a receita que um preparo escreveu', () => {
     expect((await guardado()).receita_aprendida).toBeNull();
   });
 
+  it('uma senha da demonstração não pode aparecer no resto dela: a mensagem diz onde está e o que usar', async () => {
+    await projetos.criar({ ...SEM_DADOS, receita: 'receitas/sem-dados.json' });
+    const usuarios = [{ perfil: 'A', usuario: 'a', senha: 'admin' }, { perfil: 'B', usuario: 'b', senha: 'Demo#"123' }];
+    const base = { ...TELA_E_API, demonstracao: { ...DEMONSTRACAO, usuarios } };
+    for (const [campo, resto] of [
+      ['servicos', { servicos: ['criar', `criar --senha 'Demo#"123'`] }], ['aquecimento', { aquecimento: ['a\nDemo#"123'] }],
+      ['variaveis', { variaveis: { X: encodeURIComponent('Demo#"123') } }], ['agente', { agente: { instrucoes: 'Entre com Demo#"123.' } }],
+      ['apoio', { apoio: [{ nome: 'api', comando: 'x Demo#"123', porta: 4000 }] }],
+    ] as const) {
+      const erro = await projetos.guardarReceita('loja', { ...base, ...resto }).then(() => expect.unreachable(), (motivo: Error) => motivo);
+      expect(erro).toMatchObject({ campo: 'receita', message: expect.stringContaining(`"${campo}"`) });
+      expect(erro.message).toContain('$DEMONSTRACAO_SENHA_2');
+      expect(erro.message).not.toContain('Demo#');
+    }
+    // "admin" é uma palavra comum: recusá-la impediria receitas boas.
+    await projetos.guardarReceita('loja', { ...base, servicos: ['criar --usuario admin --senha "$DEMONSTRACAO_SENHA_2"', 'x Demo#"1234'] });
+  });
+
   it('os dados fictícios são conferidos com a que vale', async () => {
     await projetos.criar(DADOS); // a do arquivo sabe aplicá-los
     expect(await campoRecusado(projetos.guardarReceita('loja', TELA_E_API))).toBe('dadosFicticios');

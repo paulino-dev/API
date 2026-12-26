@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { criarFiltro } from '../../agente/src/segredos.ts';
-import { ocultarSegredos } from '../../src/seguranca/ocultar.js';
+import { ocultarSegredos, senhasProcuradas } from '../../src/seguranca/ocultar.js';
 
 // O filtro da sala e o da plataforma precisam achar os mesmos.
 describe.each([
@@ -45,5 +45,19 @@ describe('ocultarSegredos', () => {
 
   it('sem valores, continua tirando o que tem forma de credencial', () => {
     expect(ocultarSegredos('https://ana:segredo@x.invalid ghp_abc123 Bearer abc sk-ant-x1')).toBe('https://***@x.invalid *** Bearer *** ***');
+  });
+});
+
+describe('as senhas da demonstração', () => {
+  it('são achadas inteiras, não como pedaço de outra palavra', () => {
+    const ocultar = (texto: string) => ocultarSegredos(texto, [], ['demo123', 'Senha@1!', '654321']);
+    expect(ocultar(`a 'demo123' b=demo123; c:demo123\ndemo123 "\\ndemo123"`)).toBe(`a '***' b=***; c:***\n*** "\\n***"`);
+    expect(ocultar('x Senha@1! y; Senha%401! z')).toBe('x ***! y; ***! z'.replaceAll('***!', '***'));
+    expect(ocultar('demo1234 meudemo123 demo123_x 6543210')).toBe('demo1234 meudemo123 demo123_x 6543210');
+  });
+
+  it.each(['admin', 'senha', 'postgres', 'a1', 'demo1', 'password', 'development'])('"%s", curta ou comum, não é procurada', (senha) => {
+    expect(senhasProcuradas([senha])).toEqual([]);
+    expect(ocultarSegredos(`o ${senha} falhou`, [], [senha])).toBe(`o ${senha} falhou`);
   });
 });

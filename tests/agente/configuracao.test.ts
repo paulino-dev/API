@@ -16,7 +16,7 @@ describe('configuração do serviço', () => {
     const ambiente = completo();
     expect(lerConfiguracao(ambiente)).toEqual({
       token: 'token-segredo', modelo: 'modelo-x', pastaDeDados: '/srv/agente-dados',
-      receita: { ...RECEITA, prontidao: { caminho: '/conta/entrar', status: 200 } },
+      receita: RECEITA,
       ambienteDoAgente: { PATH: '/bin', HOME: '/home/sala', LANG: 'C.UTF-8', DOTNET_NOLOGO: '1' },
       segredos: {},
     });
@@ -27,10 +27,12 @@ describe('configuração do serviço', () => {
   it('aceita a receita sem compilação, banco nem sinais, e com processos de apoio', () => {
     const { compilar: _c, reiniciarQuando: _r, desfazerBanco: _d, sinais: _s, ...minima } = RECEITA;
     const ler = (receita: object) => lerConfiguracao({ ...completo(), API_AGENTE_RECEITA: JSON.stringify(receita) }).receita;
-    const prontidao = { caminho: '/conta/entrar', status: 200 };
+    const { prontidao } = RECEITA;
     expect(ler(minima)).toEqual({ instrucoes: 'Siga.', porta: 5133, prontidao });
     const apoio = [{ nome: 'api', porta: 3001, caminhos: ['/api'] }, { nome: 'fila', porta: 3002 }];
-    expect(ler({ ...RECEITA, apoio })).toEqual({ ...RECEITA, prontidao, apoio });
+    expect(ler({ ...RECEITA, apoio })).toEqual({ ...RECEITA, apoio });
+    // Uma plataforma de antes não manda o limite.
+    expect(ler({ ...minima, prontidao: { caminho: '/', status: 200 } }).prontidao).toEqual({ caminho: '/', status: 200 });
     // O nome entra num comando.
     for (const ruim of [[{ nome: 'a; b', porta: 1 }], [{ nome: 'a' }], 'x']) expect(() => ler({ ...RECEITA, apoio: ruim })).toThrow('API_AGENTE_RECEITA');
   });

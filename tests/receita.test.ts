@@ -147,7 +147,7 @@ describe('lerReceita', () => {
   it('sem compilação, banco nem recarga automática, a parte do agente só tem as instruções', () => {
     expect(lerReceita({ dados: SEM_RECARGA })).toEqual(SEM_RECARGA);
     // Sem os sinais, toda publicação reinicia: não há o que escolher.
-    expect(lerReceita({ dados: { ...SEM_RECARGA, agente: { ...SEM_RECARGA.agente, reiniciarQuando: '(' } } })).toEqual(SEM_RECARGA);
+    recusa({ ...receita, agente: { ...receita.agente, sinais: undefined } }, 'agente.reiniciarQuando');
     recusa({ ...receita, agente: { ...receita.agente, sinais: null } }, 'agente.sinais');
   });
 
@@ -331,10 +331,40 @@ describe('a receita que veio de um agente', () => {
     recusar({ ...TELA_E_API, prontidao: { ...TELA_E_API.prontidao, caminho } }, 'prontidao.caminho');
   });
 
-  it('recusa textos com caractere nulo, ou longos demais, e uma espera de mais de uma hora', () => {
+  it('recusa textos com caractere nulo, ou longos demais, e uma espera de mais de 15 minutos', () => {
     recusar({ ...TELA_E_API, comando: 'a\0b' }, 'comando');
     recusar({ ...TELA_E_API, servicos: ['x'.repeat(10_001)] }, 'servicos');
     recusar({ ...TELA_E_API, variaveis: { A: 'a\0' } }, 'variaveis.A');
-    recusar({ ...TELA_E_API, prontidao: { ...TELA_E_API.prontidao, limiteSegundos: 3601 } }, 'prontidao.limiteSegundos');
+    recusar({ ...TELA_E_API, prontidao: { ...TELA_E_API.prontidao, limiteSegundos: 901 } }, 'prontidao.limiteSegundos', /900/);
+  });
+
+  it('limita quantos comandos, variáveis e usuários há, e o tamanho deles e do todo', () => {
+    const cheia = {
+      ...TELA_E_API, preparo: Array(50).fill('a'), servicos: Array(50).fill('a'), aquecimento: Array(50).fill('a'),
+      variaveis: Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`V${i}`, 'a'])),
+      demonstracao: { ...DEMONSTRACAO, usuarios: Array(100).fill(DEMONSTRACAO.usuarios[0]) },
+    };
+    expect(lerReceita({ dados: cheia })).toEqual(cheia);
+    for (const campo of ['preparo', 'servicos', 'aquecimento']) recusar({ ...cheia, [campo]: Array(51).fill('a') }, campo, /50/);
+    recusar({ ...cheia, variaveis: { ...cheia.variaveis, MAIS: 'a' } }, 'variaveis', /100/);
+    const comUsuarios = (usuarios: object[]) => ({ ...cheia, demonstracao: { ...DEMONSTRACAO, usuarios } });
+    const [usuario] = DEMONSTRACAO.usuarios;
+    recusar(comUsuarios(Array(101).fill(usuario)), 'demonstracao.usuarios');
+    for (const campo of ['perfil', 'usuario', 'senha']) {
+      recusar(comUsuarios([{ ...usuario, [campo]: 'x'.repeat(1001) }]), `demonstracao.usuarios[0].${campo}`);
+    }
+    recusar(comUsuarios([{ ...usuario, senha: 'a\0' }]), 'demonstracao.usuarios[0].senha');
+    recusar({ ...cheia, demonstracao: { ...DEMONSTRACAO, entrar: { ...DEMONSTRACAO.entrar, botao: 'x'.repeat(1001) } } }, 'demonstracao.entrar.botao');
+    expect(() => lerReceita({ dados: { ...cheia, preparo: Array(50).fill('x'.repeat(10_000)), servicos: Array(5).fill('x'.repeat(10_000)) } }))
+      .toThrow('A receita passa de 500 KB.');
+  });
+
+  it('recusa a variável que o shell não deixa mudar, ou que é da plataforma, e o valor que o systemd ignoraria', () => {
+    for (const nome of ['UID', 'EUID', 'PPID', 'SHELLOPTS', 'BASHOPTS', 'BASH_VERSINFO', 'COMMIT_ANTERIOR', 'DEMONSTRACAO_SENHA_1']) {
+      recusar({ ...TELA_E_API, variaveis: { [nome]: 'x' } }, `variaveis.${nome}`, /outro nome/);
+    }
+    for (const valor of ['a\nb', 'a\rb', 'a\u0007']) recusar({ ...TELA_E_API, variaveis: { A: valor } }, 'variaveis.A');
+    const variaveis = { PATH: '/opt/x/bin:/usr/bin', NODE_OPTIONS: '--max-old-space-size=512', HOME: '/home/sala', A: 'com\ttabulação', MEU_UID: '1' };
+    expect(lerReceita({ dados: { ...TELA_E_API, variaveis } }).variaveis).toEqual(variaveis);
   });
 });

@@ -9,7 +9,7 @@ export interface ReceitaDoAgente {
   reiniciarQuando?: string; // com os sinais; sem eles, toda publicação reinicia
   sinais?: { percebida: string; aplicada: string; caiu: string };
   porta: number;
-  prontidao: { caminho: string; status: number };
+  prontidao: { caminho: string; status: number; limiteSegundos?: number }; // uma plataforma de antes não manda o limite
   apoio?: ApoioDoAgente[]; // os outros processos da aplicação
 }
 
@@ -69,7 +69,10 @@ function lerReceita(json: string): ReceitaDoAgente {
         reiniciarQuando: expressao(receita.reiniciarQuando), sinais: lerSinais(receita.sinais as Record<string, unknown>),
       }),
       porta: inteiro(receita.porta),
-      prontidao: { caminho: texto(prontidao.caminho), status: inteiro(prontidao.status) },
+      prontidao: {
+        caminho: texto(prontidao.caminho), status: inteiro(prontidao.status),
+        ...(prontidao.limiteSegundos !== undefined && { limiteSegundos: inteiro(prontidao.limiteSegundos) }),
+      },
       ...(receita.apoio !== undefined && { apoio: lerApoio(receita.apoio) }),
     };
   } catch {

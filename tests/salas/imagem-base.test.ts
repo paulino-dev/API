@@ -152,6 +152,22 @@ describe('imagem base', () => {
     expect(enviados).toEqual([montarAmbienteDaAplicacao(receita, { SENHA: 'senha-inventada' })]);
   });
 
+  it('as senhas da demonstração chegam só ao aquecimento, por outro arquivo, que também não fica', async () => {
+    const enviados: Record<string, string> = {};
+    const comandos: string[] = [];
+    const cliente = new ClienteIncus(async (_programa, argumentos) => {
+      if (argumentos[0] === 'file') enviados[argumentos[3]!] = argumentos[3]!.includes('ambiente') ? readFileSync(argumentos[2]!, 'utf8') : '';
+      comandos.push(argumentos.at(-1)!);
+      return argumentos[0] === 'query' ? semInstancias : sucesso;
+    });
+    await construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente, undefined, {}, ['Senha#1', 'outra']);
+    expect(enviados['api-base-x/srv/envio-do-ambiente/api-montagem.env']).toMatch(/DEMONSTRACAO_SENHA_1="Senha#1"\nDEMONSTRACAO_SENHA_2="outra"\n$/);
+    expect(enviados['api-base-x/srv/envio-do-ambiente/api-app.env']).not.toContain('Senha#1');
+    expect(comandos).toContain('set -a; . /etc/api-montagem.env || exit 1; set +a\ncompilar');
+    expect(comandos).toContain('rm -f /etc/api-app.env /etc/api-montagem.env');
+    expect(comandos.join('\n')).not.toContain('Senha#1');
+  });
+
   it('remove antes a imagem base que já existe', async () => {
     const { cliente, chamadas } = executorFalso(comImagemAnterior, sucesso);
     await construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente);
@@ -274,6 +290,16 @@ describe('imagem base', () => {
 });
 
 describe('PREPARO_COMUM', () => {
+  it('o Node baixado é conferido com a soma que está no código', async () => {
+    const [bin, conteudo] = [join(pasta, 'bin'), join(pasta, 'x')];
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'curl'), '#!/bin/sh\nfor nome in "$@"; do :; done; echo adulterado > "${nome##*/}"\n', { mode: 0o755 });
+    const comando = PREPARO_COMUM.find((c) => c.includes('nodejs.org'))!.replaceAll('/usr/local/', `${conteudo}/`);
+    expect(comando).toContain('e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17');
+    expect((await executarProcesso('bash', ['-c', `PATH=${bin}:$PATH\n${comando}`])).codigo).not.toBe(0);
+    expect(existsSync(conteudo)).toBe(false);
+  });
+
   it('numa VM em que já rodou, não baixa nem cria nada de novo', async () => {
     const [bin, node] = [join(pasta, 'bin'), join(pasta, 'local/node/bin')];
     for (const caminho of [bin, node, join(pasta, 'etc/sudoers.d')]) mkdirSync(caminho, { recursive: true });
@@ -427,6 +453,16 @@ describe('COMANDO_DE_ATUALIZACAO, com git de verdade', () => {
 
   const patch = (arquivo: string, linha = '+x') =>
     `diff --git a/${arquivo} b/${arquivo}\nnew file mode 100644\n--- /dev/null\n+++ b/${arquivo}\n@@ -0,0 +1 @@\n${linha}\n`;
+
+  it('o ajuste que troca o destino de um atalho, sem dizer o modo, é recusado pelo resultado', async () => {
+    const { projeto, resultado } = await atualizar(async (origem) => {
+      symlinkSync('alvo', join(origem, 'atalho'));
+      await mudarECommitar(origem);
+    }, 'diff --git a/atalho b/atalho\n--- a/atalho\n+++ b/atalho\n@@ -1 +1 @@\n-alvo\n\\ No newline at end of file\n+/etc/passwd\n\\ No newline at end of file\n');
+    expect(resultado.codigo).not.toBe(0);
+    expect(resultado.erro).toContain('ajuste-muda-atalho');
+    expect(readFileSync(join(projeto, 'mudado.txt'), 'utf8')).toBe('antes');
+  });
 
   it.each([
     ['para outro conteúdo', AJUSTE.replace('-80', '-81'), 'porta.txt'],

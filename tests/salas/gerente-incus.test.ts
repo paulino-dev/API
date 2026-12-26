@@ -1042,6 +1042,50 @@ describe('GerenteIncus: processos de apoio, ajuste e demonstração da receita',
     expect(motivoDaFalha).not.toContain('commit-tree');
   });
 
+  it('os comandos da montagem recebem as senhas da demonstração por arquivo, e a aplicação não', async () => {
+    const demonstracao = { ...DEMONSTRACAO, usuarios: [{ perfil: 'A', usuario: 'a', senha: 'Senha#1' }, { perfil: 'B', usuario: 'b', senha: 'admin' }] };
+    const [script, doProjeto] = [join(pasta, 'dados.sql'), join(pasta, 'demonstracao.json')];
+    writeFileSync(script, 'select 1;');
+    writeFileSync(doProjeto, JSON.stringify(demonstracao));
+    for (const [id, daReceita, projeto] of [['00000001', { demonstracao }, {}], ['00000002', {}, { demonstracao: doProjeto }]] as const) {
+      const { criar, terminar, chamadas, enviados } = montar({ receita: { ...daReceita, aplicarDados: 'aplicar' }, projeto: { ...projeto, dadosFicticios: script } });
+      await criar(id);
+      expect((await terminar(id)).estado).toBe('pronta');
+      const conteudo = (nome: string) => enviados.find(({ destino }) => destino === `/srv/envio-do-ambiente/${nome}`)?.conteudo;
+      expect(conteudo('api-montagem.env')).toBe(`${conteudo('api-app.env')}DEMONSTRACAO_SENHA_1="Senha#1"\nDEMONSTRACAO_SENHA_2="admin"\n`);
+      const comandos = chamadas.map((c) => c.at(-1)!);
+      for (const comando of ['docker compose up -d', 'esperar-banco', 'aplicar']) {
+        expect(comandos).toContain(`set -a; . /etc/api-montagem.env || exit 1; set +a\n${comando}`);
+      }
+      expect(comandos).toContain(SUBIR); // com o arquivo da aplicação
+      expect(comandos.indexOf('rm -f /etc/api-montagem.env')).toBeGreaterThan(comandos.findIndex((c) => c.endsWith('\naplicar')));
+      expect(comandos.indexOf('rm -f /etc/api-montagem.env')).toBeLessThan(comandos.indexOf(INICIAR_AGENTE));
+      expect(JSON.stringify(chamadas)).not.toContain('Senha#1');
+    }
+  });
+
+  it('as senhas da demonstração não aparecem no motivo da falha', async () => {
+    const { criar, terminar } = montar({
+      receita: { demonstracao: DEMONSTRACAO },
+      interceptar: (a) => (a.at(-1)!.endsWith('esperar-banco') ? falha('login recusado: senha-de-mentira-1') : undefined),
+    });
+    await criar(ID);
+    const { motivoDaFalha } = await terminar(ID);
+    expect(motivoDaFalha).toContain('login recusado: ***');
+  });
+
+  it('o arquivo de demonstração que não pode ser lido não impede a sala', async () => {
+    const aviso = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const arquivo = join(pasta, 'demonstracao.json');
+    writeFileSync(arquivo, '{"senha-inventada');
+    const { criar, terminar } = montar({ projeto: { demonstracao: arquivo } });
+    await criar(ID);
+    expect((await terminar(ID)).estado).toBe('pronta');
+    expect(aviso.mock.calls.flat().join(' ')).toMatch(/demonstração/);
+    expect(aviso.mock.calls.flat().join(' ')).not.toContain('senha-inventada');
+    aviso.mockRestore();
+  });
+
   it('a demonstração da receita vai num arquivo só do dono; a do projeto vale mais', async () => {
     const doProjeto = join(pasta, 'demonstracao.json');
     writeFileSync(doProjeto, '{"do":"projeto"}');

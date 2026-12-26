@@ -2,7 +2,7 @@ import { chmod, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { comPastaTemporaria } from '../pasta-temporaria.js';
 import type { Receita } from '../receita.js';
-import { AMBIENTE_DA_APLICACAO, enviarAmbienteDaAplicacao } from './ambiente-da-aplicacao.js';
+import { AMBIENTE_DA_APLICACAO, ambienteDaMontagem, enviarAmbienteDaAplicacao } from './ambiente-da-aplicacao.js';
 import { PACOTE_DO_AGENTE, PASTA_DE_DADOS_DO_AGENTE, PASTA_DO_AGENTE, PASTA_DO_NODE, PASTA_DOS_NAVEGADORES } from './agente.js';
 import type { CodigoObtido } from './codigo.js';
 import { ErroDoIncus, USUARIO_DA_SALA, type ClienteIncus, type InstanciaIncus } from './incus.js';
@@ -27,6 +27,8 @@ export function comandoDeExtracao(destino: string, dono: string): string {
 
 const AJUSTE_NA_VM = '/srv/ajuste.patch';
 const NAO_SE_APLICA = 'ajuste-nao-se-aplica';
+const MUDA_ATALHO = 'ajuste-muda-atalho';
+const SO_ARQUIVOS_COMUNS = '^$|^:(000000|100644|100755) (000000|100644|100755) ';
 
 // Se o ajuste da receita veio, cria sobre `$commit` um commit com ele, e deixa em `$inicio` o commit em que a sala começa.
 // Num índice à parte, o ajuste entra inteiro ou não entra, e o git recusa o que sairia do projeto, por `../` ou por um
@@ -39,6 +41,9 @@ const CRIAR_AJUSTE = [
   '  git read-tree "$commit"',
   `  git apply --cached --whitespace=nowarn ${AJUSTE_NA_VM} || { echo ${NAO_SE_APLICA} >&2; exit 1; }`,
   '  arvore=$(git write-tree)',
+  // O patch nem sempre diz o modo do que muda, e o de um atalho só aparece aqui.
+  '  mudou=$(git diff-tree -r --raw "$commit" "$arvore")',
+  `  if printf '%s\\n' "$mudou" | grep -qvE '${SO_ARQUIVOS_COMUNS}'; then echo ${MUDA_ATALHO} >&2; exit 1; fi`,
   '  inicio=$(git -c user.name=sala -c user.email=sala@sala.invalid commit-tree "$arvore" -p "$commit" -m "Ajuste para rodar na sala")',
   '  rm -f "$GIT_INDEX_FILE"',
   '  unset GIT_INDEX_FILE',
@@ -73,6 +78,9 @@ export const REMOCAO_COM_O_AJUSTE = `${REMOCAO_DA_CHEGADA} ${AJUSTE_NA_VM}`;
 /** O erro do git sozinho não diz a quem abre a sala o que fazer. */
 export function explicarAjuste(erro: unknown): unknown {
   const detalhe = erro instanceof ErroDoIncus ? erro.resultado.erro : undefined;
+  if (detalhe?.includes(MUDA_ATALHO)) {
+    return new Error('O ajuste que faz o projeto rodar na sala muda atalhos (links simbólicos) ou submódulos, o que não é aceito. Prepare o projeto de novo.');
+  }
   if (!detalhe?.includes(NAO_SE_APLICA)) return erro;
   return new Error(
     'O ajuste que faz o projeto rodar na sala não se aplica mais ao código do repositório, que mudou. Prepare o projeto de novo.\n' +
@@ -111,6 +119,8 @@ const REGISTRO_EM_MEMORIA =
   '> /etc/systemd/journald.conf.d/sala.conf';
 
 const VERSAO_DO_NODE = 'v24.24.0';
+// Do SHASUMS256.txt da versão, em nodejs.org/dist. Muda com ela.
+const SOMA_DO_NODE = 'e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17';
 const REGRA_DO_REINICIO = 'sala ALL=(root) NOPASSWD: /usr/bin/systemctl restart api-app';
 
 /**
@@ -123,7 +133,7 @@ export const PREPARO_COMUM = [
   // Fora do PATH: se o projeto usa Node, a versão é ele quem escolhe.
   `[ "$(${PASTA_DO_NODE}/bin/node --version 2>/dev/null)" = ${VERSAO_DO_NODE} ] || { ` +
     `nome=node-${VERSAO_DO_NODE}-linux-x64.tar.xz && origem=https://nodejs.org/dist/${VERSAO_DO_NODE} && pasta=$(mktemp -d) && cd "$pasta" && ` +
-    'curl -fsSLO "$origem/$nome" && curl -fsSLO "$origem/SHASUMS256.txt" && grep " $nome$" SHASUMS256.txt | sha256sum -c - && ' +
+    `curl -fsSLO "$origem/$nome" && echo "${SOMA_DO_NODE}  $nome" | sha256sum -c - && ` +
     `rm -rf ${PASTA_DO_NODE} && mkdir -p ${PASTA_DO_NODE} && tar -xJf "$nome" -C ${PASTA_DO_NODE} --strip-components=1 && cd / && rm -rf "$pasta"; }`,
   `usermod -aG systemd-journal ${USUARIO_DA_SALA.nome}`, // o agente lê o registro da aplicação
   `regra=$(mktemp) && echo '${REGRA_DO_REINICIO}' > "$regra" && visudo -cf "$regra" && ` +
@@ -154,6 +164,7 @@ export async function construirImagemBase(
   empacotarAgente: (destino: string) => Promise<void>,
   aoAvancar: (mensagem: string) => void = () => {},
   segredos: Record<string, string> = {}, // os de teste, para o aquecimento
+  senhas: string[] = [], // as de demonstração, também para ele
 ): Promise<void> {
   const nome = nomeDaImagemBase(projetoId);
 
@@ -176,7 +187,7 @@ export async function construirImagemBase(
     await incus.executarComSucesso(nome, comando);
   }
 
-  await prepararCodigo(incus, nome, receita, obterCodigo, aoAvancar, segredos);
+  await prepararCodigo(incus, nome, receita, obterCodigo, aoAvancar, segredos, senhas);
   await prepararAgente(incus, nome, empacotarAgente, aoAvancar);
 
   aoAvancar('configurando o registro da VM');
@@ -198,6 +209,7 @@ async function prepararCodigo(
   obterCodigo: () => Promise<CodigoObtido>,
   aoAvancar: (mensagem: string) => void,
   segredos: Record<string, string>,
+  senhas: string[],
 ): Promise<void> {
   const { nome: usuario } = USUARIO_DA_SALA;
   const comoSala = { comoSala: true, pasta: PASTA_DO_PROJETO };
@@ -229,12 +241,12 @@ async function prepararCodigo(
   );
   if (receita.aquecimento.length === 0) return;
   aoAvancar('enviando o ambiente da aplicação');
-  await enviarAmbienteDaAplicacao(incus, nome, receita, segredos);
+  await enviarAmbienteDaAplicacao(incus, nome, receita, segredos, senhas);
   for (const [indice, comando] of receita.aquecimento.entries()) {
     aoAvancar(`aquecendo ${indice + 1} de ${receita.aquecimento.length}`);
-    await incus.executarComSucesso(nome, comando, { ...comoSala, arquivoDeAmbiente: AMBIENTE_DA_APLICACAO });
+    await incus.executarComSucesso(nome, comando, { ...comoSala, arquivoDeAmbiente: ambienteDaMontagem(senhas) });
   }
-  await incus.executarComSucesso(nome, `rm -f ${AMBIENTE_DA_APLICACAO}`); // cada sala recebe o dela
+  await incus.executarComSucesso(nome, `rm -f ${[...new Set([AMBIENTE_DA_APLICACAO, ambienteDaMontagem(senhas)])].join(' ')}`); // cada sala recebe o dela
 }
 
 // O serviço e o navegador dele são do root: `sala` lê e executa, mas não muda.

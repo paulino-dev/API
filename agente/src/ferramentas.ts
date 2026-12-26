@@ -11,8 +11,9 @@ import type { AmbienteDaPublicacao, Publicador, ResultadoDaPublicacao, Resultado
 export type Aviso = Atividade | 'publicada' | 'desfeita' | { entrar: string };
 
 const LIMITE_DO_REGISTRO_MS = 15_000;
-// Uma publicação que volta atrás compila, mexe no banco e reinicia mais de uma vez.
-const LIMITE_DA_FERRAMENTA_MS = 30 * 60_000;
+// Uma publicação que volta atrás compila, mexe no banco e espera a aplicação subir duas vezes. Com o maior prazo que a
+// plataforma aceita na receita, 900 s, são uns 43 minutos, e o resto é folga para o git.
+const LIMITE_DA_FERRAMENTA_MS = 60 * 60_000;
 
 const texto = (text: string, isError = false) => ({ content: [{ type: 'text' as const, text }], isError });
 const mensagemDe = (erro: unknown) => (erro instanceof Error ? erro.message : String(erro));

@@ -235,6 +235,19 @@ describe('receita sem sinais', () => {
     expect(segundo()).toBe(5);
   });
 
+  it('a aplicação lenta tem o prazo da receita, e o de 120 s é o mínimo', async () => {
+    responde = (s) => s >= 400;
+    expect(await criar({}, { prontidao: { limiteSegundos: 600 } }).reiniciar('c')).toBe(true);
+    expect(segundo()).toBeGreaterThan(400);
+    responde = () => false;
+    for (const [limiteSegundos, fim] of [[600, 600], [30, 120], [undefined, 120]] as const) {
+      const antes = segundo();
+      expect(await criar({}, { prontidao: { limiteSegundos } }).reiniciar('c')).toBe(false);
+      expect(segundo() - antes).toBeGreaterThanOrEqual(fim);
+      expect(segundo() - antes).toBeLessThan(fim + 5);
+    }
+  });
+
   it('se nunca responde, falha no prazo do reinício', async () => {
     responde = () => false;
     expect(await criar({}, {}).reiniciar('c')).toBe(false);
@@ -246,4 +259,10 @@ it('com processos de apoio, os sinais valem para o registro de todos', async () 
   registro = [{ em: 1, linha: MUDOU }, { em: 3, linha: APLICOU }];
   expect(await criar({}, { ...receita, apoio: [{ nome: 'api' }] }).mudancaChegou(COMECO, 'c')).toBe(true);
   expect(comandos.filter((comando) => comando.startsWith('journalctl')).every((comando) => comando.includes('-u api-app -u api-app-api '))).toBe(true);
+});
+
+it('de uma linha enorme do registro, só o começo é comparado com os sinais', async () => {
+  registro = [{ em: 1, linha: MUDOU }, { em: 2, linha: `${'x'.repeat(5000)}${APLICOU}` }, { em: 4, linha: `${APLICOU}${'x'.repeat(5000)}` }];
+  expect(await criar().mudancaChegou(COMECO, 'c')).toBe(true);
+  expect(segundo()).toBeGreaterThanOrEqual(7); // conta a partir dos 4 s
 });

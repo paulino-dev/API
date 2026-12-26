@@ -20,3 +20,8 @@ it('explicam o aviso de que o pedido anterior não terminou, que a pessoa não v
   expect(linha).toMatch(/confira/i);
   expect(linha).toMatch(/não (o )?(cite|mencione)/i);
 });
+
+it('com caminhos em processos de apoio, avisa que a captura pode mostrar menos que a tela do cliente', () => {
+  expect(montarInstrucoes('x', [], [], ['/api', '/imagens'])).toMatch(/capturar_tela.*WebSocket.*`\/api`, `\/imagens`/);
+  expect(montarInstrucoes('x')).not.toContain('WebSocket');
+});

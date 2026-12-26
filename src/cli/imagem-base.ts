@@ -2,6 +2,7 @@ import { protegidos } from '../../agente/src/segredos.ts';
 import { abrirBanco } from '../banco/banco.js';
 import { executarProcesso } from '../comando.js';
 import { carregarConfiguracao } from '../config.js';
+import { senhasDaDemonstracao } from '../demonstracao.js';
 import { Projetos } from '../projetos/projetos.js';
 import { empacotarAgente } from '../salas/agente.js';
 import { obterCodigo } from '../salas/codigo.js';
@@ -42,9 +43,11 @@ async function obterProjeto(id: string | undefined) {
 }
 
 let aEsconder: string[] = [];
+let senhas: string[] = [];
 try {
   const { projeto, receita, chaves, segredos, pastaDeDados } = await obterProjeto(process.argv[2]);
   aEsconder = protegidos(segredos);
+  senhas = senhasDaDemonstracao(projeto.demonstracao, receita.demonstracao);
   await construirImagemBase(
     new ClienteIncus(executarProcesso),
     projeto.id,
@@ -53,8 +56,9 @@ try {
     (destino) => empacotarAgente(executarProcesso, destino),
     (mensagem) => console.log(`[${tempoDecorrido()}] ${mensagem}`),
     segredos,
+    senhas,
   );
 } catch (erro) {
-  console.error(ocultarSegredos(erro instanceof Error ? erro.message : String(erro), aEsconder));
+  console.error(ocultarSegredos(erro instanceof Error ? erro.message : String(erro), aEsconder, senhas));
   process.exitCode = 1;
 }

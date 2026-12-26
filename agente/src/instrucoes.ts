@@ -50,9 +50,16 @@ Outros agentes vão trabalhar neste projeto depois de você. Ao aprender algo qu
 - Anote sempre antes da resposta final. Ela é a última coisa que você escreve: o cliente só recebe o último texto, e uma anotação depois dela a deixaria para trás.
 - Não conte ao cliente que anotou ou consultou algo, nem cite estas ferramentas e as anotações.`;
 
-/** As do projeto vêm no fim, onde completam as gerais. */
-export function montarInstrucoes(especificas: string, conhecidas: Conhecida[] = [], segredos: string[] = []): string {
-  return [GERAIS, descreverConhecimento(conhecidas), descreverSegredos(segredos), `# Deste projeto\n\n${especificas.trim()}`].filter(Boolean).join('\n\n');
+/** As do projeto vêm no fim, onde completam as gerais. `caminhos`: os dos processos de apoio. */
+export function montarInstrucoes(especificas: string, conhecidas: Conhecida[] = [], segredos: string[] = [], caminhos: string[] = []): string {
+  return [GERAIS, descreverConhecimento(conhecidas), descreverSegredos(segredos), descreverCaptura(caminhos), `# Deste projeto\n\n${especificas.trim()}`].filter(Boolean).join('\n\n');
+}
+
+function descreverCaptura(caminhos: string[]): string {
+  if (caminhos.length === 0) return '';
+  return `# Captura de tela
+
+Em \`capturar_tela\`, conexões WebSocket para estes caminhos não funcionam: ${caminhos.map((caminho) => `\`${caminho}\``).join(', ')}. O que depende delas pode aparecer quebrado só na captura; na tela do cliente, funciona. Não tente corrigir isso.`;
 }
 
 function descreverSegredos(nomes: string[]): string {

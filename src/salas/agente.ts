@@ -75,7 +75,7 @@ export interface DadosDoAmbiente {
 
 /** O conteúdo do EnvironmentFile. As variáveis estão descritas em agente/src/principal.ts. */
 export function montarAmbienteDoAgente({ token, projeto, receita, segredos = {} }: DadosDoAmbiente): string {
-  const { caminho, status } = receita.prontidao;
+  const { caminho, status, limiteSegundos } = receita.prontidao;
   const variaveis: Record<string, string> = {
     ...Object.fromEntries(Object.entries(receita.variaveis).filter(([nome]) => nome.startsWith('DOTNET_'))),
     PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
@@ -86,7 +86,7 @@ export function montarAmbienteDoAgente({ token, projeto, receita, segredos = {} 
     API_AGENTE_MODELO: projeto.modelo,
     API_AGENTE_DADOS: PASTA_DE_DADOS_DO_AGENTE,
     API_AGENTE_RECEITA: JSON.stringify({
-      ...receita.agente, porta: receita.porta, prontidao: { caminho, status },
+      ...receita.agente, porta: receita.porta, prontidao: { caminho, status, limiteSegundos },
       ...(receita.apoio && { apoio: receita.apoio.map(({ nome, porta, caminhos }) => ({ nome, porta, caminhos })) }),
     }),
     ...Object.fromEntries(Object.entries(segredos).map(([nome, valor]) => [`${PREFIXO_DOS_SEGREDOS}${nome}`, valor])),

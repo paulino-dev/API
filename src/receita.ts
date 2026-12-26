@@ -3,6 +3,7 @@ import type { Tecnologia } from '../agente/src/protocolo.ts';
 import { PORTA_DO_AGENTE } from '../agente/src/servidor.ts';
 import { conferirDemonstracao, type Demonstracao } from './demonstracao.js';
 import { eObjeto, lerObjetoJson } from './json.js';
+import { CARACTERE_INVALIDO, NOME_RESERVADO } from './projetos/segredos-de-teste.js';
 
 export interface ApoioDaReceita {
   nome: string;                       // entra no nome da unidade: api-app-<nome>
@@ -48,7 +49,12 @@ const LIMITE_DA_EXPRESSAO = 500;
 const LIMITE_DO_CAMINHO = 100;
 const LIMITE_DO_CAMINHO_DA_PRONTIDAO = 500;
 const LIMITE_DO_AJUSTE_EM_KB = 200;
-const LIMITE_DA_ESPERA_S = 3600;
+// Uma publicação que falha espera a aplicação subir duas vezes, e o total precisa caber no limite da ferramenta do agente
+// (LIMITE_DA_FERRAMENTA_MS, em agente/src/ferramentas.ts).
+const LIMITE_DA_ESPERA_S = 900;
+const MAXIMO_DE_COMANDOS = 50;        // em cada lista
+const MAXIMO_DE_VARIAVEIS = 100;
+const LIMITE_DA_RECEITA_EM_KB = 500;
 const PRIMEIRA_PORTA = 1024;          // abaixo dela, só o root
 
 const FORMATO_DA_VARIAVEL = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -90,13 +96,19 @@ export function lerReceita(origem: { arquivo: string } | { dados: unknown }): Re
     return valor;
   }
 
-  function lista(valor: unknown, campo: string, maximo = Infinity): unknown[] {
+  function espera(valor: unknown): number {
+    const segundos = inteiro(valor, 'prontidao.limiteSegundos', 1, Infinity);
+    if (segundos > LIMITE_DA_ESPERA_S) throw invalido('prontidao.limiteSegundos', `são até ${LIMITE_DA_ESPERA_S} segundos`);
+    return segundos;
+  }
+
+  function lista(valor: unknown, campo: string, maximo: number): unknown[] {
     if (!Array.isArray(valor)) throw invalido(campo);
     if (valor.length > maximo) throw invalido(campo, `são até ${maximo}`);
     return valor;
   }
 
-  const comandos = (valor: unknown, campo: string) => lista(valor, campo).map((item) => texto(item, campo));
+  const comandos = (valor: unknown, campo: string) => lista(valor, campo, MAXIMO_DE_COMANDOS).map((item) => texto(item, campo));
 
   function objeto(valor: unknown, campo: string): Record<string, unknown> {
     if (!eObjeto(valor)) throw invalido(campo);
@@ -121,9 +133,13 @@ export function lerReceita(origem: { arquivo: string } | { dados: unknown }): Re
 
   // Uma variável pode ser definida como texto vazio. O nome precisa servir ao shell, que também as lê.
   function variaveis(valor: unknown): Record<string, string> {
-    const pares = Object.entries(objeto(valor, 'variaveis')).map(([nome, conteudo]) => {
+    const informadas = Object.entries(objeto(valor, 'variaveis'));
+    if (informadas.length > MAXIMO_DE_VARIAVEIS) throw invalido('variaveis', `são até ${MAXIMO_DE_VARIAVEIS}`);
+    const pares = informadas.map(([nome, conteudo]) => {
       const campo = `variaveis.${nome.slice(0, 100)}`;
       if (typeof conteudo !== 'string' || !FORMATO_DA_VARIAVEL.test(nome)) throw invalido(campo);
+      if (NOME_RESERVADO.test(nome)) throw invalido(campo, 'este nome é do sistema da sala; use outro nome');
+      if (CARACTERE_INVALIDO.test(conteudo)) throw invalido(campo, 'o valor não pode ter quebra de linha nem outros caracteres de controle');
       return [nome, conteudo && texto(conteudo, campo)] as const;
     });
     return Object.fromEntries(pares);
@@ -195,7 +211,10 @@ export function lerReceita(origem: { arquivo: string } | { dados: unknown }): Re
   }
 
   function sinaisDo(agente: Record<string, unknown>): Pick<Receita['agente'], 'reiniciarQuando' | 'sinais'> {
-    if (agente.sinais === undefined) return {};
+    if (agente.sinais === undefined) {
+      if (agente.reiniciarQuando !== undefined) throw invalido('agente.reiniciarQuando', 'só vale com "agente.sinais": os dois vêm juntos');
+      return {};
+    }
     const sinais = objeto(agente.sinais, 'agente.sinais');
     return {
       reiniciarQuando: expressao(agente.reiniciarQuando, 'agente.reiniciarQuando'),
@@ -213,7 +232,7 @@ export function lerReceita(origem: { arquivo: string } | { dados: unknown }): Re
   const prontidao = objeto(campos.prontidao, 'prontidao');
   const agente = objeto(campos.agente, 'agente');
 
-  return {
+  const lida: Receita = {
     ...(campos.tecnologias !== undefined && { tecnologias: tecnologias(campos.tecnologias) }),
     imagemBase: imagem(campos.imagemBase),
     preparo: comandos(campos.preparo, 'preparo'),
@@ -224,7 +243,7 @@ export function lerReceita(origem: { arquivo: string } | { dados: unknown }): Re
     prontidao: {
       caminho: caminhoDaProntidao(prontidao.caminho),
       status: inteiro(prontidao.status, 'prontidao.status', 100, 599),
-      limiteSegundos: inteiro(prontidao.limiteSegundos, 'prontidao.limiteSegundos', 1, LIMITE_DA_ESPERA_S),
+      limiteSegundos: espera(prontidao.limiteSegundos),
     },
     ...(campos.apoio !== undefined && { apoio: apoios(campos.apoio) }),
     aquecimento: comandos(campos.aquecimento, 'aquecimento'),
@@ -240,4 +259,8 @@ export function lerReceita(origem: { arquivo: string } | { dados: unknown }): Re
       ...sinaisDo(agente),
     },
   };
+  if (Buffer.byteLength(JSON.stringify(lida)) > LIMITE_DA_RECEITA_EM_KB * 1024) {
+    throw new Error(`A receita passa de ${LIMITE_DA_RECEITA_EM_KB} KB.${arquivo === undefined ? '' : ` Arquivo da receita: ${arquivo}`}`);
+  }
+  return lida;
 }

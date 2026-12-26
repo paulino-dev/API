@@ -5,7 +5,7 @@ import type { AmbienteDaPublicacao } from './publicacao.ts';
 export interface PrazosDoAcompanhamento {
   percepcaoMs: number; // sem reinício, até o observador de arquivos notar a mudança
   desfechoMs: number; // depois de notada, até ela chegar à aplicação
-  comReinicioMs: number; // depois do reinício, até a aplicação subir
+  comReinicioMs: number; // depois do reinício, até a aplicação subir; sem sinais, vale o prazo da receita, se for maior
   acomodacaoMs: number; // por quanto tempo ela precisa responder sem falhar
   intervaloMs: number; // entre uma consulta e outra
   consultaMs: number; // limite de cada pedido à aplicação
@@ -31,6 +31,7 @@ const REINICIAR = 'sudo systemctl restart api-app';
 const LER_ESTADO = 'systemctl show -p ActiveState --value api-app';
 const LIMITE_DO_REINICIO_MS = 120_000;
 const LIMITE_DO_COMANDO_MS = 15_000;
+const LIMITE_DA_LINHA = 2000; // do que as expressões da receita leem: numa linha enorme, uma delas poderia travar o serviço
 
 /** Diz, pelo registro da aplicação e pelas respostas dela, se o código que está no projeto chegou à tela. */
 export class Acompanhamento {
@@ -40,9 +41,10 @@ export class Acompanhamento {
   private readonly sinais?: { percebida: RegExp; aplicada: RegExp; caiu: RegExp }; // sem eles, só o reinício serve
 
   constructor(ambiente: AmbienteDaPublicacao, prazos: Partial<PrazosDoAcompanhamento> = {}, relogio = RELOGIO) {
-    const { sinais } = ambiente.receita;
+    const { sinais, prontidao } = ambiente.receita;
     this.ambiente = ambiente;
     this.prazos = { ...PRAZOS, ...prazos };
+    if (!sinais) this.prazos.comReinicioMs = Math.max(this.prazos.comReinicioMs, (prontidao?.limiteSegundos ?? 0) * 1000);
     this.relogio = relogio;
     this.sinais = sinais && {
       percebida: new RegExp(sinais.percebida), aplicada: new RegExp(sinais.aplicada), caiu: new RegExp(sinais.caiu),
@@ -135,7 +137,7 @@ export class Acompanhamento {
       `${comandoDoRegistro(this.ambiente.receita.apoio)} --since @${(desde / 1000).toFixed(3)} --no-pager -o cat`,
       { pasta: this.ambiente.projeto, limiteMs: LIMITE_DO_COMANDO_MS },
     );
-    return saida.split('\n');
+    return saida.split('\n').map((linha) => linha.slice(0, LIMITE_DA_LINHA));
   }
 
   /**

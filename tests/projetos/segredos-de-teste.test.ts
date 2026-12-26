@@ -69,6 +69,7 @@ describe('segredos de teste', () => {
     ['nome que o sistema interpreta', { LD_PRELOAD: 'valor-inventado' }, /LD_PRELOAD.*sistema/],
     ['nome que muda o shell', { SHELLOPTS: 'valor-inventado' }, /SHELLOPTS.*sistema/],
     ['nome que muda todo programa em Node', { NODE_OPTIONS: 'valor-inventado' }, /NODE_OPTIONS.*sistema/],
+    ['nome das senhas de demonstração', { DEMONSTRACAO_SENHA_1: 'valor-inventado' }, /DEMONSTRACAO_SENHA_1.*sistema/],
     ['nome que o desfazer usa', { COMMIT_ANTERIOR: 'valor-inventado' }, /COMMIT_ANTERIOR.*sistema/],
     ['quebra de linha', { A: 'valor-\ninventado' }, /^A: .*quebra de linha/],
     ['caractere nulo', { A: 'valor-\0inventado' }, /^A: .*controle/],

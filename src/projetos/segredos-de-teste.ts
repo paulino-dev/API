@@ -14,26 +14,28 @@ const DO_CARREGADOR = [
   'POINTER_GUARD', 'PREFER_MAP_32BIT_EXEC', 'PRELOAD', 'PROFILE', 'PROFILE_OUTPUT', 'SHOW_AUXV', 'TRACE_LOADED_OBJECTS', 'USE_LOAD_BIAS',
   'VERBOSE', 'WARN',
 ];
+/** Nem a receita pode definir estes: os que o bash não deixa mudar, e os que a plataforma dá aos comandos. */
+const SEMPRE_RESERVADOS = 'BASHOPTS|BASH_VERSINFO|SHELLOPTS|UID|EUID|PPID|COMMIT_ANTERIOR|DEMONSTRACAO_SENHA_\\d+';
+export const NOME_RESERVADO = new RegExp(`^(?:${SEMPRE_RESERVADOS})$`);
 /**
  * Os que não seriam só da aplicação:
  * - os que o bash não deixa mudar (BASHOPTS, SHELLOPTS, UID, EUID, PPID) fariam falhar a leitura do arquivo de ambiente;
  * - os que ele mesmo preenche (RANDOM, SECONDS, PWD…) chegariam com outro valor;
  * - os que mudam como o shell lê e executa (IFS, PS4, PROMPT_COMMAND, BASH_ENV, ENV…) ou o que todo programa carrega
  *   (PATH, HOME, LD_PRELOAD, NODE_OPTIONS…) quebrariam os comandos da receita;
- * - COMMIT_ANTERIOR é dado pela plataforma a `desfazerBanco`.
+ * - COMMIT_ANTERIOR e DEMONSTRACAO_SENHA_1, _2… são dados pela plataforma aos comandos da receita.
  */
 const NOMES_DO_SISTEMA = new RegExp(`^(?:${[
-  'BASH.*', 'SHELLOPTS', 'UID', 'EUID', 'PPID',
+  'BASH.*', SEMPRE_RESERVADOS,
   'COMP_(?:CWORD|KEY|LINE|POINT|TYPE|WORDBREAKS|WORDS)', 'DIRSTACK', 'EPOCH(?:REALTIME|SECONDS)', 'FUNCNAME', 'GROUPS', 'HISTCMD', 'LINENO', 'MAPFILE', 'OLDPWD', 'OPTARG', 'OPTIND', 'PIPESTATUS', 'PWD',
   'RANDOM', 'REPLY', 'SECONDS', 'SHLVL', 'SRANDOM', '_+',
   'CDPATH', 'ENV', 'GLOBIGNORE', 'IFS', 'POSIXLY_CORRECT', 'PROMPT_COMMAND', 'PS[0-4]', 'TMOUT',
   'HOME', `LD_(?:${DO_CARREGADOR.join('|')})`, 'LOGNAME', 'NODE_OPTIONS', 'PATH', 'SHELL', 'USER',
-  'COMMIT_ANTERIOR',
 ].join('|')})$`);
 const MAXIMO = 20;
 const MAXIMO_DE_ANTIGOS = 50;
 const LIMITE_DO_VALOR_EM_BYTES = 4096;
-const INVALIDO = /(?!\t)\p{Cc}|\p{Cs}/u; // o systemd ignoraria a variável
+export const CARACTERE_INVALIDO = /(?!\t)\p{Cc}|\p{Cs}/u; // o systemd ignoraria a variável
 const JA_REMOVIDO = 'um valor já removido';
 
 /** `antigos`: os valores trocados ou removidos, que as salas abertas ainda podem ter. Só servem para procurar no que sai delas. */
@@ -117,7 +119,7 @@ export function tentarDecifrar(cifra: Cifra, cifrado: string): string | undefine
 function exigirValor(nome: string, valor: unknown): string {
   if (typeof valor !== 'string') throw recusa(`${nome}: o valor precisa ser um texto.`);
   if (Buffer.byteLength(valor) > LIMITE_DO_VALOR_EM_BYTES) throw recusa(`${nome}: o valor passa de 4 KB.`);
-  if (INVALIDO.test(valor)) throw recusa(`${nome}: o valor não pode ter quebra de linha nem outros caracteres de controle.`);
+  if (CARACTERE_INVALIDO.test(valor)) throw recusa(`${nome}: o valor não pode ter quebra de linha nem outros caracteres de controle.`);
   return valor;
 }
 

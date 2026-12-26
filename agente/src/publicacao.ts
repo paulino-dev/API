@@ -11,6 +11,7 @@ export interface AmbienteDaPublicacao {
     // Sem estes dois, toda publicação reinicia a aplicação.
     reiniciarQuando?: string;
     sinais?: { percebida: string; aplicada: string; caiu: string }; // expressões sobre as linhas do registro
+    prontidao?: { limiteSegundos?: number }; // quanto a aplicação pode levar para subir
     apoio?: { nome: string }[]; // os outros processos, que reiniciam com a aplicação
   };
   segredos?: Record<string, string>; // os de teste, por nome: chegam só aos comandos da receita
@@ -38,6 +39,7 @@ const LIMITE_DA_COMPILACAO_MS = 180_000;
 const LIMITE_DO_BANCO_MS = 180_000; // também compila
 const LIMITE_DO_REGISTRO_MS = 15_000;
 const LINHAS_DE_ERRO = 20;
+const LIMITE_DO_CAMINHO = 2000; // do que a expressão da receita lê
 const TAMANHO_DO_RESUMO = 200;
 
 /** `falhou`: tudo está como antes, e a aplicação responde. `fora-do-ar`: ela não responde. */
@@ -209,7 +211,7 @@ export class Publicador {
     if (!reiniciarQuando) return true;
     // `-z` não escapa acentos; sem `--no-renames`, a origem de um arquivo movido não apareceria.
     const caminhos = await this.git(this.ambiente.projeto, `diff --name-only --no-renames -z ${de} ${ate}`);
-    return caminhos.split('\0').some((caminho) => caminho && reiniciarQuando.test(caminho));
+    return caminhos.split('\0').some((caminho) => caminho.length > LIMITE_DO_CAMINHO || (caminho && reiniciarQuando.test(caminho)));
   }
 
   private async descartar(): Promise<void> {

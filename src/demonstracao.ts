@@ -7,6 +7,9 @@ export interface Demonstracao {
   usuarios: { perfil: string; usuario: string; senha: string }[];
 }
 
+const MAXIMO_DE_USUARIOS = 100;
+const LIMITE_DO_TEXTO = 1000;
+
 // O arquivo tem senhas: as mensagens citam o campo, nunca o conteúdo.
 export function lerDemonstracao(caminho: string): Demonstracao {
   let dados: unknown;
@@ -22,6 +25,16 @@ export function lerDemonstracao(caminho: string): Demonstracao {
   return conferirDemonstracao(dados, (campo) => new Error(`Campo "${campo}" ausente ou inválido no arquivo de demonstração: ${caminho}`));
 }
 
+/** As senhas dos usuários que valem para as salas: os do arquivo do projeto ou, sem ele, os da receita. */
+export function senhasDaDemonstracao(arquivo: string | undefined, daReceita?: Demonstracao): string[] {
+  try {
+    return (arquivo ? lerDemonstracao(arquivo) : daReceita)?.usuarios.map(({ senha }) => senha) ?? [];
+  } catch (erro) {
+    console.warn('Aviso: os comandos da receita ficam sem as senhas de demonstração. %s', (erro as Error).message);
+    return [];
+  }
+}
+
 /** `invalido`: o erro para um campo. */
 export function conferirDemonstracao(dados: unknown, invalido: (campo: string) => Error): Demonstracao {
   function objeto(valor: unknown, campo: string): Record<string, unknown> {
@@ -30,7 +43,9 @@ export function conferirDemonstracao(dados: unknown, invalido: (campo: string) =
   }
 
   function texto(valor: unknown, campo: string): string {
-    if (typeof valor !== 'string' || !valor) throw invalido(campo);
+    if (typeof valor !== 'string' || !valor || valor.length > LIMITE_DO_TEXTO || valor.includes('\0') || !valor.isWellFormed()) {
+      throw invalido(campo);
+    }
     return valor;
   }
 
@@ -39,7 +54,7 @@ export function conferirDemonstracao(dados: unknown, invalido: (campo: string) =
   const destino = texto(entrar.caminho, 'entrar.caminho');
   if (!eDaAplicacao(destino)) throw invalido('entrar.caminho');
   const { usuarios } = raiz;
-  if (!Array.isArray(usuarios) || usuarios.length === 0) throw invalido('usuarios');
+  if (!Array.isArray(usuarios) || usuarios.length === 0 || usuarios.length > MAXIMO_DE_USUARIOS) throw invalido('usuarios');
 
   return {
     entrar: {

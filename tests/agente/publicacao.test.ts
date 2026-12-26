@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, uti
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PrazosDoAcompanhamento } from '../../agente/src/acompanhamento.ts';
+import type { PrazosDoAcompanhamento, Relogio } from '../../agente/src/acompanhamento.ts';
 import { Publicador, type AmbienteDaPublicacao } from '../../agente/src/publicacao.ts';
 
 const REINICIO = 'sudo systemctl restart api-app';
@@ -63,7 +63,7 @@ const vezes = (comando: string) => chamadas.filter((c) => c.comando === comando)
 
 const RECEITA: AmbienteDaPublicacao['receita'] = { compilar: 'compilar', reiniciarQuando: '/Migrations/', desfazerBanco: 'voltar-banco', sinais: SINAIS };
 
-function criar(prazos: Partial<PrazosDoAcompanhamento> = {}, segredos?: Record<string, string>, receita = RECEITA): Publicador {
+function criar(prazos: Partial<PrazosDoAcompanhamento> = {}, segredos?: Record<string, string>, receita = RECEITA, relogio?: Relogio): Publicador {
   const ambiente: AmbienteDaPublicacao = {
     projeto,
     rascunho,
@@ -77,8 +77,7 @@ function criar(prazos: Partial<PrazosDoAcompanhamento> = {}, segredos?: Record<s
     },
     responde: async () => responde(),
   };
-  const relogio = { agora: () => agora, esperar: async (ms: number) => void (agora += ms) };
-  return new Publicador(ambiente, prazos, relogio);
+  return new Publicador(ambiente, prazos, relogio ?? { agora: () => agora, esperar: async (ms: number) => void (agora += ms) });
 }
 
 async function tudoVoltouAo(commit: string): Promise<void> {
@@ -764,6 +763,21 @@ describe('receita sem sinais', () => {
     expect(await semRecarga().publicar('x')).toEqual({ situacao: 'nao-subiu', registro: 'linha do registro', voltou: true });
     expect(vezes(REINICIO)).toBe(2);
     await tudoVoltouAo(inicio);
+  });
+
+  it('a aplicação que leva mais de 120 s, dentro do prazo da receita, é publicada, desfeita e volta de uma falha', async () => {
+    let subiuEm = 0;
+    simulados[REINICIO] = () => { subiuEm = Date.now() + 300_000; return ok(); };
+    responde = () => Date.now() >= subiuEm && ler(projeto, 'tela.txt') !== 'quebrado';
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const relogio = { agora: () => Date.now(), esperar: async (ms: number) => void vi.setSystemTime(Date.now() + ms) };
+    const publicador = criar({}, undefined, { prontidao: { limiteSegundos: 400 } }, relogio);
+    gravar(rascunho, 'tela.txt', 'novo');
+    expect(await publicador.publicar('x')).toEqual({ situacao: 'publicada' });
+    gravar(rascunho, 'tela.txt', 'quebrado');
+    expect(await publicador.publicar('y')).toMatchObject({ situacao: 'nao-subiu', voltou: true });
+    expect(await publicador.desfazer()).toBe('desfeita');
+    vi.useRealTimers();
   });
 
   it('desfazer também reinicia, e desfaz o banco quando a receita diz como', async () => {

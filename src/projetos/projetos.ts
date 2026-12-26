@@ -8,6 +8,7 @@ import type { Permissao } from '../github/acesso.js';
 import { modeloTemPreco } from '../portao/precos.js';
 import { lerReceita, type Receita } from '../receita.js';
 import type { Cifra } from '../seguranca/cifra.js';
+import { procurarSenha, senhasProcuradas } from '../seguranca/ocultar.js';
 import { eTetoValido, TETO_INVALIDO } from '../teto.js';
 import type { Usuario } from '../usuarios/usuarios.js';
 import { chavesTrocadas, type ACadastrar, type ChavesInformadas } from './conferencia.js';
@@ -270,6 +271,7 @@ export class Projetos {
       throw new ErroDeProjeto((erro as Error).message, 'receita');
     }
     const { demonstracao, ...receita } = lida;
+    recusarSenhaRepetida(receita, demonstracao);
     await this.banco.transacao(async (banco) => {
       if (!(await this.ler(id, banco, 'FOR UPDATE'))) throw naoEncontrado();
       const { projeto, segredos } = await this.comSegredos(id, banco);
@@ -585,4 +587,25 @@ function exigirTeto(valor: unknown): number {
 function exigirAtivo(valor: unknown): boolean {
   if (typeof valor !== 'boolean') throw new ErroDeProjeto('Informe se o projeto está ativo.', 'ativo');
   return valor;
+}
+
+/** Fora da demonstração, a senha ficaria guardada às claras e iria nos argumentos de comandos. */
+function recusarSenhaRepetida(receita: Omit<Receita, 'demonstracao'>, demonstracao?: Demonstracao): void {
+  const senhas = demonstracao?.usuarios.map(({ senha }) => senha) ?? [];
+  for (const senha of senhasProcuradas(senhas)) {
+    const procurada = procurarSenha(senha);
+    const onde = Object.entries(receita).find(([, valor]) => textosDe(valor).some((texto) => texto.search(procurada) >= 0));
+    if (!onde) continue;
+    const numero = senhas.indexOf(senha) + 1;
+    throw new ErroDeProjeto(
+      `O campo "${onde[0]}" da receita tem a senha do usuário de demonstração ${numero}, que só pode ficar em "demonstracao". ` +
+        `Em "servicos", "aquecimento" e "aplicarDados", use a variável de ambiente $DEMONSTRACAO_SENHA_${numero}. Nos outros campos, tire a senha.`,
+      'receita',
+    );
+  }
+}
+
+function textosDe(valor: unknown): string[] {
+  if (typeof valor === 'string') return [valor];
+  return valor !== null && typeof valor === 'object' ? Object.entries(valor).flatMap(([nome, item]) => [nome, ...textosDe(item)]) : [];
 }
