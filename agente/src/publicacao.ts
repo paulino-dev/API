@@ -27,7 +27,10 @@ export type ResultadoDaPublicacao =
   | { situacao: 'sem-mudanca' }
   | { situacao: 'nao-compila'; erros: string }
   // `voltou`: o código anterior foi restaurado e a aplicação voltou a responder.
-  | { situacao: 'nao-subiu'; registro: string; voltou: boolean };
+  | { situacao: 'nao-subiu'; registro: string; voltou: boolean }
+  // Quem pediu a mudança desistiu dela. `nao-voltou`: ela pode ter ficado, e o registro diz como.
+  | { situacao: 'interrompida'; volta: 'nada-mudou' | 'voltou' }
+  | { situacao: 'interrompida'; volta: 'nao-voltou'; registro: string };
 
 const INICIO_DA_SALA = 'refs/sala/inicio';
 // O git diz onde fica: o de uma worktree não está no .git dela.
@@ -54,6 +57,7 @@ export class Publicador {
   private readonly reiniciarQuando?: RegExp;
   private readonly limpar: (texto: string) => string;
   private fila: Promise<unknown> = Promise.resolve();
+  private readonly publicacoes = new Set<AbortController>(); // a em andamento e as que esperam a vez
 
   constructor(ambiente: AmbienteDaPublicacao, prazos?: Partial<PrazosDoAcompanhamento>, relogio?: Relogio) {
     this.ambiente = ambiente;
@@ -65,35 +69,53 @@ export class Publicador {
 
   /**
    * Lança, com a aplicação como estava, se a mudança não puder ser levada ao projeto: falha do git, mudança local no
-   * projeto ou repositório dentro do rascunho.
+   * projeto ou repositório dentro do rascunho. `aoVoltar`: a mudança não serviu, e a volta à versão anterior vai começar.
    */
-  publicar(resumo: string): Promise<ResultadoDaPublicacao> {
-    return this.emFila(async () => {
-      const { projeto, rascunho, receita } = this.ambiente;
-      await this.exigirProjetoLimpo();
-      const anterior = await this.publicado();
-      const arvore = await this.arvoreDoRascunho();
-      if (arvore === (await this.arvoreDe(anterior))) return { situacao: 'sem-mudanca' };
+  publicar(resumo: string, aoVoltar: () => void = () => {}): Promise<ResultadoDaPublicacao> {
+    const parada = new AbortController();
+    this.publicacoes.add(parada);
+    return this.emFila(() => this.levar(resumo, parada.signal, aoVoltar)).finally(() => this.publicacoes.delete(parada));
+  }
 
-      if (receita.compilar) {
-        const compilacao = await this.executarDaReceita(receita.compilar, LIMITE_DA_COMPILACAO_MS);
-        if (compilacao.codigo !== 0) return { situacao: 'nao-compila', erros: resumirErros(compilacao) };
-      }
+  /**
+   * Desiste das publicações pedidas até aqui. A que já está na aplicação deixa de ser esperada, e a versão anterior volta na
+   * hora. A volta e o desfazer não são cortados: pela metade, o código, o banco e a aplicação ficariam em versões diferentes.
+   */
+  interromper(): void {
+    for (const parada of this.publicacoes) parada.abort();
+  }
 
-      // Criado a partir da árvore compilada, o commit junta num só os que o agente tenha feito por conta própria.
-      const commit = await this.git(rascunho, `${COMO_SALA} commit-tree ${arvore} -p ${anterior} -m "$RESUMO"`, {
-        RESUMO: emUmaLinha(resumo),
-      });
-      const reiniciar = await this.pedeReinicio(anterior, commit);
-      // Só a branch e o índice: o que mudou durante a compilação continua no rascunho, como não publicado.
-      // Se a versão não subir, porém, a volta automática descarta também isso.
-      await this.git(rascunho, `reset -q ${commit}`);
-      const desde = this.aplicacao.agora();
-      await this.git(projeto, `merge -q --ff-only ${commit}`);
+  private async levar(resumo: string, desistir: AbortSignal, aoVoltar: () => void): Promise<ResultadoDaPublicacao> {
+    if (desistir.aborted) return { situacao: 'interrompida', volta: 'nada-mudou' };
+    const { projeto, rascunho, receita } = this.ambiente;
+    await this.exigirProjetoLimpo();
+    const anterior = await this.publicado();
+    const arvore = await this.arvoreDoRascunho();
+    if (arvore === (await this.arvoreDe(anterior))) return { situacao: 'sem-mudanca' };
 
-      if (await this.conferir(reiniciar, desde, anterior)) return { situacao: 'publicada' };
-      return { situacao: 'nao-subiu', ...(await this.voltarDaFalha(commit, anterior, reiniciar)) };
+    if (receita.compilar) {
+      const compilacao = await this.executarDaReceita(receita.compilar, LIMITE_DA_COMPILACAO_MS);
+      if (desistir.aborted) return { situacao: 'interrompida', volta: 'nada-mudou' };
+      if (compilacao.codigo !== 0) return { situacao: 'nao-compila', erros: resumirErros(compilacao) };
+    }
+
+    // Criado a partir da árvore compilada, o commit junta num só os que o agente tenha feito por conta própria.
+    const commit = await this.git(rascunho, `${COMO_SALA} commit-tree ${arvore} -p ${anterior} -m "$RESUMO"`, {
+      RESUMO: emUmaLinha(resumo),
     });
+    const reiniciar = await this.pedeReinicio(anterior, commit);
+    // Só a branch e o índice: o que mudou durante a compilação continua no rascunho, como não publicado.
+    // Se a versão não subir, porém, a volta automática descarta também isso.
+    await this.git(rascunho, `reset -q ${commit}`);
+    const desde = this.aplicacao.agora();
+    await this.git(projeto, `merge -q --ff-only ${commit}`);
+
+    if (await this.conferir(reiniciar, desde, anterior, desistir)) return { situacao: 'publicada' };
+    aoVoltar();
+    const interrompida = desistir.aborted;
+    const { voltou, registro } = await this.voltarDaFalha(commit, anterior, reiniciar, interrompida);
+    if (!interrompida) return { situacao: 'nao-subiu', registro, voltou };
+    return voltou ? { situacao: 'interrompida', volta: 'voltou' } : { situacao: 'interrompida', volta: 'nao-voltou', registro };
   }
 
   /** Desfaz a última publicação. O que não foi publicado só se perde com `desfeita`. */
@@ -253,17 +275,24 @@ export class Publicador {
 
   /**
    * Volta o banco e depois o código, com o do projeto por último: se algo falhar, a aplicação continua com o código
-   * publicado, e cabe a quem chama reiniciá-la, se o banco foi tocado, e realinhar o rascunho.
+   * publicado, e cabe a quem chama reiniciá-la, se o banco foi tocado, e realinhar o rascunho. `subindo`: a publicada ainda
+   * está subindo, e poderia mudar o banco depois de ele ser desfeito; ela sai do ar antes.
    */
-  private async voltar(anterior: string, comBanco: boolean): Promise<Volta> {
+  private async voltar(anterior: string, comBanco: boolean, subindo = false): Promise<Volta> {
     const { projeto, rascunho, receita } = this.ambiente;
     let mexeuNoBanco = false;
+    let adiantado: string | undefined; // o commit de que o código do projeto saiu antes do banco
     try {
       await this.exigirProjetoLimpo();
       // Desfazer o banco compila o rascunho, que precisa ser igual ao publicado.
       await this.descartar();
       if (comBanco && receita.desfazerBanco) {
         mexeuNoBanco = true;
+        if (subindo) {
+          adiantado = await this.publicado();
+          await this.git(projeto, `reset -q --keep ${anterior}`);
+          if ((await this.aplicacao.trocarProcesso(adiantado)) === undefined) throw new Error('A aplicação não pôde ser reiniciada.');
+        }
         const { codigo, saida } = await this.executarDaReceita(receita.desfazerBanco, LIMITE_DO_BANCO_MS, { COMMIT_ANTERIOR: anterior });
         if (codigo !== 0) throw new Error(`O banco não pôde ser desfeito.\n${ultimasLinhas(saida)}`);
       }
@@ -273,7 +302,9 @@ export class Publicador {
       await this.git(projeto, `reset -q --keep ${anterior}`);
       return { voltou: true, desde };
     } catch (erro) {
-      return { voltou: false, motivo: erro instanceof Error ? erro.message : String(erro), mexeuNoBanco };
+      let motivo = mensagemDe(erro);
+      if (adiantado) await this.git(projeto, `merge -q --ff-only ${adiantado}`).catch((falha: unknown) => (motivo += `\n${mensagemDe(falha)}`));
+      return { voltou: false, motivo, mexeuNoBanco };
     }
   }
 
@@ -285,12 +316,13 @@ export class Publicador {
     commit: string,
     anterior: string,
     comBanco: boolean,
+    subindo: boolean,
   ): Promise<{ registro: string; voltou: boolean }> {
     const { projeto, rascunho, receita } = this.ambiente;
     const lerRegistro = `${comandoDoRegistro(receita.apoio)} -n 40 --no-pager -o cat`;
     const { saida } = await this.ambiente.executar(lerRegistro, { pasta: projeto, limiteMs: LIMITE_DO_REGISTRO_MS });
     const registro = this.limpar(saida).trim();
-    const volta = await this.voltar(anterior, comBanco);
+    const volta = await this.voltar(anterior, comBanco, subindo);
     if (volta.voltou) {
       if (await this.aplicacao.reiniciar(commit)) return { registro, voltou: true };
       const aviso = 'O código voltou à versão anterior, mas a aplicação está fora do ar.';
@@ -301,7 +333,7 @@ export class Publicador {
     try {
       await this.git(rascunho, `reset -q --hard ${commit}`);
     } catch (erro) {
-      motivo += `\n${erro instanceof Error ? erro.message : String(erro)}`;
+      motivo += `\n${mensagemDe(erro)}`;
     }
     // Ao subir, a aplicação reaplica as migrations revertidas.
     const situacao = (await this.aplicacao.reiniciar(anterior)) ? 'está respondendo' : 'está fora do ar';
@@ -309,10 +341,12 @@ export class Publicador {
     return { registro: `${registro}\n\n${aviso}\nMotivo: ${motivo}`.trim(), voltou: false };
   }
 
-  private conferir(reiniciar: boolean, desde: number, outraVersao: string): Promise<boolean> {
-    return reiniciar ? this.aplicacao.reiniciar(outraVersao) : this.aplicacao.mudancaChegou(desde, outraVersao);
+  private conferir(reiniciar: boolean, desde: number, outraVersao: string, desistir?: AbortSignal): Promise<boolean> {
+    return reiniciar ? this.aplicacao.reiniciar(outraVersao, desistir) : this.aplicacao.mudancaChegou(desde, outraVersao, desistir);
   }
 }
+
+const mensagemDe = (erro: unknown) => (erro instanceof Error ? erro.message : String(erro));
 
 function emUmaLinha(resumo: string): string {
   const linha = resumo.replace(/[\s\p{Cc}]+/gu, ' ').trim();

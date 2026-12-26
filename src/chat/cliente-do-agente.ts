@@ -31,7 +31,7 @@ const ANOTACOES_POR_VEZ = 50;
 
 const SITUACOES: Record<Situacao, true> = { concluido: true, interrompido: true, falhou: true, teto: true };
 const ATIVIDADES: Record<Atividade, true> = {
-  pensando: true, alterando: true, publicando: true, conferindo: true, desfazendo: true,
+  pensando: true, alterando: true, publicando: true, conferindo: true, desfazendo: true, voltando: true,
 };
 
 type Campos = Record<string, unknown>;

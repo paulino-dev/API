@@ -6,6 +6,7 @@ export const ROTULOS = {
   publicando: 'Colocando na tela…',
   conferindo: 'Conferindo…',
   desfazendo: 'Desfazendo…',
+  voltando: 'Voltando à versão anterior…',
 };
 
 /**
@@ -178,9 +179,10 @@ function confirmarEnvio({ enviando, devolvido, campo }, texto) {
 function notaDoFim({ situacao, aviso }, mudou) {
   const mudanca = mudou === 'publicada' ? 'mudança já foi para a tela' : 'mudança já foi desfeita';
   if (situacao === 'interrompido') {
-    if (!mudou) return { de: 'aviso', texto: 'Você interrompeu este pedido.' };
+    const volta = aviso ? ` ${aviso}` : ''; // como ficou a mudança que ainda não estava pronta
+    if (!mudou) return { de: 'aviso', texto: `Você interrompeu este pedido.${volta}` };
     const saida = mudou === 'publicada' ? ' Se não a quiser, peça para desfazer.' : '';
-    return { de: 'aviso', texto: `Você interrompeu este pedido, mas uma ${mudanca}.${saida}` };
+    return { de: 'aviso', texto: `Você interrompeu este pedido, mas uma ${mudanca}.${saida}${volta}` };
   }
   if (mudou && situacao === 'falhou') {
     const texto = `Uma ${mudanca}, mas não consegui terminar o pedido. Confira a aplicação antes de pedir de novo.`;

@@ -124,7 +124,7 @@ describe('reduzir: o que vem do servidor', () => {
   it('há um rótulo para cada atividade', () => {
     expect(ROTULOS).toEqual({
       pensando: 'Pensando…', alterando: 'Preparando a mudança…', publicando: 'Colocando na tela…',
-      conferindo: 'Conferindo…', desfazendo: 'Desfazendo…',
+      conferindo: 'Conferindo…', desfazendo: 'Desfazendo…', voltando: 'Voltando à versão anterior…',
     });
   });
 });
@@ -305,4 +305,16 @@ describe('conexaoMorreu', () => {
     expect(conexaoMorreu(44_000)).toBe(false);
     expect(conexaoMorreu(45_001)).toBe(true);
   });
+});
+
+it('o pedido interrompido diz se a versão anterior voltou, também com outra mudança já na tela', () => {
+  const VOLTOU = 'A última mudança não ficou pronta, e a versão anterior voltou.';
+  const ultima = (eventos: any[]) => textos(aplicar(eventos)).at(-1);
+  expect(ultima([pedido(1), fim(2, 'interrompido', VOLTOU)])).toBe(`aviso: Você interrompeu este pedido. ${VOLTOU}`);
+  expect(ultima([pedido(1), publicada(2), fim(3, 'interrompido', VOLTOU)])).toBe(
+    `aviso: Você interrompeu este pedido, mas uma mudança já foi para a tela. Se não a quiser, peça para desfazer. ${VOLTOU}`);
+});
+
+it('a volta à versão anterior tem um texto próprio', () => {
+  expect(ROTULOS.voltando).toBe('Voltando à versão anterior…');
 });

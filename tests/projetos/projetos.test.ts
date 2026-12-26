@@ -440,6 +440,7 @@ describe('a receita que um preparo escreveu', () => {
       expect(erro).toMatchObject({ campo: 'receita', message: expect.stringContaining(`"${campo}"`) });
       expect(erro.message).toContain('$DEMONSTRACAO_SENHA_2');
       expect(erro.message).not.toContain('Demo#');
+      expect(erro.message).toContain('diferente do nome do usuário e não pode ter só números');
     }
     // "admin" é uma palavra comum: recusá-la impediria receitas boas.
     await projetos.guardarReceita('loja', { ...base, servicos: ['criar --usuario admin --senha "$DEMONSTRACAO_SENHA_2"', 'x Demo#"1234'] });

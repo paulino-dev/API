@@ -7,8 +7,11 @@ import { consultar } from './conhecimento.ts';
 import type { Atividade, Conhecida } from './protocolo.ts';
 import type { AmbienteDaPublicacao, Publicador, ResultadoDaPublicacao, ResultadoDeDesfazer } from './publicacao.ts';
 
-/** O que a conversa precisa saber: o que está sendo feito, o que mudou de verdade para o cliente e o que a tela dele deve fazer. */
-export type Aviso = Atividade | 'publicada' | 'desfeita' | { entrar: string };
+/**
+ * O que a conversa precisa saber: o que está sendo feito, o que mudou de verdade para o cliente, o que a tela dele deve fazer e
+ * como terminou a volta de uma publicação interrompida.
+ */
+export type Aviso = Atividade | 'publicada' | 'desfeita' | { entrar: string } | { voltou: boolean };
 
 const LIMITE_DO_REGISTRO_MS = 15_000;
 // Uma publicação que volta atrás compila, mexe no banco e espera a aplicação subir duas vezes. Com o maior prazo que a
@@ -94,8 +97,9 @@ export function definirFerramentas(
       async ({ resumo }) => {
         avisar('publicando');
         try {
-          const resultado = await publicador.publicar(resumo);
+          const resultado = await publicador.publicar(resumo, () => avisar('voltando'));
           if (resultado.situacao === 'publicada') avisar('publicada');
+          if (resultado.situacao === 'interrompida' && resultado.volta !== 'nada-mudou') avisar({ voltou: resultado.volta === 'voltou' });
           return relatarPublicacao(resultado);
         } catch (erro) {
           return texto(
@@ -188,6 +192,13 @@ function relatarPublicacao(resultado: ResultadoDaPublicacao) {
           : 'A aplicação não subiu com a mudança e pode estar fora do ar. A mudança talvez continue publicada. ' +
             'Tente corrigir e publicar de novo; se não conseguir, avise o cliente com palavras simples.') +
           `\n\nRegistro:\n${resultado.registro}`,
+        true,
+      );
+    case 'interrompida':
+      return texto(
+        resultado.volta === 'nao-voltou'
+          ? `O cliente interrompeu, e a versão anterior não pôde voltar.\n\nRegistro:\n${resultado.registro}`
+          : 'O cliente interrompeu. Nada foi publicado, e a tela está na versão anterior.',
         true,
       );
   }

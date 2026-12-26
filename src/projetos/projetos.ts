@@ -599,7 +599,8 @@ function recusarSenhaRepetida(receita: Omit<Receita, 'demonstracao'>, demonstrac
     const numero = senhas.indexOf(senha) + 1;
     throw new ErroDeProjeto(
       `O campo "${onde[0]}" da receita tem a senha do usuário de demonstração ${numero}, que só pode ficar em "demonstracao". ` +
-        `Em "servicos", "aquecimento" e "aplicarDados", use a variável de ambiente $DEMONSTRACAO_SENHA_${numero}. Nos outros campos, tire a senha.`,
+        `Em "servicos", "aquecimento" e "aplicarDados", use a variável de ambiente $DEMONSTRACAO_SENHA_${numero}. Nos outros campos, tire a senha. ` +
+        'Se ela aparece ali por outro motivo, troque-a: a senha precisa ser diferente do nome do usuário e não pode ter só números.',
       'receita',
     );
   }

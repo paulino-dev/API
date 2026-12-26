@@ -32,6 +32,8 @@ class PublicadorFalso {
   haMudancaNaoPublicada = () => this.emFila(() => this.sobra);
   descartarRascunho = () => this.emFila(() => { this.descartes++; this.sobra = false; });
   destravar = async () => {};
+  interrupcoes = 0;
+  interromper = () => void this.interrupcoes++;
 }
 
 let pasta: string;
@@ -271,6 +273,34 @@ describe('interrupção', () => {
     await terminar(conversa);
     expect(guardados(eventos).map((e) => e.tipo)).toEqual(['pedido', 'publicada', 'fim']);
     expect(publicador.descartes).toBe(1);
+  });
+
+  it.each([
+    [true, 'A última mudança não ficou pronta, e a versão anterior voltou.'],
+    [false, 'Não foi possível voltar à versão anterior: a última mudança pode ter ficado, e a aplicação pode estar fora do ar. Fale com a equipe.'],
+  ])('durante uma publicação, manda cortar a espera e diz como ficou (voltou: %s)', async (voltou, aviso) => {
+    roteiros = [ateInterromper(0.1)];
+    const conversa = await abrir();
+    const { eventos } = acompanhar(conversa);
+    conversa.pedir('um', 1);
+    const publicacao = Promise.withResolvers<void>();
+    void publicador.emFila(() => publicacao.promise).then(() => conversa.avisar({ voltou }));
+    conversa.interromper();
+    conversa.interromper();
+    expect(publicador.interrupcoes).toBe(1);
+    conversa.avisar('voltando');
+    publicacao.resolve();
+    expect(await terminar(conversa)).toMatchObject({ situacao: 'interrompido', aviso });
+    expect(doTipo(eventos, 'atividade').at(-1)).toMatchObject({ atividade: 'voltando' });
+    expect(guardados(eventos).map((e) => e.tipo)).toEqual(['pedido', 'fim']);
+  });
+
+  it('ao encerrar o serviço, não começa uma volta que não daria tempo de terminar', async () => {
+    roteiros = [ateInterromper(0.1)];
+    const conversa = await abrir();
+    conversa.pedir('um', 1);
+    await conversa.encerrar();
+    expect(publicador.interrupcoes).toBe(0);
   });
 
   it('se a interrupção falha, fecha o agente na hora', async () => {

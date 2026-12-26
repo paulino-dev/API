@@ -27,6 +27,7 @@ interface Pedido {
   saldoUsd: number; // o que a sala ainda podia gastar quando ele chegou
   custoAntesUsd: number;
   interrompido: boolean;
+  voltou?: boolean; // a publicação foi interrompida, e a versão anterior voltou ou não
   parciais: TextoParcial;
   consulta?: Query;
   atividade?: Atividade;
@@ -35,6 +36,10 @@ interface Pedido {
 
 const AVISO_DE_DESCARTE = 'Parte da mudança não ficou pronta e foi descartada.';
 const AVISO_SEM_RESPOSTA = 'O agente terminou sem escrever uma resposta. Confira a tela ou pergunte de novo.';
+
+const AVISO_DE_VOLTA = 'A última mudança não ficou pronta, e a versão anterior voltou.';
+const AVISO_SEM_VOLTA =
+  'Não foi possível voltar à versão anterior: a última mudança pode ter ficado, e a aplicação pode estar fora do ar. Fale com a equipe.';
 
 const PEDIDO_DE_PUBLICACAO =
   'O rascunho tem mudança que não foi publicada, e o cliente não a vê. Se ela faz parte do pedido, termine e use ' +
@@ -101,7 +106,14 @@ export class Conversa implements ConversaDoServico {
     return 'aceito';
   }
 
+  /** A mudança que ainda não ficou pronta na tela não é mais esperada, e a versão anterior volta. */
   interromper(): void {
+    if (!this.atual || this.atual.interrompido) return;
+    this.opcoes.publicador.interromper();
+    this.pararConsulta();
+  }
+
+  private pararConsulta(): void {
     const pedido = this.atual;
     if (!pedido || pedido.interrompido) return;
     pedido.interrompido = true;
@@ -132,15 +144,17 @@ export class Conversa implements ConversaDoServico {
 
   /** Chamado pelas ferramentas. */
   avisar(aviso: Aviso): void {
-    if (typeof aviso === 'object') this.emitir({ tipo: 'entrar', perfil: aviso.entrar });
-    else if (aviso === 'publicada' || aviso === 'desfeita') this.guardar({ tipo: aviso });
+    if (typeof aviso === 'object') {
+      if ('entrar' in aviso) this.emitir({ tipo: 'entrar', perfil: aviso.entrar });
+      else if (this.atual) this.atual.voltou = aviso.voltou;
+    } else if (aviso === 'publicada' || aviso === 'desfeita') this.guardar({ tipo: aviso });
     else this.mudarAtividade(aviso);
   }
 
-  /** Interrompe o pedido em andamento, espera por ele e não aceita outros. */
+  /** Interrompe o pedido em andamento, espera por ele e não aceita outros. A publicação segue: uma volta poderia ficar pela metade. */
   async encerrar(): Promise<void> {
     this.encerrando = true;
-    this.interromper();
+    this.pararConsulta();
     await this.trabalho;
   }
 
@@ -158,6 +172,7 @@ export class Conversa implements ConversaDoServico {
     await pedido.parciais.terminar();
     if (desfecho.resposta?.trim()) this.guardar({ tipo: 'resposta', texto: this.limpar(desfecho.resposta) });
     else if (desfecho.situacao === 'concluido') desfecho.aviso ??= AVISO_SEM_RESPOSTA;
+    if (pedido.voltou !== undefined) desfecho.aviso = pedido.voltou ? AVISO_DE_VOLTA : AVISO_SEM_VOLTA;
     const { custoDaSalaUsd } = this.registro.estado;
     // Antes do evento: quem o recebe já pode fazer outro pedido.
     this.atual = undefined;

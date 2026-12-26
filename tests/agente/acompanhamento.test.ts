@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Acompanhamento, type PrazosDoAcompanhamento } from '../../agente/src/acompanhamento.ts';
 import type { AmbienteDaPublicacao } from '../../agente/src/publicacao.ts';
 import { lerReceita } from '../../src/receita.js';
@@ -267,4 +267,21 @@ it.each([['com sinais', receita], ['sem sinais', {}]])('%s, a aplicação lenta 
     expect(segundo() - antes).toBeGreaterThanOrEqual(fim);
     expect(segundo() - antes).toBeLessThan(fim + 5);
   }
+});
+
+it('desistir não espera nem a consulta que está presa', async () => {
+  const desistencia = new AbortController();
+  responde = () => new Promise(() => {});
+  const chegada = criar().reiniciar('c', desistencia.signal);
+  const chamou = vi.fn();
+  void chegada.then(chamou);
+  await vi.waitFor(() => expect(segundo()).toBeGreaterThan(26));
+  expect(chamou).not.toHaveBeenCalled();
+  desistencia.abort();
+  expect(await chegada).toBe(false);
+});
+
+it('com a desistência já pedida, nem reinicia', async () => {
+  expect(await criar().reiniciar('c', AbortSignal.abort())).toBe(false);
+  expect(reinicios).toEqual([]);
 });

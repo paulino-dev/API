@@ -33,6 +33,8 @@ const LIMITE_DO_REINICIO_MS = 120_000;
 const LIMITE_DO_COMANDO_MS = 15_000;
 const LIMITE_DA_LINHA = 2000; // do que as expressões da receita leem: numa linha enorme, uma delas poderia travar o serviço
 
+type Desfecho = 'chegou' | 'caiu' | 'sem-desfecho' | 'desistiu';
+
 /** Diz, pelo registro da aplicação e pelas respostas dela, se o código que está no projeto chegou à tela. */
 export class Acompanhamento {
   private readonly ambiente: AmbienteDaPublicacao;
@@ -57,26 +59,36 @@ export class Acompanhamento {
   }
 
   /** Espera a aplicação aplicar sozinha a mudança. Só reinicia se ela não der sinal; se ela cair, desiste na hora. */
-  async mudancaChegou(desde: number, outraVersao: string): Promise<boolean> {
-    if (!this.sinais) return this.reiniciar(outraVersao);
-    const desfecho = await this.acompanhar(desde, false);
-    return desfecho === 'sem-desfecho' ? this.reiniciar(outraVersao) : desfecho === 'chegou';
+  async mudancaChegou(desde: number, outraVersao: string, desistir?: AbortSignal): Promise<boolean> {
+    if (!this.sinais) return this.reiniciar(outraVersao, desistir);
+    const desfecho = await this.acompanhar(desde, false, desistir);
+    return desfecho === 'sem-desfecho' ? this.reiniciar(outraVersao, desistir) : desfecho === 'chegou';
   }
 
-  /** `outraVersao` é o commit de que o projeto acabou de sair, ou em que poderia estar uma compilação em andamento. */
-  async reiniciar(outraVersao: string): Promise<boolean> {
+  /**
+   * `outraVersao` é o commit de que o projeto acabou de sair, ou em que poderia estar uma compilação em andamento. Quem
+   * desiste não espera a aplicação subir, e fica sem saber se ela subiria.
+   */
+  async reiniciar(outraVersao: string, desistir?: AbortSignal): Promise<boolean> {
+    if (desistir?.aborted) return false;
+    const desde = await this.trocarProcesso(outraVersao);
+    return desde !== undefined && (await this.acompanhar(desde, true, desistir)) === 'chegou';
+  }
+
+  /** Reinicia sem esperar a aplicação subir. Devolve a hora em que a antiga já tinha saído, ou `undefined` se falhou. */
+  async trocarProcesso(outraVersao: string): Promise<number | undefined> {
     await this.renovarDatas(outraVersao);
     const { codigo } = await this.ambiente.executar(REINICIAR, {
       pasta: this.ambiente.projeto,
       limiteMs: LIMITE_DO_REINICIO_MS,
     });
     // Se o reinício falhou, quem responde pode ser a versão antiga.
-    if (codigo !== 0) return false;
+    if (codigo !== 0) return undefined;
     // Só depois do reinício, para não ler o encerramento da antiga como uma queda.
     const desde = this.agora();
     // De novo, porque uma compilação da antiga pode ter terminado entre a primeira vez e o encerramento.
     await this.renovarDatas(outraVersao);
-    return (await this.acompanhar(desde, true)) === 'chegou';
+    return desde;
   }
 
   /** Nunca rejeita, e desiste de uma resposta que não vem. */
@@ -87,13 +99,28 @@ export class Acompanhamento {
     ]);
   }
 
-  private async acompanhar(desde: number, reiniciada: boolean): Promise<'chegou' | 'caiu' | 'sem-desfecho'> {
+  /** Desistir corta também a consulta em andamento: com a aplicação travada, cada uma leva segundos. */
+  private async acompanhar(desde: number, reiniciada: boolean, desistir?: AbortSignal): Promise<Desfecho> {
+    if (!desistir) return this.observar(desde, reiniciada);
+    const desistencia = Promise.withResolvers<Desfecho>();
+    const aoDesistir = () => desistencia.resolve('desistiu');
+    desistir.addEventListener('abort', aoDesistir);
+    if (desistir.aborted) aoDesistir();
+    try {
+      return await Promise.race([this.observar(desde, reiniciada, desistir), desistencia.promise]);
+    } finally {
+      desistir.removeEventListener('abort', aoDesistir);
+    }
+  }
+
+  private async observar(desde: number, reiniciada: boolean, desistir?: AbortSignal): Promise<Desfecho> {
     const { percepcaoMs, desfechoMs, comReinicioMs, acomodacaoMs, intervaloMs } = this.prazos;
     let fim = this.agora() + (reiniciada ? comReinicioMs : percepcaoMs);
     let notada = false;
     let aplicadaAntes = -1;
     let respondeDesde: number | undefined;
     for (;;) {
+      if (desistir?.aborted) return 'desistiu';
       const { caiu, percebida, aplicada } = await this.lerSinais(desde);
       if (caiu) return 'caiu';
       if (!reiniciada && !notada && percebida >= 0) {

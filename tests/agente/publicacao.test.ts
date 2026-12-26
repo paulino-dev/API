@@ -811,3 +811,96 @@ it.each([['com sinais', { sinais: SINAIS, reiniciarQuando: 'tela' }], ['sem sina
   expect(await publicador.desfazer()).toBe('desfeita');
   vi.useRealTimers();
 });
+
+describe('interromper', () => {
+  const REINICIA = { ...RECEITA, prontidao: { limiteSegundos: 600 } };
+  const segundosDesde = (comeco: number) => (agora - comeco) / 1000;
+
+  it('com a aplicação travada, corta a espera e volta na hora, avisando antes', async () => {
+    gravar(rascunho, MIGRATION, 'trava');
+    const eventos: string[] = [];
+    sinais = () => (existe(projeto, MIGRATION) ? '' : 'Application started'); // travada, não dá sinal nenhum
+    const publicador = criar({}, undefined, REINICIA);
+    let consultas = 0;
+    const comSinais = sinais;
+    sinais = () => {
+      if (existe(projeto, MIGRATION) && ++consultas === 3) publicador.interromper();
+      return comSinais();
+    };
+    const comeco = agora;
+    expect(await publicador.publicar('x', () => eventos.push('voltando'))).toEqual({ situacao: 'interrompida', volta: 'voltou' });
+    expect(eventos).toEqual(['voltando']);
+    expect(segundosDesde(comeco)).toBeLessThan(15);
+    await tudoVoltouAo(inicio);
+  });
+
+  it('antes de mexer no banco, tira do ar a versão nova, que ainda podia aplicar a migration', async () => {
+    gravar(rascunho, MIGRATION, 'trava');
+    const publicador = criar({}, undefined, REINICIA);
+    sinais = () => {
+      if (existe(projeto, MIGRATION)) publicador.interromper();
+      return existe(projeto, MIGRATION) ? '' : 'Application started';
+    };
+    const passos: string[] = [];
+    simulados[REINICIO] = () => (passos.push(existe(projeto, MIGRATION) ? 'sobe a nova' : 'sobe a anterior'), ok());
+    simulados['voltar-banco'] = ({ ambiente }) => {
+      // O comando da receita precisa da versão nova no rascunho para saber o que desfazer.
+      passos.push(`banco, com a nova ${existe(rascunho, MIGRATION) ? 'no rascunho' : 'fora'} e ${existe(projeto, MIGRATION) ? 'no projeto' : 'a anterior no projeto'}`);
+      expect(ambiente).toMatchObject({ COMMIT_ANTERIOR: inicio });
+      return ok();
+    };
+    expect(await publicador.publicar('x')).toEqual({ situacao: 'interrompida', volta: 'voltou' });
+    expect(passos).toEqual(['sobe a nova', 'sobe a anterior', 'banco, com a nova no rascunho e a anterior no projeto', 'sobe a anterior']);
+    await tudoVoltouAo(inicio);
+  });
+
+  it('se o banco não volta, o código também não: fica tudo na versão nova', async () => {
+    gravar(rascunho, MIGRATION, 'trava');
+    const publicador = criar({}, undefined, REINICIA);
+    let interrompida = false;
+    sinais = () => {
+      if (!interrompida) publicador.interromper();
+      interrompida = true;
+      return 'Application started';
+    };
+    simulados['voltar-banco'] = () => ({ codigo: 1, saida: 'sem conexão' });
+    expect(await publicador.publicar('x')).toEqual({ situacao: 'interrompida', volta: 'nao-voltou', registro: expect.stringContaining('sem conexão') });
+    expect(existe(projeto, MIGRATION)).toBe(true);
+    expect(await cabeca(rascunho)).toBe(await cabeca(projeto));
+    expect(chamadas.filter((c) => c.comando === REINICIO)).toHaveLength(3); // a última já é da versão nova
+  });
+
+  it('a mudança que não chegou a sair do rascunho não é publicada', async () => {
+    gravar(rascunho, 'tela.txt', 'novo');
+    const publicador = criar();
+    simulados.compilar = () => (publicador.interromper(), ok());
+    const voltou = vi.fn();
+    expect(await publicador.publicar('x', voltou)).toEqual({ situacao: 'interrompida', volta: 'nada-mudou' });
+    expect(voltou).not.toHaveBeenCalled();
+    expect(await cabeca(projeto)).toBe(inicio);
+    expect(vezes(REINICIO)).toBe(0);
+  });
+
+  it('vale para a que ainda espera a vez, e não para as de depois', async () => {
+    gravar(rascunho, 'tela.txt', 'novo');
+    const publicador = criar();
+    const primeira = publicador.publicar('x');
+    publicador.interromper();
+    expect(await primeira).toEqual({ situacao: 'interrompida', volta: 'nada-mudou' });
+    expect(await publicador.publicar('x')).toEqual({ situacao: 'publicada' });
+  });
+
+  it('a espera pela versão anterior não é cortada', async () => {
+    gravar(rascunho, 'tela.txt', 'trava');
+    const publicador = criar({}, undefined, { prontidao: { limiteSegundos: 600 } });
+    let subindo = 0;
+    simulados['systemctl show -p ActiveState --value api-app'] = () => ok('active');
+    responde = () => {
+      publicador.interromper();
+      return ler(projeto, 'tela.txt') !== 'trava' && ++subindo > 60;
+    };
+    expect(await publicador.publicar('x')).toEqual({ situacao: 'interrompida', volta: 'voltou' });
+    expect(subindo).toBeGreaterThan(60);
+    await tudoVoltouAo(inicio);
+  });
+});

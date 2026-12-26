@@ -98,3 +98,13 @@ it('sem projeto, a plataforma sobe e a imagem base diz como cadastrar; importado
   expect(comId).toMatchObject({ codigo: 1, erro: expect.stringContaining('"incus"') });
   expect(plataforma).toMatchObject({ codigo: 1, erro: expect.stringContaining('já está em uso') });
 });
+
+it('a mensagem de erro da imagem base não mostra as senhas de demonstração', async () => {
+  const comIncus = join(raiz, 'com-incus');
+  mkdirSync(comIncus);
+  writeFileSync(join(comIncus, 'incus'), '#!/bin/sh\necho "falhou com senha-inventada" >&2\nexit 1\n', { mode: 0o755 });
+  const { codigo, saida, erro } = await rodar(IMAGEM_BASE, ['loja'], { PATH: comIncus });
+  expect(codigo).toBe(1);
+  expect(erro).toContain('falhou com ***');
+  expect(saida + erro).not.toContain('senha-inventada');
+});

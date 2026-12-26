@@ -33,7 +33,7 @@ describe('ferramentas do agente', () => {
     const publicar = devolve({ situacao: 'publicada' });
     const { usar, avisos } = preparar({ publicador: { publicar } });
     const { erro } = await usar('publicar', { resumo: 'Troca o título' });
-    expect(publicar).toHaveBeenCalledWith('Troca o título');
+    expect(publicar).toHaveBeenCalledWith('Troca o título', expect.any(Function));
     expect(avisos).toEqual(['publicando', 'publicada']);
     expect(erro).toBe(false);
   });
@@ -64,6 +64,15 @@ describe('ferramentas do agente', () => {
     const { usar, avisos } = preparar({ publicador: { desfazer: devolve(resultado) } });
     expect((await usar('desfazer')).texto).toMatch(contem);
     expect(avisos).toEqual(['desfazendo']);
+  });
+
+  it.each([
+    [{ volta: 'voltou' }, [{ voltou: true }]], [{ volta: 'nao-voltou', registro: 'linha' }, [{ voltou: false }]], [{ volta: 'nada-mudou' }, []],
+  ])('publicação interrompida (%j): a conversa sabe da volta quando ela começa e como terminou', async (resultado, fim) => {
+    const publicar = async (_resumo: string, aoVoltar: () => void) => (aoVoltar(), { situacao: 'interrompida', ...resultado });
+    const { usar, avisos } = preparar({ publicador: { publicar } });
+    expect((await usar('publicar', { resumo: 'x' })).erro).toBe(true);
+    expect(avisos).toEqual(['publicando', 'voltando', ...fim]);
   });
 
   it.each([['publicar', { publicar: lanca('git quebrou') }], ['desfazer', { desfazer: lanca('git quebrou') }]])(

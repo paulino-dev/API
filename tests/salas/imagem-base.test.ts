@@ -281,6 +281,15 @@ describe('imagem base', () => {
       .rejects.toThrow(/^O ajuste .*não se aplica mais.*\nerror: patch failed: porta\.txt:1$/);
   });
 
+  it('o ajuste que muda atalhos impede a imagem, e o motivo diz o que fazer', async () => {
+    const cliente = new ClienteIncus(async (_programa, argumentos) => {
+      if (argumentos[0] === 'query') return semInstancias;
+      return argumentos.at(-1) === COMANDO_DO_AJUSTE ? { codigo: 1, saida: '', erro: 'ajuste-muda-atalho\n' } : sucesso;
+    });
+    await expect(construirImagemBase(cliente, 'x', { ...receita, ajuste: AJUSTE }, obterCodigo, empacotarAgente))
+      .rejects.toThrow(/^O ajuste .* muda atalhos \(links simbólicos\) ou submódulos, .*\. Prepare o projeto de novo\.$/);
+  });
+
   it('apaga o pacote local ao terminar', async () => {
     const { cliente } = executorFalso(semInstancias, sucesso);
     await construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente);
