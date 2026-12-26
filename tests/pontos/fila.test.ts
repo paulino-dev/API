@@ -472,6 +472,18 @@ describe('falhas', () => {
     expect(JSON.stringify(registro.mock.calls)).not.toContain(segredo);
   });
 
+  it('a chave do projeto que foi parar num ponto não sai, seja a do GitHub ou a da Anthropic', async () => {
+    const [github, anthropic] = ['chave-do-github-sem-formato', 'chave-da-anthropic-sem-formato'];
+    await receber(registrar(1, 1, { descricao: `é ${github}` }), registrar(2, 2, { frase: `é ${anthropic}` }), registrar(3, 3));
+    await enviar([1, 2, 3]);
+    await projetos.alterar('pomar', { github, anthropic });
+    const { fila, github: doGithub } = montar();
+    await fila.iniciar();
+    for (let i = 0; i < 4; i++) await passar(SEGUNDO);
+    expect(doGithub.titulos()).toEqual(['Ponto 3']);
+    for (const numero of [1, 2]) expect((await situacao(numero)).atraso).toMatch(/parece uma chave de acesso ou uma senha\. Tire o ponto da fila/);
+  });
+
   it('a tentativa com data no futuro conta como agora', async () => {
     await naFila(1);
     await banco.consultar(`UPDATE pontos SET estado = 'criando', tentado_em = now() + interval '1 day'`);
@@ -965,6 +977,19 @@ describe('a permissão', () => {
     expect((await projetos.listar()).map(({ permissaoDeIssues, repositorioPublico }) => [permissaoDeIssues, repositorioPublico]))
       .toEqual([['nao-cria', true], ['cria', false]]);
     expect(github.issues).toHaveLength(1);
+  });
+
+  it('se os projetos não puderem ser lidos na subida, o que não pôde ir volta no próximo trabalho da fila', async () => {
+    await naFila(1);
+    await banco.consultar(`UPDATE pontos SET estado = 'impossivel', atraso = 'O repositório mudou.'`);
+    const { fila, github } = montar();
+    vi.spyOn(projetos, 'listar').mockRejectedValueOnce(new Error('sem banco')).mockRejectedValueOnce(new Error('sem banco'));
+    await fila.iniciar();
+    await passar(0);
+    expect(github.issues).toHaveLength(0);
+    await passar(MINUTO); // o próprio trabalho que falhou marca o seguinte
+    expect(github.titulos()).toEqual(['Ponto 1']);
+    expect(github.conferir).toHaveBeenCalled();
   });
 
   it('conferir a de um projeto retoma os pontos dele, mesmo que a conferência falhe', async () => {

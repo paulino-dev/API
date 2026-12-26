@@ -12,7 +12,7 @@ import { marcaDoPonto, montarIssue, type PontoParaIssue } from './texto-da-issue
 
 export interface DependenciasDaFila {
   banco: Banco;
-  projetos: Pick<Projetos, 'acessoAoGithub' | 'conferirIssues' | 'listar'>;
+  projetos: Pick<Projetos, 'acessoAoGithub' | 'comSegredos' | 'conferirIssues' | 'listar'>;
   github: {
     criar: typeof criarIssue;
     procurar: typeof procurarIssue;
@@ -92,6 +92,7 @@ export class FilaDeIssues {
   private readonly pontos = new Map<string, { ate: number; projetoId: string; envio: number }>();
   private readonly criadas = new Map<string, number>(); // as issues cujo número ainda não foi gravado
   private readonly aReviver = new Set<string>(); // os projetos em que alguém mexeu: o repositório pode ter voltado a ser o das salas
+  private faltaReviver = false; // na subida, os projetos não puderam ser lidos
   private retomadas = 0;
 
   constructor(private readonly d: DependenciasDaFila) {}
@@ -103,6 +104,7 @@ export class FilaDeIssues {
       await Promise.all((await this.d.projetos.listar()).map(({ id }) => this.conferirPermissao(id)));
     } catch (erro) {
       console.error('As permissões de criar issues não puderam ser conferidas: %s', resumirFalha(erro));
+      this.faltaReviver = true;
     }
     this.iniciada = true;
     this.acordar();
@@ -159,6 +161,7 @@ export class FilaDeIssues {
     do {
       this.deNovo = false;
       try {
+        if (this.faltaReviver) await this.refazerSubida();
         await this.reviver();
         const proximo = await this.escolher(esperadas);
         if ('ponto' in proximo) {
@@ -175,6 +178,16 @@ export class FilaDeIssues {
     this.rodando = undefined;
     if (!this.parado && esperaMs !== Infinity) {
       this.relogio = setTimeout(() => this.acordar(), Math.min(Math.max(esperaMs, 1), MAIOR_ESPERA_MS));
+    }
+  }
+
+  /** Sem esperar o GitHub, que pode demorar: `parar` espera este trabalho. */
+  private async refazerSubida(): Promise<void> {
+    const projetos = await this.d.projetos.listar();
+    this.faltaReviver = false;
+    for (const { id } of projetos) {
+      this.aReviver.add(id);
+      void this.conferir(id);
     }
   }
 
@@ -293,17 +306,19 @@ export class FilaDeIssues {
     return this.mudar(ponto, VOLTAR_A_RASCUNHO, [], 'desfeito_no_envio');
   }
 
-  /** A chave de agora. `undefined` se o repositório já não é o da sala. */
+  /** A chave de agora, e tudo do projeto que não pode sair numa issue. `undefined` se o repositório já não é o da sala. */
   private async acessoDo({ projetoId, repositorio }: Ponto): Promise<Acesso | undefined> {
-    let acesso: { projeto: Projeto; chave: string; segredos: string[] };
+    let acesso: { projeto: Projeto; chave: string };
+    let segredos: string[];
     try {
       acesso = await this.d.projetos.acessoAoGithub(projetoId);
+      ({ segredos } = await this.d.projetos.comSegredos(projetoId)); // com as chaves dele, que a outra leitura não traz
     } catch (erro) {
       if (erro instanceof ErroDoBanco) throw erro;
       throw new ErroDeIssue(erro instanceof ErroDeProjeto ? erro.message : CHAVE_ILEGIVEL, 'depende-de-alguem');
     }
     const atual = acesso.projeto.repositorio;
-    return repositorio !== null && mesmoRepositorio(repositorio, atual) ? { ...acesso, repositorio: atual } : undefined;
+    return repositorio !== null && mesmoRepositorio(repositorio, atual) ? { chave: acesso.chave, segredos, repositorio: atual } : undefined;
   }
 
   /** Só na primeira vez da sala: os outros pontos dela não esperam de novo pelo mesmo. */

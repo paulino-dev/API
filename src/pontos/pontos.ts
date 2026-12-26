@@ -278,8 +278,8 @@ async function aplicar(banco: Banco, salaId: string, operacao: Exclude<OperacaoD
 
 /**
  * O ponto que ficou sem nenhuma mudança por causa desta sai da fila. Se a issue dele já começou a ser criada, ou se ele não
- * pôde ser enviado, só fica marcado: a fila o tira se ela acabar não existindo. A ordem importa: a fila pode passar um ponto a `criando` entre as duas instruções, mas,
- * para o devolver, espera a trava da sala.
+ * pôde ser enviado, só fica marcado: a fila o tira se ela acabar não existindo. A ordem importa: a fila pode passar um ponto a
+ * `criando` entre as duas instruções, mas, para o devolver, espera a trava da sala.
  */
 async function desfazer(banco: Banco, salaId: string, commit: string): Promise<string | undefined> {
   const desfeitas = await banco.consultar<{ numero: number }>(
