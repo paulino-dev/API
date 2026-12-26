@@ -191,7 +191,7 @@ describe('salas', () => {
   });
 
   it('a pergunta do encerramento diz quantos pontos não foram enviados', () => {
-    expect(perguntaDoEncerramento({ ...sala, pontosPendentes: 2 }).texto).toMatch(/ Há 2 pontos não enviados\.$/);
+    expect(perguntaDoEncerramento({ ...sala, pontosPendentes: 2, mudancasForaDaLista: 1 }).texto).toMatch(/ Há 2 pontos não enviados e 1 mudança fora da lista\.$/);
     expect(perguntaDoEncerramento(sala).texto).not.toContain('ponto');
   });
 

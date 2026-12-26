@@ -23,6 +23,9 @@ export interface PontoNaTela {
 export interface ImagemDaTela { mudanca: number; tela: number } // `tela`: a posição dela na mudança, como na VM
 export interface ListaDePontos { revisao: number; pontos: PontoNaTela[]; foraDaLista: { mudanca: number; resumo: string }[] }
 
+/** O que não foi enviado: rascunhos e mudanças fora da lista. */
+export interface Pendentes { pontos: number; mudancas: number }
+
 /** A mensagem pode ir para a tela. `campo`: ao lado de qual. */
 export class ErroDePonto extends Error {
   constructor(mensagem: string, readonly status: 400 | 404 | 409, readonly campo?: 'titulo' | 'descricao') {
@@ -168,7 +171,7 @@ export class Pontos {
          WHERE sala_id = $1 AND numero = ANY($2) AND estado = 'rascunho' RETURNING numero`, [salaId, escolhidos, donoId],
       );
       if (enviados.length < escolhidos.length) throw new ErroDePonto('Um dos pontos escolhidos já foi enviado ou saiu da lista.', 409);
-    });
+    }, 'A lista mudou. Confira de novo antes de enviar.');
   }
 
   /** Tira da fila, enquanto a issue não começou a ser criada. Para quem enviou e para a administração. */
@@ -184,15 +187,15 @@ export class Pontos {
   }
 
   /** Quantos rascunhos e mudanças fora da lista há em cada sala; falta a que não tem nenhum. */
-  async pendentes(salaIds: string[]): Promise<Map<string, number>> {
+  async pendentes(salaIds: string[]): Promise<Map<string, Pendentes>> {
     if (salaIds.length === 0) return new Map();
-    const linhas = await this.banco.consultar<{ salaId: string; total: number }>(
-      `SELECT sala_id AS "salaId", count(*)::int AS total FROM (
-         SELECT sala_id FROM pontos WHERE sala_id = ANY($1) AND estado = 'rascunho'
-         UNION ALL SELECT sala_id FROM mudancas AS mudanca WHERE sala_id = ANY($1) AND ${FORA_DA_LISTA}
+    const linhas = await this.banco.consultar<Pendentes & { salaId: string }>(
+      `SELECT sala_id AS "salaId", count(*) FILTER (WHERE e_ponto)::int AS pontos, count(*) FILTER (WHERE NOT e_ponto)::int AS mudancas FROM (
+         SELECT sala_id, true AS e_ponto FROM pontos WHERE sala_id = ANY($1) AND estado = 'rascunho'
+         UNION ALL SELECT sala_id, false FROM mudancas AS mudanca WHERE sala_id = ANY($1) AND ${FORA_DA_LISTA}
        ) AS pendentes GROUP BY sala_id`, [salaIds],
     );
-    return new Map(linhas.map(({ salaId, total }) => [salaId, total]));
+    return new Map(linhas.map(({ salaId, ...pendentes }) => [salaId, pendentes]));
   }
 
   /** De onde a busca continua, e as mudanças que já se tem; `undefined` se a sala não existe. */
@@ -216,10 +219,12 @@ export class Pontos {
   }
 
   /** Com `revisao`, só se a lista ainda for a que a pessoa viu. */
-  private async mexer(salaId: string, revisao: number | 'qualquer', mudar: (banco: Banco, sala: Sala) => Promise<void>): Promise<void> {
+  private async mexer(
+    salaId: string, revisao: number | 'qualquer', mudar: (banco: Banco, sala: Sala) => Promise<void>, seMudou = 'A lista mudou. Confira de novo.',
+  ): Promise<void> {
     await this.banco.transacao(async (banco) => {
       const sala = await travar(banco, salaId);
-      if (revisao !== 'qualquer' && revisao !== sala.revisao) throw new ErroDePonto('A lista mudou. Confira de novo antes de enviar.', 409);
+      if (revisao !== 'qualquer' && revisao !== sala.revisao) throw new ErroDePonto(seMudou, 409);
       await mudar(banco, sala);
       await banco.consultar('UPDATE salas SET revisao_dos_pontos = revisao_dos_pontos + 1 WHERE id = $1', [salaId]);
     });

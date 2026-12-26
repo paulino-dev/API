@@ -236,7 +236,12 @@ function desenhar() {
   const pronta = estaPronta();
   elementos.vistas.hidden = elementos.chat.hidden = !pronta;
   chat.acompanhar(pronta ? sala.id : undefined);
-  pontos.acompanhar(!trocada && COM_PONTOS.includes(sala?.estado) ? sala.id : undefined);
+  const comPontos = !trocada && COM_PONTOS.includes(sala?.estado);
+  // Fora da sala pronta não há conversa na tela, e ainda se pode enviar ou cancelar um envio.
+  const lugarDosPontos = elementos[pronta ? 'pontos-na-conversa' : 'pontos-no-painel'];
+  if (!lugarDosPontos.contains(elementos['linha-dos-pontos'])) lugarDosPontos.append(elementos['linha-dos-pontos']);
+  elementos['pontos-no-painel'].hidden = pronta || !comPontos;
+  pontos.acompanhar(comPontos ? sala.id : undefined);
 
   elementos.identificacao.hidden = !sala;
   escrever(elementos.projeto, sala?.projetoNome);
@@ -268,10 +273,13 @@ function desenhar() {
 
 /** Na confirmação de encerrar. */
 function desenharPendencias() {
-  const { quantos, podeEnviar } = pontos.pendencias();
-  escrever(elementos.pendencias, avisoDePendencias(quantos));
-  elementos.pendencias.hidden = !quantos;
+  const { podeEnviar, ...quantos } = pontos.pendencias();
+  const frase = avisoDePendencias(quantos);
+  escrever(elementos.pendencias, frase);
+  elementos.pendencias.hidden = !frase;
   elementos['revisar-antes'].hidden = !podeEnviar;
+  elementos['revisar-antes'].className = podeEnviar ? 'principal' : '';
+  elementos['confirmar-encerramento'].className = podeEnviar ? '' : 'principal';
 }
 
 function estaPronta() {

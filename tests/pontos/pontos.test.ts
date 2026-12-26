@@ -44,7 +44,8 @@ const enviar = async (...numeros: number[]) => pontos.enviar(SALA, numeros, awai
 const erro = (status: number, mensagem: string | RegExp = /./) => expect.objectContaining({
   status, message: typeof mensagem === 'string' ? mensagem : expect.stringMatching(mensagem),
 });
-const MUDOU = erro(409, 'A lista mudou. Confira de novo antes de enviar.');
+const MUDOU = erro(409, 'A lista mudou. Confira de novo.');
+const MUDOU_ANTES_DO_ENVIO = erro(409, 'A lista mudou. Confira de novo antes de enviar.');
 
 describe('receber', () => {
   it('as operações mudam a lista e o cursor juntos, e repeti-las não muda nada', async () => {
@@ -321,8 +322,8 @@ describe('o que o cliente faz', () => {
     const antes = await lista();
     for (const acao of [
       () => pontos.incluir(SALA, 1, antiga), () => pontos.editar(SALA, 1, { titulo: 'x' }, antiga), () => pontos.remover(SALA, 1, antiga),
-      () => pontos.enviar(SALA, [1], antiga), () => pontos.enviar(SALA, [1], undefined as never),
     ]) await expect(acao()).rejects.toEqual(MUDOU);
+    for (const revisao of [antiga, undefined as never]) await expect(pontos.enviar(SALA, [1], revisao)).rejects.toEqual(MUDOU_ANTES_DO_ENVIO);
     expect(await lista()).toEqual(antes);
   });
 
@@ -383,6 +384,6 @@ it('`paraAgente` leva a lista na forma que a VM aceita, sem os removidos, e o pr
 it('`pendentes` conta os rascunhos e as mudanças fora da lista', async () => {
   await receber(mudanca(1, 1), mudanca(2, 2), mudanca(3, 3), desfeita(4, 3), registrar(5, 1, { mudancas: [1] }), registrar(6, 2));
   await enviar(2);
-  expect(await pontos.pendentes([SALA, 'ffffffff'])).toEqual(new Map([[SALA, 2]]));
+  expect(await pontos.pendentes([SALA, 'ffffffff'])).toEqual(new Map([[SALA, { pontos: 1, mudancas: 1 }]]));
   expect(await pontos.pendentes([])).toEqual(new Map());
 });

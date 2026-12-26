@@ -85,18 +85,61 @@ it('envia os marcados, com a revisão que a pessoa viu, só depois de confirmar 
   marca(linhas()[0]!).checked = false;
   marca(linhas()[0]!).emitir('change');
   await mudar({ pontos: [ponto(1, { titulo: 'Outro' }), ponto(2, { desfeito: 'tudo' }), ponto(3), ponto(4)] });
+  elemento('ja-conferi').emitir('click');
   expect(linhas().map((linha) => marca(linha).checked)).toEqual([false, false, true, true]);
   expect(elemento('aviso-da-equipe').textContent).toContain('A equipe analisa cada solicitação');
   elemento('enviar-pontos').emitir('click');
   expect([elemento('titulo-da-pergunta').textContent, elemento('texto-da-pergunta').textContent])
     .toEqual(['Enviar 2 pontos para a equipe?', elemento('aviso-da-equipe').textContent]);
+  expect(elemento('itens-da-pergunta').children.map(({ textContent }) => textContent)).toEqual(['3. Ponto 3', '4. Ponto 4']);
   await responder('voltar');
   expect(enviados()).toEqual([]);
   elemento('enviar-pontos').emitir('click');
-  await mudar({ foraDaLista: [{ mudanca: 9, resumo: 'De outra aba' }] }); // depois do que a pessoa viu
   await responder('confirmar');
   expect(enviados()).toEqual([['enviar', { numeros: [3, 4], revisao: 6 }]]);
   expect(elemento('dica-da-revisao').textContent).toBe('2 pontos na fila para a equipe.');
+});
+
+it('a lista que muda com a revisão aberta só pode ser enviada depois de a pessoa dizer que conferiu', async () => {
+  const { elemento, linhas, enviados, responder, mudar, documento } = await abrir([ponto(1), ponto(2), ponto(3, { situacao: 'na-fila' })]);
+  const sinais = () => linhas().map((linha) => achar(linha, ({ className }) => className === 'novidade').textContent);
+  await mudar({ pontos: [ponto(1), ponto(2), ponto(3, { situacao: 'na-fila' }), ponto(4)] }); // fechada: ao abrir, ela lê a de agora
+  elemento('revisar').emitir('click');
+  await passar();
+  expect([elemento('conferir').hidden, elemento('enviar-pontos').disabled]).toEqual([true, false]);
+  await mudar({ pontos: [ponto(1), ponto(2), ponto(3, { situacao: 'enviado' }), ponto(4)] });
+  expect(elemento('conferir').hidden).toBe(true); // só a situação de um já encaminhado
+
+  elemento('enviar-pontos').focus();
+  elemento('enviar-pontos').emitir('click');
+  await mudar({ pontos: [ponto(1, { descricao: 'Outra.' }), ponto(2), ponto(4), ponto(5)] });
+  expect(documento.activeElement).toBe(elemento('ja-conferi')); // o de enviar se desligou, e o foco iria com ele
+  expect(elemento('pergunta-dos-pontos').open).toBe(false); // ela perguntava sobre outra lista
+  expect([elemento('conferir').hidden, elemento('texto-de-conferir').textContent, elemento('enviar-pontos').disabled])
+    .toEqual([false, 'A lista mudou. Confira de novo antes de enviar.', true]);
+  expect(sinais()).toEqual(['Mudou agora', '', '', 'Novo na lista']);
+  expect(elemento('novidades-da-revisao').textContent).toMatch(/^A lista mudou\. Confira de novo antes de enviar\. Mudou: Ponto 1\./);
+  elemento('enviar-pontos').emitir('click');
+  expect([elemento('pergunta-dos-pontos').open, enviados()]).toEqual([false, []]);
+
+  elemento('ja-conferi').emitir('click');
+  expect([elemento('conferir').hidden, elemento('enviar-pontos').disabled, sinais()]).toEqual([true, false, ['', '', '', '']]);
+  elemento('enviar-pontos').emitir('click');
+  await responder('confirmar');
+  expect(enviados()).toEqual([['enviar', { numeros: [1, 2, 4, 5], revisao: 8 }]]);
+});
+
+it('o que a própria pessoa fez não pede conferência, mesmo que o aviso chegue antes da resposta', async () => {
+  const { elemento, linhas, lista } = await abrir([ponto(1), ponto(2)]);
+  elemento('revisar').emitir('click');
+  await passar();
+  botao(linhas()[0]!, 'Remover').emitir('click');
+  elemento('pergunta-dos-pontos').returnValue = 'confirmar';
+  elemento('pergunta-dos-pontos').close();
+  Object.assign(lista, { pontos: [ponto(2)], revisao: 6 });
+  chat.avisos.aoMudarPontos();
+  await passar();
+  expect([linhas().length, elemento('conferir').hidden, elemento('enviar-pontos').disabled]).toEqual([1, true, false]);
 });
 
 it('a recusa aparece, a lista nova vem junto, e nada fica travado', async () => {
@@ -106,7 +149,8 @@ it('a recusa aparece, a lista nova vem junto, e nada fica travado', async () => 
   elemento('enviar-pontos').emitir('click');
   lista.pontos = [ponto(1), ponto(2)];
   await responder('confirmar');
-  expect(elemento('erro-da-revisao').textContent).toBe('A lista mudou. Confira de novo antes de enviar.');
+  expect([elemento('conferir').hidden, elemento('erro-da-revisao').textContent]).toEqual([false, '']); // o mesmo aviso, uma vez só
+  elemento('ja-conferi').emitir('click');
   expect([linhas().length, elemento('enviar-pontos').textContent, elemento('enviar-pontos').disabled]).toEqual([2, 'Enviar 2 pontos', false]);
 });
 
@@ -120,7 +164,7 @@ it('a atualização da lista não apaga o que a pessoa está digitando, nem se o
   descricao.value = 'O que eu escrevi';
   descricao.focus();
   expect([elemento('enviar-pontos').disabled, elemento('dica-da-revisao').textContent]).toEqual([true, 'Salve ou cancele a edição antes de enviar.']);
-  await mudar({ pontos: [ponto(1), ponto(2, { descricao: 'Do agente' }), ponto(3)] });
+  await mudar({ pontos: [ponto(1), ponto(2), ponto(3)] });
   await mudar({ pontos: [ponto(3)] });
   expect(linhas().map((outra) => outra === linha)).toEqual([true, false]);
   expect([descricao.value, documento.activeElement === descricao]).toEqual(['O que eu escrevi', true]);
@@ -153,6 +197,29 @@ it('o erro da edição fica junto do campo, com o texto; salvo, o foco volta a "
   expect([achar(linha, ({ nome }) => nome === 'form').hidden, documento.activeElement === botao(linha, 'Editar')]).toEqual([true, true]);
 });
 
+it('salvar por cima do que outra pessoa mudou pede confirmação, mostra o texto de agora e não perde nada', async () => {
+  const { elemento, linhas, mudar, enviados } = await abrir([ponto(1)]);
+  elemento('revisar').emitir('click');
+  const linha = linhas()[0]!;
+  const conflito = () => achar(linha, ({ className }) => className === 'conflito');
+  botao(linha, 'Editar').emitir('click');
+  const formulario = achar(linha, ({ nome }) => nome === 'form');
+  const [titulo, descricao] = [campo(formulario, 'input'), campo(formulario, 'textarea')];
+  descricao.value = 'A minha';
+  await mudar({ pontos: [ponto(1, { titulo: 'Título de outra aba', descricao: 'De outra aba' })] });
+  expect(conflito().hidden).toBe(true);
+  botao(linha, 'Salvar').emitir('click');
+  await passar();
+  expect([enviados(), conflito().hidden, descricao.value]).toEqual([[], false, 'A minha']);
+  expect(titulo.value).toBe('Título de outra aba'); // nele, a pessoa não tinha mexido
+  expect(conflito().children.map(({ textContent }) => textContent)).toEqual([
+    'Este ponto mudou enquanto você editava. Agora ele diz:', 'Título de outra aba', 'De outra aba', 'Se você salvar, o seu texto fica no lugar deste.',
+  ]);
+  botao(linha, 'Salvar o meu texto').emitir('click');
+  await passar();
+  expect(enviados()).toEqual([['editar', { numero: 1, descricao: 'A minha', revisao: 6 }]]);
+});
+
 it('com o agente trabalhando dá para ler, marcar e cancelar um envio, e mais nada', async () => {
   const { elemento, linhas, enviados } = await abrir([ponto(1), ponto(2, { situacao: 'na-fila' })], { foraDaLista: [{ mudanca: 7, resumo: 'Menu azul' }] });
   elemento('revisar').emitir('click');
@@ -161,7 +228,7 @@ it('com o agente trabalhando dá para ler, marcar e cancelar um envio, e mais na
   const parados = () => [botao(linhas()[0]!, 'Editar'), botao(linhas()[0]!, 'Remover'), botao(elemento('lista-de-fora'), 'Incluir'), elemento('enviar-pontos')].map(({ disabled }) => disabled);
   expect(parados()).toEqual([true, true, true, true]);
   expect(elemento('dica-da-revisao').textContent).toMatch(/^O agente está trabalhando\./);
-  botao(elemento('lista-de-enviados'), 'Cancelar envio').emitir('click');
+  botao(elemento('lista-de-encaminhados'), 'Cancelar envio').emitir('click');
   await passar();
   expect(enviados()).toEqual([['cancelar', { numero: 2 }]]);
   chat.trabalha = false;
@@ -174,11 +241,13 @@ it('inclui uma mudança fora da lista e remove um ponto, este depois de confirma
   elemento('revisar').emitir('click');
   await passar();
   Object.assign(lista, { pontos: [ponto(1), ponto(2, { titulo: 'Menu azul' })], foraDaLista: [] });
-  botao(elemento('lista-de-fora'), 'Incluir').emitir('click');
+  const incluir = botao(elemento('lista-de-fora'), 'Incluir');
+  incluir.emitir('click');
+  expect([incluir.textContent, elemento('dica-da-revisao').textContent]).toEqual(['Incluindo…', 'Incluindo…']);
   await passar();
   expect([elemento('fora').hidden, documento.activeElement]).toEqual([true, achar(linhas()[1]!, ({ nome }) => nome === 'h3')]);
   botao(linhas()[0]!, 'Remover').emitir('click');
-  expect(elemento('titulo-da-pergunta').textContent).toBe('Remover "Ponto 1"?');
+  expect(elemento('titulo-da-pergunta').textContent).toBe('Remover “Ponto 1”?');
   await responder('confirmar');
   expect(enviados()).toEqual([['incluir', { mudanca: 7, revisao: 5 }], ['remover', { numero: 1, revisao: 5 }]]);
 });
@@ -190,23 +259,48 @@ it('quem não abriu a sala lê, sem nenhuma ação', async () => {
   expect(achar(linhas()[0]!, ({ className }) => className === 'frase').textContent).toBe('O cliente disse: “preciso disso”');
   const escondidos = [
     marca(linhas()[0]!), botao(linhas()[0]!, 'Editar').pai as NoFalso, botao(elemento('lista-de-fora'), 'Incluir'),
-    botao(elemento('lista-de-enviados'), 'Cancelar envio'), elemento('enviar-pontos'), elemento('aviso-da-equipe'),
+    botao(elemento('lista-de-encaminhados'), 'Cancelar envio'), elemento('enviar-pontos'), elemento('aviso-da-equipe'),
   ];
   expect(escondidos.map(({ hidden }) => hidden)).toEqual(Array(6).fill(true));
   elemento('encerrar').emitir('click');
-  expect([elemento('pendencias').textContent, elemento('revisar-antes').hidden]).toEqual(['Há 2 pontos não enviados.', true]);
+  expect([elemento('pendencias').textContent, elemento('revisar-antes').hidden]).toEqual(['Há 1 ponto não enviado e 1 mudança fora da lista.', true]);
 });
 
 it('ao encerrar, também na sala pausada, diz quantos faltam e leva à revisão; sem nenhum, não diz nada', async () => {
   const { elemento, mudar, pedidos } = await abrir([ponto(1)], { foraDaLista: [{ mudanca: 7, resumo: 'Menu azul' }], estado: 'pausada' });
   elemento('encerrar').emitir('click');
-  expect([elemento('pendencias').hidden, elemento('pendencias').textContent, elemento('revisar-antes').hidden]).toEqual([false, 'Há 2 pontos não enviados.', false]);
+  expect([elemento('pendencias').hidden, elemento('pendencias').textContent, elemento('revisar-antes').hidden]).toEqual([false, 'Há 1 ponto não enviado e 1 mudança fora da lista.', false]);
+  expect([elemento('revisar-antes').className, elemento('confirmar-encerramento').className]).toEqual(['principal', '']);
   elemento('confirmacao').returnValue = 'revisar';
   elemento('confirmacao').close();
   await passar();
   expect([elemento('revisao').open, pedidos.some((pedido) => pedido.startsWith('DELETE'))]).toEqual([true, false]);
   await mudar({ pontos: [ponto(1, { situacao: 'enviado' })], foraDaLista: [] });
-  expect([elemento('pendencias').hidden, elemento('revisar-antes').hidden]).toEqual([true, true]);
+  expect([elemento('pendencias').hidden, elemento('revisar-antes').hidden, elemento('confirmar-encerramento').className]).toEqual([true, true, 'principal']);
+});
+
+it.each(['pausada', 'desligada'])('na sala %s, a linha fica fora da conversa, e dá para cancelar um envio', async (estado) => {
+  const { elemento, enviados } = await abrir([ponto(1, { situacao: 'na-fila' })], { estado });
+  expect([elemento('chat').hidden, elemento('pontos-no-painel').hidden, elemento('pontos-no-painel').contains(elemento('linha-dos-pontos'))]).toEqual([true, false, true]);
+  expect([elemento('linha-dos-pontos').hidden, elemento('revisar').textContent]).toEqual([false, 'Ver pontos']);
+  elemento('revisar').emitir('click');
+  botao(elemento('lista-de-encaminhados'), 'Cancelar envio').emitir('click');
+  await passar();
+  expect(enviados()).toEqual([['cancelar', { numero: 1 }]]);
+});
+
+it('a linha volta para a conversa quando a sala volta', async () => {
+  const { elemento, sala } = await abrir([ponto(1)], { estado: 'pausada' });
+  sala.estado = 'pronta';
+  await passar(5000);
+  expect([elemento('pontos-no-painel').hidden, elemento('pontos-na-conversa').contains(elemento('linha-dos-pontos'))]).toEqual([true, true]);
+});
+
+it('o que não pôde ser enviado fica num grupo próprio', async () => {
+  const { elemento } = await abrir([ponto(1, { situacao: 'enviado' }), ponto(2, { situacao: 'impossivel' })]);
+  const textos = (lista: string) => elemento(lista).children.map((linha) => campo(linha, 'p').textContent);
+  expect([elemento('encaminhados').hidden, textos('lista-de-encaminhados')]).toEqual([false, ['1. Ponto 1 — enviado']]);
+  expect([elemento('falhos').hidden, textos('lista-de-falhos')]).toEqual([false, ['2. Ponto 2 — não foi possível enviar; fale com a equipe']]);
 });
 
 it('a consulta que falha é repetida, e a tela fica com o que tinha', async () => {

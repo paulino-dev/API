@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { lerConsulta, OUTRA_SALA } from '../chat/rotas.js';
 import { lerCorpo } from '../corpo-do-pedido.js';
 import { eObjeto } from '../json.js';
-import type { Pontos } from '../pontos/pontos.js';
+import type { Pendentes, Pontos } from '../pontos/pontos.js';
 import type { Projetos } from '../projetos/projetos.js';
 import { responderJson } from '../resposta-json.js';
 import type { Conexoes } from '../salas/conexoes.js';
@@ -130,8 +130,10 @@ export function recusaDaSala(erro: unknown): { status: number; erro: string } | 
 }
 
 /** Quantos pontos e mudanças fora da lista não foram enviados; falta se não há nenhum. */
-export const pendencias = (pendentes: Map<string, number>, id: string) => (
-  pendentes.has(id) ? { pontosPendentes: pendentes.get(id) } : {});
+export function pendencias(pendentes: Map<string, Pendentes>, id: string) {
+  const daSala = pendentes.get(id);
+  return daSala && { pontosPendentes: daSala.pontos, mudancasForaDaLista: daSala.mudancas };
+}
 
 /** Campo a campo, para que nada novo em `SalaDoUsuario` chegue ao cliente sem ser escolhido. */
 function paraTela(sala: SalaDoUsuario, usuario: Usuario) {

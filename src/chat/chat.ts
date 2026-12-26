@@ -18,10 +18,12 @@ export interface DependenciasDoChat {
   pontos?: Pick<BuscaDePontos, 'buscarAgora'> & Pick<Pontos, 'paraAgente'>; // a lista que vai com cada pedido
   limiteDoHistorico?: number; // por sala, em bytes
   esperaDaReposicaoMs?: number;
+  esperaDoPedidoMs?: number;
 }
 
 const MENOR_SALDO_USD = 0.01; // o mesmo do agente: com menos, nenhum pedido chega ao fim
 const ESPERA_DA_REPOSICAO_MS = 5000; // ao ligar, o agente manda o que faltou, sem dizer onde termina
+const ESPERA_DO_PEDIDO_MS = 20_000; // do aceite ao evento dele; a tela espera o mesmo
 const PRAZO_DOS_PONTOS_MS = 5000; // antes de cada pedido
 const PRAZO_DA_GRAVACAO_MS = 2000; // depois dele, a entrega não espera mais o disco
 
@@ -58,6 +60,7 @@ interface Conversa {
   ocupada: boolean; // chegou um `pedido` cujo `fim` ainda não chegou
   enviando: number; // pedidos daqui a caminho do agente
   enviados: number; // pedidos daqui cujo evento `pedido` ainda não chegou
+  aceitoEm: number; // quando o agente aceitou o último
   aceito: boolean; // o agente aceitou um pedido, e o `fim` dele ainda não contou como uso; ele atende um por vez
   daqui: boolean; // o que está em andamento é um deles
   atividade?: EventoPassageiro;
@@ -101,6 +104,7 @@ export class Chat {
     const resposta = await conversa.cliente.pedir(texto, saldoUsd, { ...(pontos && { pontos }), ...(autor !== undefined && { autor }) });
     if (resposta === 'aceito') {
       conversa.aceito = true;
+      conversa.aceitoEm = performance.now();
       this.d.usou?.(sala.id);
     } else if (conversa.enviados > 0) conversa.enviados--;
     else conversa.daqui = false;
@@ -161,7 +165,9 @@ export class Chat {
     const conversa = this.conversas.get(salaId);
     const espera = this.d.esperaDaReposicaoMs ?? ESPERA_DA_REPOSICAO_MS;
     if (!conversa?.conectado || performance.now() - conversa.conectadoDesde < espera) return undefined;
-    return conversa.ocupada || conversa.enviando > 0;
+    // O evento de um pedido aceito pode nunca chegar.
+    const vaiComecar = conversa.enviados > 0 && performance.now() - conversa.aceitoEm < (this.d.esperaDoPedidoMs ?? ESPERA_DO_PEDIDO_MS);
+    return conversa.ocupada || conversa.enviando > 0 || vaiComecar;
   }
 
   /** Quem fala com o agente da sala, enquanto houver ligação com ele. */
@@ -211,7 +217,7 @@ export class Chat {
       const historico = new Historico(this.d.pastaDeDados, sala.id, this.d.limiteDoHistorico);
       conversa = {
         endereco, cliente, parar: () => {}, fila: [], historico, telas: new Set(), conectado: false, conectadoDesde: 0,
-        enviando: 0, enviados: 0, aceito: false, daqui: false,
+        enviando: 0, enviados: 0, aceitoEm: -Infinity, aceito: false, daqui: false,
         ocupada: historico.eventos.findLast(({ tipo }) => tipo === 'pedido' || tipo === 'fim')?.tipo === 'pedido',
         recebido: historico.ultimo,
         gastoUsd: historico.eventos.findLast((evento) => evento.tipo === 'fim')?.custoDaSalaUsd ?? 0,

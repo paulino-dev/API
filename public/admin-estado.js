@@ -160,13 +160,13 @@ const gastoETeto = ({ gastoUsd, tetoUsd }) => `${emDolares(gastoUsd)} de ${emDol
 const versao = ({ id, branch, commit }) => juntos([branch && `branch ${branch}`, commit?.slice(0, 7), `sala ${id}`]);
 
 export function perguntaDoEncerramento(sala) {
-  const { projetoNome, donoNome, minha, semDono, naoGuardou, pontosPendentes } = sala;
+  const { projetoNome, donoNome, minha, semDono, naoGuardou, pontosPendentes: pontos, mudancasForaDaLista: mudancas } = sala;
   const alteracoes = naoGuardou
     ? 'As alterações do código não puderam ser guardadas da última vez, e podem se perder.'
     : 'A plataforma tenta guardar as alterações do código antes.';
   return {
     titulo: `Encerrar a ${semDono ? 'sala sem dono' : minha ? 'sua sala' : `sala de ${donoNome}`}?`,
-    texto: `É a sala ${sala.id}, do projeto ${projetoNome}. Ela sai do ar para quem a usa, e não é possível desfazer. ${[alteracoes, avisoDePendencias(pontosPendentes)].filter(Boolean).join(' ')}`,
+    texto: `É a sala ${sala.id}, do projeto ${projetoNome}. Ela sai do ar para quem a usa, e não é possível desfazer. ${[alteracoes, avisoDePendencias({ pontos, mudancas })].filter(Boolean).join(' ')}`,
   };
 }
 

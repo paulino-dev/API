@@ -48,8 +48,9 @@ export class NoFalso {
     const documento = globalThis.document as unknown as NoFalso | undefined;
     if (documento?.activeElement === this) documento.activeElement = documento.body; // como no navegador
   }
-  replaceChildren(...nos: NoFalso[]) {
+  replaceChildren(...nos: (NoFalso | string)[]) {
     for (const no of [...this.filhos]) no.remove();
+    this.textContent = '';
     this.append(...nos);
   }
   querySelector(nome: string): NoFalso | null { return this.filhos.find((no) => no.nome === nome) ?? null; }

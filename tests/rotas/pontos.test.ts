@@ -28,7 +28,8 @@ import { ContasFalsas } from '../apoio/servico-falso.js';
 
 const ID = novaSala().id;
 const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('imagem')]);
-const MUDOU = 'A lista mudou. Confira de novo antes de enviar.';
+const MUDOU = 'A lista mudou. Confira de novo.';
+const MUDOU_ANTES_DO_ENVIO = 'A lista mudou. Confira de novo antes de enviar.';
 const SEM_LIGACAO = 'Sem ligação com a sala. Tente de novo em instantes.';
 
 let esquema: EsquemaDeTeste | undefined;
@@ -178,7 +179,7 @@ describe('mexer na lista', () => {
     const { agir } = await subir();
     const antiga = await daVez();
     await agir('editar', { numero: 1, titulo: 'De outra aba', revisao: antiga });
-    for (const [acao, corpo] of acoes(antiga).slice(0, 4)) expect(await agir(acao, corpo), acao).toEqual({ status: 409, erro: MUDOU });
+    for (const [acao, corpo] of acoes(antiga).slice(0, 4)) expect(await agir(acao, corpo), acao).toEqual({ status: 409, erro: acao === 'enviar' ? MUDOU_ANTES_DO_ENVIO : MUDOU });
     expect(await situacoes()).toEqual([[1, 'rascunho'], [2, 'rascunho']]);
   });
 });
@@ -208,7 +209,7 @@ describe('o que falta na VM', () => {
   it.each([['incluir', { mudanca: 2 }], ['enviar', { numeros: [1] }]])('%s busca antes e, se algo chegou, pede para conferir de novo', async (acao, corpo) => {
     const { agir } = await subir({ buscar: async () => { await pontos.receber(ID, [desfeita(5, 1)]); return true; } });
     const revisao = await daVez();
-    expect(await agir(acao, { ...corpo, revisao })).toEqual({ status: 409, erro: MUDOU });
+    expect(await agir(acao, { ...corpo, revisao })).toEqual({ status: 409, erro: acao === 'enviar' ? MUDOU_ANTES_DO_ENVIO : MUDOU });
     expect(await situacoes()).toEqual([[1, 'rascunho'], [2, 'rascunho']]);
     expect(await agir(acao, { ...corpo, revisao: await daVez() })).toEqual({ status: 204 });
   });
@@ -270,11 +271,10 @@ describe('a imagem', () => {
 
 it('a lista de salas diz quantos pontos não foram enviados, na tela inicial e na administração', async () => {
   const { pedir, agir } = await subir();
-  const quantos = async () => [
-    (await pedir('GET', 'salas')).dados.salas[0].pontosPendentes, (await pedir('GET', 'admin/salas', undefined, 'equipe')).dados.abertas[0].pontosPendentes,
-  ];
-  expect(await quantos()).toEqual([3, 3]);
+  const quantos = async () => [(await pedir('GET', 'salas')).dados.salas[0], (await pedir('GET', 'admin/salas', undefined, 'equipe')).dados.abertas[0]]
+    .map(({ pontosPendentes, mudancasForaDaLista }) => [pontosPendentes, mudancasForaDaLista]);
+  expect(await quantos()).toEqual([[2, 1], [2, 1]]);
   await agir('incluir', { mudanca: 2, revisao: await daVez() });
   await agir('enviar', { numeros: [1, 2, 3], revisao: await daVez() });
-  expect(await quantos()).toEqual([undefined, undefined]);
+  expect(await quantos()).toEqual([[undefined, undefined], [undefined, undefined]]);
 });

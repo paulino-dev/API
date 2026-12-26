@@ -481,6 +481,17 @@ describe('Chat', () => {
       expect(chat.ocupada(sala.id)).toBe(false);
     });
 
+    it('o pedido aceito já conta antes de o evento dele chegar, mas não para sempre: ele pode nunca chegar', async () => {
+      const { chat } = novoChat(undefined, 0, undefined, undefined, undefined, { esperaDoPedidoMs: 200 });
+      chat.acompanhar(sala, servico.endereco);
+      await vi.waitFor(() => expect(chat.ocupada(sala.id)).toBe(false));
+      expect(await chat.pedir(sala, servico.endereco, 'oi')).toBe('aceito');
+      expect(chat.ocupada(sala.id)).toBe(true);
+      await vi.waitFor(() => expect(chat.ocupada(sala.id)).toBe(false));
+      conversa.emitir(pedido(1));
+      await vi.waitFor(() => expect(chat.ocupada(sala.id)).toBe(true));
+    });
+
     it('depois de um reinício, sabe do pedido que já estava guardado', async () => {
       const antes = novoChat().chat;
       antes.acompanhar(sala, servico.endereco);

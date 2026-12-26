@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { LIMITES_DOS_PONTOS } from '../../agente/src/pontos.ts';
 import {
-  AVISO, avisoDePendencias, botaoDoEnvio, contagem, dizerFrase, escolher, estaMarcado, linhaDosPontos, marcados, novidades, pendentes, separar, situacaoDoPonto,
+  aConferir, AVISO, avisoDePendencias, botaoDoEnvio, contagem, dizerFrase, escolher, estaMarcado, LIMITES, linhaDosPontos, marcados, novidades, pendentes, separar, situacaoDoPonto,
 } from '../../public/pontos-estado.js';
 import type { ListaDePontos, PontoNaTela } from '../../src/pontos/pontos.js';
 
@@ -56,7 +57,7 @@ describe('cada ponto', () => {
     expect(situacaoDoPonto(ponto(1, { situacao: 'impossivel' }))).toBe('não foi possível enviar; fale com a equipe');
     expect(situacaoDoPonto(ponto(1))).toBe('');
     expect(situacaoDoPonto(ponto(1, { desfeito: 'tudo' }))).toBe('a mudança foi desfeita');
-    expect(situacaoDoPonto(ponto(1, { desfeito: 'parte' }))).toBe('parte da mudança foi desfeita');
+    expect(situacaoDoPonto(ponto(1, { desfeito: 'parte' }))).toBe('parte da mudança foi desfeita: confira o texto');
   });
 
   it('diz de quem é a frase, e nada se ela não foi guardada', () => {
@@ -66,13 +67,13 @@ describe('cada ponto', () => {
     expect(dizerFrase(ponto(1, { frase: '', fraseDe: 'Ana' }), true)).toBe('');
   });
 
-  it('os que ainda não foram ficam separados dos enviados; o que está sendo editado não sai do lugar', () => {
-    const { pontos } = lista([ponto(1), ponto(2, { situacao: 'na-fila' }), enviado(3)]);
+  it('os que ainda não foram, os encaminhados e os que falharam ficam separados; o que está sendo editado não sai do lugar', () => {
+    const { pontos } = lista([ponto(1), ponto(2, { situacao: 'na-fila' }), enviado(3), ponto(4, { situacao: 'impossivel' })]);
     const numeros = (itens: PontoNaTela[]) => itens.map(({ numero }) => numero);
     const partes = separar(pontos, new Map());
-    expect([numeros(partes.rascunhos), numeros(partes.enviados)]).toEqual([[1], [2, 3]]);
+    expect([numeros(partes.rascunhos), numeros(partes.encaminhados), numeros(partes.falhos)]).toEqual([[1], [2, 3], [4]]);
     const editando = separar(pontos, new Map([[2, pontos[1]!], [9, ponto(9)]])); // o 9 saiu da lista durante a edição
-    expect([numeros(editando.rascunhos), numeros(editando.enviados)]).toEqual([[1, 2, 9], [3]]);
+    expect([numeros(editando.rascunhos), numeros(editando.encaminhados)]).toEqual([[1, 2, 9], [3]]);
   });
 });
 
@@ -90,11 +91,58 @@ it('o aviso é o texto fixo', () => {
   expect(AVISO).toBe('A equipe analisa cada solicitação antes de implementar, para validar a melhor solução. Se tiver uma alternativa, ela entra em contato com você.');
 });
 
-it('ao encerrar, diz quantos não foram enviados, contando as mudanças fora da lista', () => {
-  expect(pendentes(undefined)).toBe(0);
-  expect(pendentes(lista([ponto(1), enviado(2)], 5))).toBe(2);
-  expect([avisoDePendencias(0), avisoDePendencias(undefined), avisoDePendencias(1), avisoDePendencias(2)])
-    .toEqual(['', '', 'Há 1 ponto não enviado.', 'Há 2 pontos não enviados.']);
+it('os limites são os da plataforma', () => {
+  expect(LIMITES).toEqual({ titulo: LIMITES_DOS_PONTOS.titulo, descricao: LIMITES_DOS_PONTOS.descricao });
+});
+
+it('ao encerrar, conta os pontos não enviados e as mudanças fora da lista, cada um com o seu número', () => {
+  expect(pendentes(undefined)).toEqual({ pontos: 0, mudancas: 0 });
+  expect(pendentes(lista([ponto(1), enviado(2)], 5, 6))).toEqual({ pontos: 1, mudancas: 2 });
+  const aviso = (pontos?: number, mudancas?: number) => avisoDePendencias({ pontos, mudancas });
+  expect([aviso(), aviso(0, 0), aviso(3, 2), aviso(1, 1), aviso(3), aviso(1), aviso(0, 2), aviso(undefined, 1)]).toEqual([
+    '', '', 'Há 3 pontos não enviados e 2 mudanças fora da lista.', 'Há 1 ponto não enviado e 1 mudança fora da lista.',
+    'Há 3 pontos não enviados.', 'Há 1 ponto não enviado.', 'Há 2 mudanças fora da lista.', 'Há 1 mudança fora da lista.',
+  ]);
+});
+
+describe('o que mudou sem a pessoa', () => {
+  const antes = lista([ponto(1), ponto(2), ponto(3, { situacao: 'na-fila' })], 7);
+  const marcas = (depois: ListaDePontos, minha?: { acao: string; dados: object }) => {
+    const mudou = aConferir(antes, depois, minha);
+    return mudou && [...mudou];
+  };
+
+  it('os pontos novos, alterados e devolvidos à lista são marcados; o que saiu e o que ficou fora também contam', () => {
+    expect(marcas(antes)).toBeUndefined();
+    expect(marcas(lista([ponto(1, { descricao: 'Outra.' }), ponto(2), ponto(3), ponto(4)], 7))).toEqual([[1, 'mudou'], [3, 'novo'], [4, 'novo']]);
+    for (const campos of [{ frase: 'x' }, { desfeito: 'parte' as const }, { depois: { mudanca: 1, tela: 0 } }]) {
+      expect(marcas(lista([ponto(1, campos), ponto(2), antes.pontos[2]!], 7))).toEqual([[1, 'mudou']]);
+    }
+    expect(marcas(lista([ponto(1), antes.pontos[2]!], 7))).toEqual([]);
+    expect(marcas(lista(antes.pontos, 7, 8))).toEqual([]);
+    expect(marcas(lista(antes.pontos))).toEqual([]);
+  });
+
+  it('a situação de um ponto já encaminhado não conta', () => {
+    expect(marcas(lista([ponto(1), ponto(2), enviado(3)], 7))).toBeUndefined();
+    expect(marcas(lista([ponto(1), ponto(2), ponto(3, { situacao: 'impossivel' })], 7))).toBeUndefined();
+  });
+
+  it('o que a própria pessoa fez não conta, e o que veio junto, sim', () => {
+    const [um, dois, tres] = antes.pontos as [PontoNaTela, PontoNaTela, PontoNaTela];
+    const casos: [string, object, ListaDePontos][] = [
+      ['editar', { numero: 1 }, lista([ponto(1, { titulo: 'Meu' }), dois, tres], 7)],
+      ['remover', { numero: 1 }, lista([dois, tres], 7)],
+      ['enviar', { numeros: [1, 2] }, lista([ponto(1, { situacao: 'na-fila' }), enviado(2), tres], 7)],
+      ['cancelar', { numero: 3 }, lista([um, dois, ponto(3)], 7)],
+      ['incluir', { mudanca: 7 }, lista([um, dois, tres, ponto(4)])],
+    ];
+    for (const [acao, dados, depois] of casos) {
+      expect(marcas(depois, { acao, dados }), acao).toBeUndefined();
+      const comOutro = { ...depois, pontos: [...depois.pontos, ponto(9)] };
+      expect(marcas(comOutro, { acao, dados }), acao).toEqual([[9, 'novo']]);
+    }
+  });
 });
 
 it('o leitor de tela sabe o que mudou na lista, e nada na primeira vez', () => {

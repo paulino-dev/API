@@ -385,8 +385,8 @@ describe('inicio.js', () => {
     expect(local.assign).toHaveBeenCalledExactlyOnceWith('/_plataforma/sala.html?sala=bbbbbbb2');
   });
 
-  it.each([[2, 'Há 2 pontos não enviados.', false], [undefined, '', true]])('ao encerrar, com %s pontos pendentes', async (pontosPendentes, frase, escondida) => {
-    const { elemento, botoes } = await abrir([{ ...daPessoa('0000000a', 'desligada'), pontosPendentes }]);
+  it.each([[2, 1, 'Há 2 pontos não enviados e 1 mudança fora da lista.', false], [undefined, undefined, '', true]])('ao encerrar, com %s pontos e %s mudanças pendentes', async (pontosPendentes, mudancasForaDaLista, frase, escondida) => {
+    const { elemento, botoes } = await abrir([{ ...daPessoa('0000000a', 'desligada'), pontosPendentes, mudancasForaDaLista }]);
     botoes()[0]!.emitir('click');
     expect([elemento('confirmacao').open, elemento('pendencias').textContent, elemento('pendencias').hidden]).toEqual([true, frase, escondida]);
   });

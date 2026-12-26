@@ -1,8 +1,8 @@
 import { motivoDaFalha, pedir } from './api.js';
 import { escrever } from './escrever.js';
 import {
-  AVISO, botaoDoEnvio, contagem, contarPontos, dizerFrase, escolher, estaMarcado, LIMITES, linhaDosPontos, marcados, novidades, pendentes, separar,
-  situacaoDoPonto,
+  aConferir, AVISO, botaoDoEnvio, contagem, contarPontos, dizerFrase, escolher, estaMarcado, haPendentes, LIMITES, linhaDosPontos, marcados, novidades,
+  pendentes, separar, situacaoDoPonto,
 } from './pontos-estado.js';
 
 const IMAGEM = `${location.origin}/_plataforma/api/sala/pontos/imagem`;
@@ -12,6 +12,8 @@ const LIMITE_DA_ACAO_MS = 40_000; // a plataforma traz antes o que falta da sala
 const TRABALHANDO = 'O agente está trabalhando. Você pode ler; para editar ou enviar, espere ele terminar.';
 const EDITANDO = 'Salve ou cancele a edição antes de enviar.';
 const SEM_LISTA = 'Não foi possível buscar os pontos. Tentando de novo…';
+const MUDOU = 'A lista mudou. Confira de novo antes de enviar.';
+const MARCAS = { novo: 'Novo na lista', mudou: 'Mudou agora' };
 const VAZIA = 'Nenhum ponto definido ainda. Eles aparecem aqui conforme você conversa com o agente.';
 const CAMPOS = [['titulo', 'Título', 'input'], ['descricao', 'Descrição', 'textarea']];
 const MOMENTOS = [['antes', 'Antes'], ['depois', 'Depois']];
@@ -22,7 +24,7 @@ export function criarPontos({ trabalhando, aoMudar }) {
   const revisao = porId('revisao');
   const pergunta = porId('pergunta-dos-pontos');
   const titulo = porId('titulo-da-revisao');
-  const itens = { rascunhos: new Map(), fora: new Map(), enviados: new Map() };
+  const itens = { rascunhos: new Map(), fora: new Map(), encaminhados: new Map(), falhos: new Map() };
 
   let sala; // o id
   let lista; // undefined até a primeira consulta que der certo
@@ -33,14 +35,19 @@ export function criarPontos({ trabalhando, aoMudar }) {
   let escolhas = new Map();
   const editando = new Map(); // pelo número, o ponto como era ao abrir a edição
   let agindo = '';
+  let incluindo; // a mudança
+  let minha; // a ação que deu certo e ainda não se viu na lista
+  let conferencia; // o que mudou com a revisão aberta, pelo número; `undefined` se não há o que conferir
   let erro = '';
   let feito = '';
   let aoConfirmar;
 
   escrever(porId('aviso-da-equipe'), AVISO);
+  escrever(porId('texto-de-conferir'), MUDOU);
   porId('revisar').addEventListener('click', abrir);
   porId('fechar-revisao').addEventListener('click', () => revisao.close());
   porId('enviar-pontos').addEventListener('click', confirmarEnvio);
+  porId('ja-conferi').addEventListener('click', jaConferi);
   porId('fechar-ampliada').addEventListener('click', () => porId('ampliada').close());
   revisao.addEventListener('close', () => {
     // O navegador devolve o foco a quem abriu, que pode ter sumido.
@@ -49,6 +56,7 @@ export function criarPontos({ trabalhando, aoMudar }) {
   pergunta.addEventListener('close', () => {
     if (pergunta.returnValue === 'confirmar') aoConfirmar?.();
     aoConfirmar = undefined;
+    if (revisao.open && perdeuOFoco()) (conferencia ? porId('ja-conferi') : titulo).focus(); // ela pode ter se fechado sozinha
   });
 
   /** `undefined` enquanto a sala não tem pontos a mostrar. O que a pessoa escreveu fica para quando ela voltar. */
@@ -83,19 +91,44 @@ export function criarPontos({ trabalhando, aoMudar }) {
     try {
       const nova = await pedir('GET', `sala/pontos?sala=${esta}`, LIMITE_DA_CONSULTA_MS);
       if (!nova) throw new Error('A resposta veio vazia.');
-      const novidade = agindo ? '' : novidades(lista, nova); // do que a própria pessoa fez, a tela já diz
-      if (novidade) escrever(porId(revisao.open ? 'novidades-da-revisao' : 'novidades-dos-pontos'), novidade);
+      const antes = lista;
       lista = nova;
       salaDaLista = esta;
+      if (!agindo) receberMudanca(antes); // durante a ação, ainda não se sabe o que é dela
       falhou = false;
     } catch {
       falhou = true; // a próxima consulta da sala tenta de novo
     }
     desenhar();
+    // O botão de enviar se desligou, e o foco iria com ele.
+    if (conferencia && document.activeElement === porId('enviar-pontos')) porId('ja-conferi').focus();
+  }
+
+  /** A pessoa só envia o que viu: o que mudar com a revisão aberta, e não por ação dela, precisa ser conferido. */
+  function receberMudanca(antes) {
+    if (!antes) return;
+    const deOutro = aConferir(antes, lista, minha);
+    const daPessoa = Boolean(minha);
+    minha = undefined;
+    const pedeConferencia = Boolean(deOutro) && revisao.open && podeMexer();
+    if (pedeConferencia) {
+      conferencia = new Map([...(conferencia ?? []), ...[...deOutro].filter(([numero]) => conferencia?.get(numero) !== 'novo')]);
+      pergunta.close(''); // era sobre a lista de antes
+    }
+    const novidade = daPessoa && !deOutro ? '' : novidades(antes, lista); // do que a própria pessoa fez, a tela já diz
+    if (novidade) escrever(porId(revisao.open ? 'novidades-da-revisao' : 'novidades-dos-pontos'), pedeConferencia ? `${MUDOU} ${novidade}` : novidade);
+  }
+
+  function jaConferi() {
+    conferencia = undefined;
+    desenhar();
+    if (porId('enviar-pontos').disabled) titulo.focus();
+    else porId('enviar-pontos').focus();
   }
 
   function abrir() {
     erro = feito = '';
+    conferencia = undefined;
     desenhar();
     revisao.showModal();
     carregar();
@@ -105,20 +138,25 @@ export function criarPontos({ trabalhando, aoMudar }) {
   async function agir(acao, dados, { aviso = '', foco, aoFalhar } = {}) {
     if (agindo) return;
     const origem = document.activeElement;
+    const antes = lista;
     agindo = acao;
+    incluindo = dados.mudanca;
     erro = feito = '';
     desenhar();
     let falha;
     try {
       await pedir('POST', `sala/pontos/${acao}?sala=${sala}`, LIMITE_DA_ACAO_MS, dados);
       if (acao === 'editar') editando.delete(dados.numero);
+      minha = { acao, dados };
       feito = aviso;
     } catch (motivo) {
       falha = motivo;
     }
     await carregar();
     agindo = '';
-    if (falha && !aoFalhar?.(falha)) erro = motivoDaFalha(falha);
+    if (lista !== antes) receberMudanca(antes);
+    const jaAvisado = conferencia && falha?.message.startsWith('A lista mudou.');
+    if (falha && !aoFalhar?.(falha) && !jaAvisado) erro = motivoDaFalha(falha);
     desenhar();
     if (!revisao.open || !perdeuOFoco()) return;
     const destino = (falha ? undefined : foco?.()) ?? origem;
@@ -130,29 +168,35 @@ export function criarPontos({ trabalhando, aoMudar }) {
     return [document.body, revisao, null].includes(document.activeElement);
   }
 
-  /** Vale a lista que está na tela agora: se ela mudar até a resposta, a plataforma recusa, e a pessoa confere de novo. */
-  function confirmar({ titulo: oQue, texto, botao }, fazer) {
+  function confirmar({ titulo: oQue, texto, botao, itens: quais = [] }, fazer) {
     escrever(porId('titulo-da-pergunta'), oQue);
     escrever(porId('texto-da-pergunta'), texto);
     escrever(porId('confirmar-pergunta'), botao);
+    porId('itens-da-pergunta').hidden = quais.length === 0;
+    porId('itens-da-pergunta').replaceChildren(...quais.map((item) => {
+      const linha = criar('li');
+      linha.textContent = item;
+      return linha;
+    }));
     aoConfirmar = fazer;
     pergunta.returnValue = '';
     pergunta.showModal();
   }
 
   function confirmarEnvio() {
+    if (porId('enviar-pontos').disabled) return;
     const numeros = marcados(lista.pontos, escolhas);
-    const dados = { numeros, revisao: lista.revisao };
     const quantos = contarPontos(numeros.length);
-    confirmar({ titulo: `Enviar ${quantos} para a equipe?`, texto: AVISO, botao: 'Enviar' }, () => (
-      agir('enviar', dados, { aviso: `${quantos} na fila para a equipe.` })
+    const nomes = lista.pontos.filter(({ numero }) => numeros.includes(numero)).map(({ numero, titulo: nome }) => `${numero}. ${nome}`);
+    // Se o que ela mostra mudar, a pergunta se fecha: a revisão da lista é a da hora do sim.
+    confirmar({ titulo: `Enviar ${quantos} para a equipe?`, itens: nomes, texto: AVISO, botao: 'Enviar' }, () => (
+      agir('enviar', { numeros, revisao: lista.revisao }, { aviso: `${quantos} na fila para a equipe.` })
     ));
   }
 
   function confirmarRemocao({ numero, titulo: nome }) {
-    const dados = { numero, revisao: lista.revisao };
-    confirmar({ titulo: `Remover "${nome}"?`, texto: 'O ponto sai da lista e não vai para a equipe. A aplicação continua como está.', botao: 'Remover' }, () => (
-      agir('remover', dados, { aviso: `Removido: ${nome}.` })
+    confirmar({ titulo: `Remover “${nome}”?`, texto: 'O ponto sai da lista e não vai para a equipe. A aplicação continua como está.', botao: 'Remover' }, () => (
+      agir('remover', { numero, revisao: lista.revisao }, { aviso: `Removido: ${nome}.` })
     ));
   }
 
@@ -168,6 +212,7 @@ export function criarPontos({ trabalhando, aoMudar }) {
 
   function editar(ponto) {
     const item = itens.rascunhos.get(ponto.numero);
+    item.emConflito = false;
     editando.set(ponto.numero, ponto);
     for (const [nome] of CAMPOS) {
       item.campos[nome].campo.value = ponto[nome];
@@ -189,10 +234,16 @@ export function criarPontos({ trabalhando, aoMudar }) {
   function salvar(item) {
     if (agindo || trabalhando()) return;
     const { numero } = item.dado;
-    const antes = editando.get(numero);
-    const novos = Object.fromEntries(CAMPOS.map(([nome]) => [nome, item.campos[nome].campo.value]).filter(([nome, valor]) => valor !== antes[nome]));
+    const mudouPorFora = atualizarEdicao(item);
+    const novos = Object.fromEntries(CAMPOS.map(([nome]) => [nome, item.campos[nome].campo.value]).filter(([nome, valor]) => valor !== item.dado[nome]));
     if (Object.keys(novos).length === 0) return deixarDeEditar(item.dado);
     mostrarErros(item, {});
+    if (mudouPorFora) {
+      item.emConflito = true;
+      desenhar();
+      item.conflito.focus();
+      return;
+    }
     agir('editar', { numero, ...novos, revisao: lista.revisao }, {
       aviso: 'Ponto alterado.', foco: () => itens.rascunhos.get(numero)?.editar,
       aoFalhar: (falha) => {
@@ -202,6 +253,20 @@ export function criarPontos({ trabalhando, aoMudar }) {
         return true;
       },
     });
+  }
+
+  /** Se o ponto mudou desde que a edição abriu, ela passa a valer sobre o de agora: o que a pessoa digitou fica, e o resto se atualiza. */
+  function atualizarEdicao(item) {
+    const { dado } = item;
+    const antes = editando.get(dado.numero);
+    if (CAMPOS.every(([nome]) => antes[nome] === dado[nome])) return false;
+    for (const [nome] of CAMPOS) {
+      const { campo, contar } = item.campos[nome];
+      if (campo.value === antes[nome]) campo.value = dado[nome];
+      contar();
+    }
+    editando.set(dado.numero, dado);
+    return true;
   }
 
   function mostrarErros(item, erros) {
@@ -232,10 +297,10 @@ export function criarPontos({ trabalhando, aoMudar }) {
 
   function desenharRevisao() {
     const { pontos = [], foraDaLista = [] } = lista ?? {};
-    const { rascunhos, enviados } = separar(pontos, editando);
+    const { rascunhos, encaminhados, falhos } = separar(pontos, editando);
     const parado = Boolean(agindo) || trabalhando();
     escrever(titulo, podeMexer() ? 'Revisar e enviar' : 'Pontos definidos');
-    const vazia = rascunhos.length + enviados.length + foraDaLista.length === 0;
+    const vazia = rascunhos.length + encaminhados.length + falhos.length + foraDaLista.length === 0;
     porId('sem-pontos').hidden = !vazia;
     escrever(porId('sem-pontos'), lista ? VAZIA : falhou ? '' : 'Buscando os pontos…');
     porId('rascunhos').hidden = rascunhos.length === 0;
@@ -243,17 +308,21 @@ export function criarPontos({ trabalhando, aoMudar }) {
     porId('fora').hidden = foraDaLista.length === 0;
     sincronizar(porId('lista-de-fora'), itens.fora, foraDaLista, ({ mudanca }) => mudanca, () => criarCurto('Incluir', incluir), (item) => {
       desenharCurto(item, `“${item.dado.resumo}”`, item.dado.resumo, podeMexer(), parado);
+      rotular(item.botao, agindo === 'incluir' && item.dado.mudanca === incluindo ? 'Incluindo…' : 'Incluir');
     });
-    porId('enviados').hidden = enviados.length === 0;
-    sincronizar(porId('lista-de-enviados'), itens.enviados, enviados, ({ numero }) => numero, () => criarCurto('Cancelar envio', cancelar), (item) => {
-      const { numero, titulo: nome, situacao } = item.dado;
-      desenharCurto(item, `${numero}. ${nome} — ${situacaoDoPonto(item.dado)}`, nome, podeMexer() && situacao === 'na-fila', Boolean(agindo));
-    });
+    for (const [grupo, dela] of Object.entries({ falhos, encaminhados })) {
+      porId(grupo).hidden = dela.length === 0;
+      sincronizar(porId(`lista-de-${grupo}`), itens[grupo], dela, ({ numero }) => numero, () => criarCurto('Cancelar envio', cancelar), (item) => {
+        const { numero, titulo: nome, situacao } = item.dado;
+        desenharCurto(item, `${numero}. ${nome} — ${situacaoDoPonto(item.dado)}`, nome, podeMexer() && situacao === 'na-fila', Boolean(agindo));
+      });
+    }
 
     const { texto, desligado } = botaoDoEnvio(marcados(pontos, escolhas).length);
     const enviar = porId('enviar-pontos');
     enviar.hidden = porId('aviso-da-equipe').hidden = !podeMexer();
-    enviar.disabled = desligado || parado || editando.size > 0;
+    enviar.disabled = desligado || parado || editando.size > 0 || Boolean(conferencia);
+    porId('conferir').hidden = !conferencia;
     escrever(enviar, agindo === 'enviar' ? 'Enviando…' : texto);
     escrever(porId('erro-da-revisao'), erro);
     escrever(porId('dica-da-revisao'), dica());
@@ -261,6 +330,7 @@ export function criarPontos({ trabalhando, aoMudar }) {
 
   function dica() {
     if (falhou) return SEM_LISTA;
+    if (agindo === 'incluir') return 'Incluindo…'; // a plataforma traz antes o que falta da sala
     if (!podeMexer() || agindo) return '';
     const porQueNao = trabalhando() ? TRABALHANDO : editando.size > 0 ? EDITANDO : '';
     return [feito, porQueNao].filter(Boolean).join(' ');
@@ -268,7 +338,7 @@ export function criarPontos({ trabalhando, aoMudar }) {
 
   function criarPonto(numero) {
     const item = {
-      linha: criar('li'), marca: criar('input'), dados: criar('div', 'dados'), titulo: criar('h3'), rotulo: criar('label', 'escolha'),
+      linha: criar('li'), marca: criar('input'), dados: criar('div', 'dados'), titulo: criar('h3'), rotulo: criar('label', 'escolha'), novidade: criar('p', 'novidade'),
       situacao: criar('p', 'situacao'), tela: criar('p', 'tela'), frase: criar('p', 'frase'), descricao: criar('p', 'descricao'), simulado: criar('p', 'simulado'),
       imagens: criar('div', 'imagens'), acoes: criar('div', 'acoes'), formulario: criar('form'), erro: criar('p', 'erro'), campos: {}, quadros: {},
     };
@@ -286,7 +356,7 @@ export function criarPontos({ trabalhando, aoMudar }) {
     for (const [momento, rotulo] of MOMENTOS) item.imagens.append(criarQuadro(item, momento, rotulo));
     montarFormulario(item, numero);
     item.dados.append(
-      item.titulo, item.situacao, item.tela, item.imagens, item.frase, item.descricao, item.simulado, item.formulario, item.acoes,
+      item.titulo, item.novidade, item.situacao, item.tela, item.imagens, item.frase, item.descricao, item.simulado, item.formulario, item.acoes,
     );
     item.linha.append(item.marca, item.dados);
     return item;
@@ -325,17 +395,30 @@ export function criarPontos({ trabalhando, aoMudar }) {
       item.campos[nome] = { campo, contar, erro: aoLado };
       item.formulario.append(legenda, campo, conta, aoLado);
     }
+    item.conflito = criarConflito(item);
     item.erro.setAttribute('role', 'alert');
     item.salvar = criarBotao('Salvar', () => salvar(item));
     item.salvar.className = 'principal';
     item.cancelar = criarBotao('Cancelar', () => deixarDeEditar(item.dado));
     const acoes = criar('div', 'acoes');
     acoes.append(item.salvar, item.cancelar);
-    item.formulario.append(item.erro, acoes);
+    item.formulario.append(item.conflito, item.erro, acoes);
     item.formulario.addEventListener('submit', (evento) => {
       evento.preventDefault();
       salvar(item);
     });
+  }
+
+  function criarConflito(item) {
+    const [conflito, explica, avisa] = [criar('div', 'conflito'), criar('p'), criar('p')];
+    explica.textContent = 'Este ponto mudou enquanto você editava. Agora ele diz:';
+    avisa.textContent = 'Se você salvar, o seu texto fica no lugar deste.';
+    item.atual = { titulo: criar('p', 'atual'), descricao: criar('p', 'atual') };
+    conflito.setAttribute('role', 'group');
+    conflito.setAttribute('aria-label', 'O ponto mudou');
+    conflito.tabIndex = -1;
+    conflito.append(explica, item.atual.titulo, item.atual.descricao, avisa);
+    return conflito;
   }
 
   function desenharPonto(item, parado) {
@@ -346,6 +429,7 @@ export function criarPontos({ trabalhando, aoMudar }) {
     item.marca.checked = !item.marca.hidden && estaMarcado(dado, escolhas);
     item.dados.className = item.marca.hidden ? 'dados so-leitura' : 'dados';
     escrever(item.rotulo, `${numero}. ${nome}`);
+    escreverOuEsconder(item.novidade, MARCAS[conferencia?.get(numero)]);
     escreverOuEsconder(item.situacao, situacaoDoPonto(dado));
     escreverOuEsconder(item.tela, tela && `Tela: ${tela}`);
     escreverOuEsconder(item.frase, dizerFrase(dado, podeMexer()));
@@ -354,6 +438,9 @@ export function criarPontos({ trabalhando, aoMudar }) {
     for (const [momento, rotulo] of MOMENTOS) desenharQuadro(item.quadros[momento], dado, momento, rotulo);
     item.imagens.hidden = MOMENTOS.every(([momento]) => !dado[momento]);
     item.formulario.hidden = !emEdicao;
+    item.conflito.hidden = !item.emConflito;
+    for (const [campo] of CAMPOS) escrever(item.atual[campo], editando.get(numero)?.[campo]);
+    rotular(item.salvar, item.emConflito ? 'Salvar o meu texto' : 'Salvar');
     item.acoes.hidden = !podeMexer() || emEdicao;
     item.editar.disabled = item.remover.disabled = item.salvar.disabled = parado;
     escrever(item.editar.querySelector('span'), `: ${nome}`);
@@ -374,7 +461,7 @@ export function criarPontos({ trabalhando, aoMudar }) {
 
   return {
     acompanhar, carregar, desenhar, abrir,
-    pendencias: () => ({ quantos: pendentes(lista), podeEnviar: podeMexer() && pendentes(lista) > 0 }),
+    pendencias: () => ({ ...pendentes(lista), podeEnviar: podeMexer() && haPendentes(lista) }),
   };
 }
 
@@ -423,7 +510,13 @@ function criar(nome, classe = '') {
 function criarBotao(rotulo, aoClicar) {
   const botao = criar('button');
   botao.type = 'button';
-  botao.append(rotulo, criar('span', 'so-leitor'));
+  rotular(botao, rotulo);
   botao.addEventListener('click', aoClicar);
   return botao;
+}
+
+function rotular(botao, rotulo) {
+  if (botao.dataset.rotulo === rotulo) return;
+  botao.dataset.rotulo = rotulo;
+  botao.replaceChildren(rotulo, botao.querySelector('span') ?? criar('span', 'so-leitor'));
 }

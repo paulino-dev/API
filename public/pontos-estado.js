@@ -9,19 +9,25 @@ export const LIMITES = { titulo: 120, descricao: 4000 }; // os mesmos da platafo
 const SITUACOES = {
   enviado: 'enviado', 'na-fila': 'na fila para a equipe', impossivel: 'não foi possível enviar; fale com a equipe',
 };
-const DESFEITO = { tudo: 'a mudança foi desfeita', parte: 'parte da mudança foi desfeita' };
+const DESFEITO = { tudo: 'a mudança foi desfeita', parte: 'parte da mudança foi desfeita: confira o texto' };
 
 const eRascunho = ({ situacao }) => situacao === 'rascunho';
 export const contarPontos = (quantos) => `${quantos} ponto${quantos === 1 ? '' : 's'}`;
 
-/** O que ainda não foi enviado: os rascunhos e as mudanças fora da lista. */
+/** O que ainda não foi enviado. */
 export function pendentes(lista) {
-  return lista ? lista.pontos.filter(eRascunho).length + lista.foraDaLista.length : 0;
+  return { pontos: lista?.pontos.filter(eRascunho).length ?? 0, mudancas: lista?.foraDaLista.length ?? 0 };
 }
 
-/** Vazio sem nenhum. */
-export function avisoDePendencias(quantos) {
-  return quantos ? `Há ${contarPontos(quantos)} não enviado${quantos === 1 ? '' : 's'}.` : '';
+export const haPendentes = (lista) => Object.values(pendentes(lista)).some(Boolean);
+
+/** Vazio sem nada pendente. */
+export function avisoDePendencias({ pontos = 0, mudancas = 0 }) {
+  const partes = [
+    pontos > 0 && `${contarPontos(pontos)} não enviado${pontos === 1 ? '' : 's'}`,
+    mudancas > 0 && `${mudancas} mudança${mudancas === 1 ? '' : 's'} fora da lista`,
+  ].filter(Boolean);
+  return partes.length > 0 ? `Há ${partes.join(' e ')}.` : '';
 }
 
 /** Acima do campo de escrever; `undefined` se não há o que mostrar. */
@@ -29,7 +35,7 @@ export function linhaDosPontos(lista) {
   if (!lista || lista.pontos.length + lista.foraDaLista.length === 0) return undefined;
   const { pontos, foraDaLista, podeMexer = true } = lista;
   const texto = pontos.length > 0 ? `Pontos definidos (${pontos.filter(eRascunho).length || pontos.length})` : `Mudanças fora da lista (${foraDaLista.length})`;
-  return { texto, botao: podeMexer && pendentes(lista) > 0 ? 'Revisar e enviar' : 'Ver pontos' };
+  return { texto, botao: podeMexer && haPendentes(lista) ? 'Revisar e enviar' : 'Ver pontos' };
 }
 
 const semNada = ({ desfeito }) => desfeito === 'tudo';
@@ -77,9 +83,12 @@ export function separar(pontos, editando) {
   const presentes = new Set(pontos.map(({ numero }) => numero));
   const sumidos = [...editando.values()].filter(({ numero }) => !presentes.has(numero));
   const ficaEmCima = (ponto) => eRascunho(ponto) || editando.has(ponto.numero);
+  const falhou = ({ situacao }) => situacao === 'impossivel';
+  const embaixo = pontos.filter((ponto) => !ficaEmCima(ponto));
   return {
     rascunhos: [...pontos.filter(ficaEmCima), ...sumidos].sort((a, b) => a.numero - b.numero),
-    enviados: pontos.filter((ponto) => !ficaEmCima(ponto)),
+    encaminhados: embaixo.filter((ponto) => !falhou(ponto)),
+    falhos: embaixo.filter(falhou),
   };
 }
 
@@ -91,6 +100,30 @@ export function contagem(texto, limite) {
   const maximo = String(limite).replace(/\B(?=(\d{3})+$)/g, '.');
   if (restam === 0) return `Chegou ao limite de ${maximo} caracteres.`;
   return restam > 0 ? `Ainda cabe${restam === 1 ? '' : 'm'} ${caracteres(restam)}.` : `Passou ${caracteres(-restam)} do limite de ${maximo}.`;
+}
+
+/**
+ * O que mudou no que pode ser enviado, para a pessoa conferir: os pontos novos e os alterados, pelo número. `undefined` se nada mudou.
+ * `minha`: a ação dela que deu certo nesse meio-tempo, que não conta. Como a plataforma só a aceita sobre a lista que a pessoa viu,
+ * o ponto que ela incluiu é o primeiro dos novos.
+ * @param {{ acao?: string, dados?: { numero?: number, numeros?: number[], mudanca?: number } }} [minha]
+ * @returns {Map<number, 'novo' | 'mudou'> | undefined}
+ */
+export function aConferir(antes, depois, { acao, dados = {} } = {}) {
+  const rascunhos = ({ pontos }) => new Map(pontos.filter(eRascunho).map((ponto) => [ponto.numero, ponto]));
+  const fora = ({ foraDaLista }) => foraDaLista.map(({ mudanca }) => mudanca).filter((mudanca) => mudanca !== dados.mudanca).join();
+  const [anteriores, atuais] = [rascunhos(antes), rascunhos(depois)];
+  const meus = new Set([dados.numero, ...(dados.numeros ?? [])]);
+  if (acao === 'incluir') meus.add(Math.min(...[...atuais.keys()].filter((numero) => antes.pontos.every((ponto) => ponto.numero !== numero))));
+  const marcas = new Map();
+  for (const [numero, ponto] of atuais) {
+    if (meus.has(numero)) continue;
+    const anterior = anteriores.get(numero);
+    if (!anterior) marcas.set(numero, 'novo');
+    else if (JSON.stringify(anterior) !== JSON.stringify(ponto)) marcas.set(numero, 'mudou');
+  }
+  const saiu = [...anteriores.keys()].some((numero) => !atuais.has(numero) && !meus.has(numero));
+  return marcas.size > 0 || saiu || fora(antes) !== fora(depois) ? marcas : undefined;
 }
 
 /** O que dizer a quem usa leitor de tela quando a lista muda. */

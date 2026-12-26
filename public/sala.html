@@ -224,7 +224,7 @@ iframe { width: 100%; height: 100%; border: 0; color-scheme: light; background: 
 .revisao ul { padding: 0; list-style: none; }
 .revisao h3 { margin: 0; font-size: 1rem; overflow-wrap: anywhere; }
 .pontos > li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 0.75rem; padding: 1rem 0; }
-.pontos > li + li, .revisao section { border-top: 1px solid var(--linha); }
+.pontos > li + li, .conteudo > :not([hidden]) ~ section { border-top: 1px solid var(--linha); }
 .pontos .dados { grid-column: 2; display: grid; gap: 0.5rem; min-width: 0; }
 .pontos .so-leitura { grid-column: 1 / -1; }
 .pontos input[type='checkbox'] { width: 1.375rem; height: 1.375rem; margin: 0.0625rem 0 0; accent-color: var(--destaque); }
@@ -247,10 +247,21 @@ iframe { width: 100%; height: 100%; border: 0; color-scheme: light; background: 
 .pontos form p:empty { display: none; }
 .pontos form .acoes { margin-top: 0.5rem; }
 .revisao section { padding-top: 1rem; }
-.revisao section + section { margin-top: 1rem; }
+.conteudo > section:not([hidden]) ~ section { margin-top: 1rem; }
 .curtos li { display: flex; align-items: center; justify-content: space-between; gap: 0.25rem 0.75rem; min-height: 2.75rem; padding: 0.25rem 0; }
 .curtos p { min-width: 0; overflow-wrap: anywhere; }
 .curtos button { flex: none; }
+#confirmacao:has(#revisar-antes:not([hidden])) { width: min(30rem, calc(100vw - 2rem)); }
+#pontos-no-painel .linha-dos-pontos { padding: 0.75rem 0; border-block: 1px solid var(--linha); }
+.pontos .novidade { width: fit-content; padding: 0 0.5rem; font-size: 0.875rem; font-weight: 600; color: var(--destaque); border: 1px solid var(--destaque); border-radius: 4px; }
+.pontos .conflito { margin-top: 0.5rem; padding: 0.75rem; display: grid; gap: 0.5rem; background: var(--fundo-do-bloco); border: 1px solid var(--borda-do-botao); border-radius: 4px; }
+.pontos .conflito .atual { max-height: 12rem; overflow-y: auto; white-space: pre-line; overflow-wrap: anywhere; }
+.pontos .conflito p:is(:nth-child(2), :last-child) { font-weight: 600; }
+.conferir { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.75rem; padding: 0.5rem 0.75rem; background: var(--fundo-do-bloco); border: 1px solid var(--destaque); border-radius: 4px; }
+.rodape .conferir p { padding: 0; font-weight: 600; }
+.conferir button { flex: none; }
+.itens-da-pergunta { max-height: min(14.5rem, 40vh); /* corta uma linha ao meio: há mais abaixo */ margin: 0.5rem 0 0; padding: 0; overflow-y: auto; list-style: none; overflow-wrap: anywhere; }
+.itens-da-pergunta li + li { margin-top: 0.25rem; }
 .rodape { padding: 0.75rem 1.25rem 1rem; }
 .rodape p { font-size: 0.875rem; }
 .rodape p:not(:empty) { padding-bottom: 0.5rem; }
@@ -291,6 +302,7 @@ iframe { width: 100%; height: 100%; border: 0; color-scheme: light; background: 
   .revisao :is(h2, .conteudo, .rodape) { padding-inline: 1rem; }
   .pontos .imagens { grid-template-columns: minmax(0, 1fr); }
   .rodape .botoes button { flex: 1 1 auto; }
+  #confirmacao form:has(#revisar-antes:not([hidden])) { flex-direction: column; align-items: stretch; }
 }
 /* Com o teclado do celular aberto, sobra pouco: o diálogo inteiro rola. */
 @media (max-height: 480px) {
@@ -338,11 +350,12 @@ iframe { width: 100%; height: 100%; border: 0; color-scheme: light; background: 
       <div class="mensagem agente" id="parcial" hidden></div>
       <p class="andamento" id="andamento" hidden><span class="atividade" id="atividade" role="status"></span> <span class="tempo" id="tempo"></span></p>
     </div>
-    <div class="linha-dos-pontos" id="linha-dos-pontos" hidden>
-      <p id="texto-dos-pontos"></p>
-      <button type="button" id="revisar"></button>
+    <div id="pontos-na-conversa">
+      <div class="linha-dos-pontos" id="linha-dos-pontos" hidden>
+        <p id="texto-dos-pontos"></p>
+        <button type="button" id="revisar"></button>
+      </div>
     </div>
-    <p class="so-leitor" id="novidades-dos-pontos" role="status"></p>
     <form class="formulario" id="formulario">
       <p class="conexao" id="conexao-do-chat" role="status"></p>
       <p class="erro" id="erro-do-chat" role="alert"></p>
@@ -351,6 +364,8 @@ iframe { width: 100%; height: 100%; border: 0; color-scheme: light; background: 
       <button class="principal" id="enviar" disabled>Enviar</button>
     </form>
   </section>
+  <div id="pontos-no-painel" hidden></div>
+  <p class="so-leitor" id="novidades-dos-pontos" role="status"></p>
   <p class="so-leitor" id="anuncio" role="status"></p>
 </main>
 <section class="preview" id="preview" aria-label="Aplicação">
@@ -387,8 +402,8 @@ iframe { width: 100%; height: 100%; border: 0; color-scheme: light; background: 
   <p class="pendencias" id="pendencias" hidden></p>
   <form method="dialog">
     <button value="cancelar" autofocus>Cancelar</button>
+    <button value="encerrar" class="principal" id="confirmar-encerramento">Encerrar sala</button>
     <button value="revisar" id="revisar-antes" hidden>Revisar e enviar</button>
-    <button value="encerrar" class="principal">Encerrar sala</button>
   </form>
 </dialog>
 <dialog class="revisao" id="revisao" aria-labelledby="titulo-da-revisao">
@@ -400,12 +415,20 @@ iframe { width: 100%; height: 100%; border: 0; color-scheme: light; background: 
       <h3>Ainda fora da lista</h3>
       <ul class="curtos" id="lista-de-fora" role="list"></ul>
     </section>
-    <section id="enviados" hidden>
-      <h3>Enviados</h3>
-      <ul class="curtos" id="lista-de-enviados" role="list"></ul>
+    <section id="falhos" hidden>
+      <h3>Não enviados</h3>
+      <ul class="curtos" id="lista-de-falhos" role="list"></ul>
+    </section>
+    <section id="encaminhados" hidden>
+      <h3>Já encaminhados</h3>
+      <ul class="curtos" id="lista-de-encaminhados" role="list"></ul>
     </section>
   </div>
   <div class="rodape">
+    <div class="conferir" id="conferir" hidden>
+      <p id="texto-de-conferir"></p>
+      <button type="button" id="ja-conferi">Já conferi</button>
+    </div>
     <p class="suave" id="aviso-da-equipe"></p>
     <p class="erro" id="erro-da-revisao" role="alert"></p>
     <p id="dica-da-revisao" role="status"></p>
@@ -416,8 +439,9 @@ iframe { width: 100%; height: 100%; border: 0; color-scheme: light; background: 
   </div>
   <p class="so-leitor" id="novidades-da-revisao" role="status"></p>
 </dialog>
-<dialog id="pergunta-dos-pontos" aria-labelledby="titulo-da-pergunta" aria-describedby="texto-da-pergunta">
+<dialog id="pergunta-dos-pontos" aria-labelledby="titulo-da-pergunta" aria-describedby="itens-da-pergunta texto-da-pergunta">
   <h2 id="titulo-da-pergunta"></h2>
+  <ul class="itens-da-pergunta" id="itens-da-pergunta" role="list" hidden></ul>
   <p id="texto-da-pergunta"></p>
   <form method="dialog">
     <button value="voltar" autofocus>Voltar</button>
