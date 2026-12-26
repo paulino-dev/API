@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { setTimeout as esperar } from 'node:timers/promises';
-import type { DesfechoDoPreparo, Entrega } from '../../agente/src/entrega.ts';
+import { LIMITES_DO_DESFECHO, type DesfechoDoPreparo, type Entrega } from '../../agente/src/entrega.ts';
 import {
   avisoDaAnotacaoRecusada, lembreteDoDesfecho, PEDIDO_DE_ESTUDO, PEDIDO_DE_PREPARO, pedidoComResposta, pedidoDeCorrecao, pedidoDeEstudoAvulso,
 } from '../../agente/src/instrucoes-do-preparo.ts';
@@ -43,6 +43,7 @@ export interface SituacaoDoPreparo {
   venceEm?: string;                   // quando a pergunta deixa de esperar; ISO 8601
   motivo?: string;                    // por que não ficou pronto
   aviso?: string;                     // ficou pronto, mas o estudo não terminou
+  simulado?: string;                  // o que o agente trocou por algo inventado na receita em uso, que pode ser de um preparo anterior
   tentativas: string[];
   criadoEm: string;
   terminadoEm?: string;
@@ -103,6 +104,7 @@ interface Linha {
   resposta: string | null;
   motivo: string | null;
   aviso: string | null;
+  simulado: string | null;            // o da receita em uso
   tentativas: string[];
   ultimoEvento: number;
   posicao: number | null;
@@ -136,6 +138,7 @@ interface Trabalho {
   trocou?: true;                      // a receita nova já vale: nada mais tira o `pronto`
 }
 
+interface Lido { desfecho?: DesfechoDoPreparo; problema?: string } // `problema`: por que o que veio não serve
 interface Turno { situacao: Situacao; custoUsd: number; semSaldo: boolean }
 interface Fim { estado: 'pronto' | 'nao-conseguiu' | 'interrompido'; motivo?: string; aviso?: string; tentativas?: string[] }
 type Proxima = Fim | { pergunta: string };
@@ -149,19 +152,21 @@ const MAXIMO_DE_PROVAS = 3;
 const MENOR_SALDO_USD = 0.01; // o mesmo do serviço do agente
 const TENTATIVAS_DE_FALAR = 3;
 const PARTES_POR_BUSCA = 20; // a VM pode inventar anotações sem parar
-// Ao sair de um estado em andamento.
-const FECHAR = `terminado_em = now(), trabalha_desde = NULL, pergunta = NULL, resposta = NULL, perguntado_em = NULL,
-  trabalhado_ms = trabalhado_ms + coalesce(extract(epoch FROM now() - trabalha_desde) * 1000, 0)::bigint`;
+// Ao sair de um estado em andamento. O tempo em que a plataforma ficou parada não se distingue do de trabalho: a soma vai só até `limiteMs`.
+const fechar = (limiteMs: string) => `terminado_em = now(), trabalha_desde = NULL, pergunta = NULL, resposta = NULL, perguntado_em = NULL,
+  trabalhado_ms = greatest(trabalhado_ms, least(${limiteMs}::bigint, trabalhado_ms + coalesce(extract(epoch FROM now() - trabalha_desde) * 1000, 0)::bigint))`;
 const HORA_MS = 60 * 60_000;
 const DIA_MS = 24 * HORA_MS;
 // Em caracteres, depois de tirados os segredos.
-const LIMITES = { pergunta: 2000, motivo: 4000, daProva: 8000, tentativa: 1000, andamento: 200 };
+const LIMITES = { pergunta: 2000, motivo: 4000, daProva: 8000, tentativa: 1000, andamento: 200, simulado: LIMITES_DO_DESFECHO.simulado };
 const MAXIMO_DE_TENTATIVAS = 30;
 
 const CANCELADO = 'O preparo foi cancelado.';
 const PAROU = 'A plataforma parou enquanto o preparo estava em andamento.';
+const NEM_COMECOU = 'A plataforma parou antes de o preparo começar.';
 const FALHOU = 'Uma falha da plataforma interrompeu o preparo.';
 const SEM_RESPOSTA = `Ninguém respondeu à pergunta do agente em ${DIAS_DE_ESPERA} dias.`;
+const SIMULADO_COM_SEGREDO = '"simulado" tem uma chave, uma senha ou um segredo. Diga o que foi trocado sem citar o valor.';
 const ILEGIVEL = 'O texto do agente não pôde ser conferido contra os segredos do projeto, e não é mostrado.';
 
 const ATIVIDADES: Record<Atividade, string> = {
@@ -344,13 +349,14 @@ export class Preparos {
     return this.d.banco.transacao(async (banco) => {
       if (aFila) await banco.consultar(`UPDATE preparos SET estado = 'aguardando', resposta = NULL WHERE estado = 'na-fila' AND pergunta IS NOT NULL AND id <> ALL($1)`, [novos]);
       const prontos = await banco.consultar(
-        `UPDATE preparos SET estado = 'pronto', aviso = $1, ${FECHAR} WHERE tipo = 'completo' AND (estado = 'estudando'
+        `UPDATE preparos SET estado = 'pronto', aviso = $1, ${fechar('$2')} WHERE tipo = 'completo' AND (estado = 'estudando'
            OR (estado = 'provando' AND imagem = (SELECT projetos.imagem FROM projetos WHERE projetos.id = projeto_id))) RETURNING id`,
-        [`O estudo do produto não terminou. ${porque}`],
+        [`O estudo do produto não terminou. ${porque}`, this.limiteMs],
       );
       const interrompidos = await banco.consultar(
-        `UPDATE preparos SET estado = 'interrompido', motivo = $1, ${FECHAR} WHERE estado IN ${EM_ANDAMENTO} OR ($2 AND estado = 'na-fila' AND id <> ALL($3)) RETURNING id`,
-        [porque, aFila, novos],
+        `UPDATE preparos SET estado = 'interrompido', motivo = CASE WHEN estado = 'na-fila' THEN $5 ELSE $1 END, ${fechar('$4')}
+         WHERE estado IN ${EM_ANDAMENTO} OR ($2 AND estado = 'na-fila' AND id <> ALL($3)) RETURNING id`,
+        [porque, aFila, novos, this.limiteMs, NEM_COMECOU],
       );
       return prontos.length + interrompidos.length;
     });
@@ -500,7 +506,7 @@ export class Preparos {
     let insistiu = false;
     for (;;) {
       const turno = await this.fazerTurno(t, pedido);
-      const { desfecho, problema } = await this.lerDesfecho(t, turno);
+      const { desfecho, problema } = await this.conferirSimulado(t, await this.lerDesfecho(t, turno));
       if (!desfecho) {
         if (turno.semSaldo) return this.semSaldo(t);
         if (insistiu) return { estado: 'nao-conseguiu', motivo: 'O agente parou duas vezes seguidas sem entregar uma receita. Tente de novo mais tarde.' };
@@ -516,9 +522,8 @@ export class Preparos {
       }
       if (desfecho.tipo === 'pergunta') return turno.semSaldo ? this.semSaldo(t) : { pergunta: desfecho.pergunta };
 
-      const { receita, mudanca } = desfecho;
-      t.senhas.push(...senhasDaDemonstracao(undefined, receita.demonstracao));
-      const prova = await this.provarETrocar(t, { receita, mudanca });
+      const { receita, mudanca, simulado } = desfecho;
+      const prova = await this.provarETrocar(t, { receita, mudanca }, simulado);
       if (prova.passou) {
         await this.guardarTecnologias(t, receita);
         return this.estudar(t, PEDIDO_DE_ESTUDO);
@@ -538,8 +543,19 @@ export class Preparos {
     }
   }
 
+  /** Como a receita, o que traz um segredo não é aceito, e volta ao agente antes de uma prova. */
+  private async conferirSimulado(t: Trabalho, lido: Lido): Promise<Lido> {
+    const { desfecho } = lido;
+    if (desfecho?.tipo !== 'receita') return lido;
+    t.senhas.push(...senhasDaDemonstracao(undefined, desfecho.receita.demonstracao));
+    if (desfecho.simulado === undefined) return lido;
+    const simulado = await this.mascarar(t, desfecho.simulado, LIMITES.simulado);
+    if (simulado !== desfecho.simulado && simulado !== ILEGIVEL) return { problema: SIMULADO_COM_SEGREDO };
+    return { desfecho: { ...desfecho, simulado } };
+  }
+
   /** Com a VM do agente desligada: ela, a da imagem e a da prova usam a mesma vaga, uma de cada vez. */
-  private async provarETrocar(t: Trabalho, entrega: Entrega): Promise<ResultadoDaProva> {
+  private async provarETrocar(t: Trabalho, entrega: Entrega, simulado: string | undefined): Promise<ResultadoDaProva> {
     const { linha, projeto, sinal } = t;
     this.avancar(t, 'desligando a máquina de teste do agente');
     await this.gravar(t, { estado: 'provando', provas: ++t.provas });
@@ -552,7 +568,7 @@ export class Preparos {
           sinal.throwIfAborted();
           if (!prova.passou) return prova;
           this.avancar(t, 'colocando a versão nova em uso');
-          await this.gravar(t, { imagem: prova.versao }); // se tudo parar logo depois da troca, é o que diz que ela valeu
+          await this.gravar(t, { imagem: prova.versao, simulado: simulado ?? null }); // se tudo parar logo depois da troca, é o que diz que ela valeu
           await this.d.trocas.trocar(projeto.id, entrega.receita, prova.versao);
           t.trocou = true;
           return prova;
@@ -676,7 +692,7 @@ export class Preparos {
   }
 
   /** A falha que não custou nada pode ter deixado o desfecho do pedido anterior: não é lida. */
-  private async lerDesfecho(t: Trabalho, { situacao, custoUsd }: Turno): Promise<{ desfecho?: DesfechoDoPreparo; problema?: string }> {
+  private async lerDesfecho(t: Trabalho, { situacao, custoUsd }: Turno): Promise<Lido> {
     if (custoUsd <= 0 && situacao !== 'concluido') return {};
     for (let tentativa = 1; ; tentativa++) {
       try {
@@ -939,7 +955,7 @@ export class Preparos {
   }
 
   private get limiteMs(): number {
-    return this.d.limites.horas * HORA_MS;
+    return Math.round(this.d.limites.horas * HORA_MS);
   }
 
   private lerLinhas(condicaoEOrdem: string, parametros: unknown[]): Promise<Linha[]> {
@@ -947,6 +963,8 @@ export class Preparos {
       `SELECT id, projeto_id AS "projetoId", tipo, estado, criado_em AS "criadoEm", terminado_em AS "terminadoEm", repositorio, branch, commit, modelo,
          teto_usd AS "tetoUsd", gasto_usd AS "gastoUsd", trabalhado_ms AS "trabalhadoMs", trabalha_desde AS "trabalhaDesde", provas, pergunta,
          perguntado_em AS "perguntadoEm", resposta, motivo, aviso, tentativas, ultimo_evento AS "ultimoEvento",
+         (SELECT usado.simulado FROM preparos AS usado JOIN projetos ON projetos.id = usado.projeto_id AND projetos.imagem = usado.imagem
+          WHERE usado.projeto_id = preparos.projeto_id ORDER BY usado.criado_em DESC LIMIT 1) AS simulado,
          CASE WHEN estado = 'na-fila' THEN (
            SELECT count(*)::int FROM preparos AS outro WHERE outro.estado = 'na-fila' AND (outro.na_fila_desde, outro.id) <= (preparos.na_fila_desde, preparos.id)
          ) END AS posicao
@@ -955,18 +973,20 @@ export class Preparos {
   }
 
   private paraSituacao(linha: Linha): SituacaoDoPreparo {
-    const { id, projetoId, tipo, estado, posicao, provas, pergunta, perguntadoEm, motivo, aviso, tentativas, criadoEm, terminadoEm, trabalhaDesde } = linha;
+    const { id, projetoId, tipo, estado, posicao, provas, pergunta, perguntadoEm, motivo, aviso, simulado, tentativas, criadoEm, terminadoEm, trabalhaDesde } = linha;
     const andamento = this.andamentos.get(id);
+    const trabalhadoMs = Number(linha.trabalhadoMs);
+    const comOAtual = trabalhadoMs + (trabalhaDesde ? Math.max(0, Date.now() - trabalhaDesde.getTime()) : 0);
     const ativo = ['na-fila', 'explorando', 'provando', 'estudando'].includes(estado);
     return {
       id, projetoId, tipo, estado, provas, tentativas, criadoEm: criadoEm.toISOString(),
       tetoUsd: Number(linha.tetoUsd), gastoUsd: Number(linha.gastoUsd),
-      trabalhadoMs: Number(linha.trabalhadoMs) + (trabalhaDesde ? Math.max(0, Date.now() - trabalhaDesde.getTime()) : 0),
+      trabalhadoMs: Math.max(trabalhadoMs, Math.min(this.limiteMs, comOAtual)), // como em `fechar`
       limiteMs: this.limiteMs,
       ...(posicao !== null && { posicaoNaFila: posicao }),
       ...(ativo && andamento !== undefined && { andamento }),
       ...(estado === 'aguardando' && pergunta !== null && { pergunta, venceEm: new Date(perguntadoEm!.getTime() + DIAS_DE_ESPERA * DIA_MS).toISOString() }),
-      ...(motivo !== null && { motivo }), ...(aviso !== null && { aviso }),
+      ...(motivo !== null && { motivo }), ...(aviso !== null && { aviso }), ...(simulado !== null && { simulado }),
       ...(terminadoEm && { terminadoEm: terminadoEm.toISOString() }),
     };
   }

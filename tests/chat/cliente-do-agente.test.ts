@@ -169,7 +169,9 @@ describe('ClienteDoAgente: desfecho do preparo', () => {
     const cliente = new ClienteDoAgente(servico.endereco, TOKEN);
     expect(await cliente.desfecho()).toBeNull();
     desfecho = receita;
-    expect(await cliente.desfecho()).toEqual({ tipo: 'receita', receita: SEM_RECARGA, mudanca: MUDANCA });
+    expect(await cliente.desfecho()).toEqual({ tipo: 'receita', receita: SEM_RECARGA, mudanca: MUDANCA }); // o agente das VMs de antes não manda `simulado`
+    desfecho = { ...receita, simulado: 'O pagamento é simulado.' };
+    expect(await cliente.desfecho()).toMatchObject({ simulado: 'O pagamento é simulado.' });
     desfecho = { tipo: 'pergunta', pergunta: 'Qual delas?' };
     expect(await cliente.desfecho()).toEqual(desfecho);
     desfecho = { tipo: 'desistencia', motivo: 'Não é um site.', tentativas: ['Li o projeto.'] };
@@ -180,6 +182,8 @@ describe('ClienteDoAgente: desfecho do preparo', () => {
     ['a receita que não serve', { tipo: 'receita', receita: { ...SEM_RECARGA, porta: 80 }, mudanca: MUDANCA }, /"porta"/],
     ['a mudança para fora do projeto', { tipo: 'receita', receita: SEM_RECARGA, mudanca: { ...MUDANCA, arquivo: '../fora' } }, /"arquivo"/],
     ['sem a mudança', { tipo: 'receita', receita: SEM_RECARGA }, /mudanca/],
+    ...[4, 'a'.repeat(501), 'a\0b', '\ud800'].map((simulado): [string, object, RegExp] => (
+      [`o simulado que não serve (${JSON.stringify(simulado).slice(0, 8)})`, { tipo: 'receita', receita: SEM_RECARGA, mudanca: MUDANCA, simulado }, /"simulado"/])),
     ['a pergunta grande demais', { tipo: 'pergunta', pergunta: 'x'.repeat(2001) }, /pergunta/],
     ['tentativas demais', { tipo: 'desistencia', motivo: 'm', tentativas: Array(31).fill('t') }, /tentativas/],
     ['outro tipo', { tipo: 'conteudo' }, /desconhecido/], ['uma lista', ['conteudo'], /objeto/], ['o que não é JSON', '{"conteudo', /formato/],

@@ -100,6 +100,23 @@ describe('entregar_receita', () => {
     expect(preparo.desfecho).toBeNull();
   });
 
+  it('o que foi simulado vai junto; em branco, é como não informar; com um segredo ou uma senha, é recusado', async () => {
+    const com = (preparo: ReturnType<typeof abrir>, simulado: unknown) => preparo.usar('entregar_receita', { receita: { ...RECEITA, demonstracao: DEMONSTRACAO }, mudanca: MUDANCA, simulado });
+    for (const [simulado, esperado] of [['O e-mail é simulado.', 'O e-mail é simulado.'], [' ', undefined]] as const) {
+      const novo = abrir();
+      expect((await com(novo, simulado)).erro).toBe(false);
+      expect((novo.preparo.desfecho as { simulado?: string }).simulado).toBe(esperado);
+      novo.preparo.esquecer();
+    }
+    for (const simulado of [`Usei ${SEGREDO}.`, `Entra com ${DEMONSTRACAO.usuarios[0]!.senha}.`, 'a'.repeat(501), 4]) {
+      const novo = abrir();
+      const { texto, erro } = await com(novo, simulado);
+      expect([erro, novo.preparo.desfecho]).toEqual([true, null]);
+      expect(texto).toContain('"simulado"');
+      expect(texto).not.toMatch(/segredo-de-teste|senha-de-mentira/);
+    }
+  });
+
   it('o que vale é o código do repositório com o ajuste, e não o que o agente deixou na pasta', async () => {
     writeFileSync(join(projeto, 'public/index.php'), PAGINA.replace('loja', 'padaria'));
     writeFileSync(join(projeto, 'gerado.html'), 'Só aqui');

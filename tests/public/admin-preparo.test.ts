@@ -123,6 +123,21 @@ describe('cada situação diz o que acontece, quanto custa e o que fazer', () =>
     expect(montar({ estado: 'interrompido' }, {}, new Set(['p1'])).acoes).toEqual(['tentarPreparo']);
   });
 
+  it('o que o agente simulou aparece à parte, e não faz o estudo parecer incompleto', () => {
+    const simulado = 'O e-mail é <b>simulado</b>.';
+    const usado = { ...EM_USO, comConhecimento: true };
+    const pronto = montar({ estado: 'pronto', simulado }, usado);
+    expect([pronto.citados, pronto.acoes]).toEqual([[{ rotulo: 'O que o agente simulou', texto: simulado }], ['prepararDeNovo']]);
+    expect(montar({ estado: 'pronto', simulado, aviso: 'O estudo parou.' }, usado).citados.map(({ rotulo }: { rotulo: string }) => rotulo)).toEqual(['O que o agente simulou', 'Aviso']);
+    for (const preparo of [{ estado: 'estudando' }, { estado: 'estudando', tipo: 'estudo' }, { estado: 'nao-conseguiu', tipo: 'estudo' }]) {
+      expect(montar({ ...preparo, simulado }, usado).citados).toContainEqual({ rotulo: 'O que o agente simulou', texto: simulado });
+    }
+    // Aqui o texto é da versão que os clientes usam, e não deste preparo.
+    for (const estado of ['na-fila', 'explorando', 'provando', 'aguardando', 'nao-conseguiu', 'interrompido']) {
+      expect(montar({ estado, simulado, pergunta: 'Qual?' }, usado).citados.at(-1)).toEqual({ rotulo: 'O que o agente simulou na versão em uso', texto: simulado });
+    }
+  });
+
   it('uma situação que a tela não conhece não a derruba', () => {
     expect(montar({ estado: 'constructor' })).toMatchObject({ situacao: 'Situação desconhecida', acoes: [] });
   });

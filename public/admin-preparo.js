@@ -2,7 +2,7 @@ import { escrever } from './escrever.js';
 import { dataEHora, emDolares } from './inicio-estado.js';
 
 // O preparo de cada projeto, na aba Projetos: o que a tela diz, as perguntas antes de gastar e as ações. A pergunta, o motivo,
-// as tentativas, o aviso e o andamento podem ser textos de uma máquina que não é confiável: só entram na página como texto, e
+// as tentativas, o aviso, o que foi simulado e o andamento podem ser textos de uma máquina que não é confiável: só entram na página como texto, e
 // nenhum deles muda as ações oferecidas.
 
 const EM_ANDAMENTO = ['na-fila', 'explorando', 'provando', 'estudando', 'aguardando'];
@@ -119,12 +119,15 @@ export function montarPreparo(projeto, limites = {}, cancelados = new Set()) {
   const { id, estado } = preparo;
   if (!Object.hasOwn(SITUACOES, estado)) return { ...VAZIO, estado, situacao: 'Situação desconhecida' };
   const { situacao, textos, citados = [], semClientes, semAnterior } = SITUACOES[estado](projeto, limites);
+  // O da receita em uso: num preparo que ainda não a trocou, ou não conseguiu, é da versão de antes.
+  const rotulo = `O que o agente simulou${eEstudo(preparo) || ['estudando', 'pronto'].includes(estado) ? '' : ' na versão em uso'}`;
+  const simulado = { rotulo, texto: preparo.simulado }; // falta na plataforma de antes
   const clientes = semClientes || (semAnterior && !eEstudo(preparo)) ? '' : paraOsClientes(projeto);
   if (preparando(projeto) && cancelados.has(id)) {
     return { ...VAZIO, estado, situacao: 'Cancelando: o agente já parou', textos: [ateAgora(preparo), clientes].filter(Boolean) };
   }
   return {
-    estado, situacao, textos: [...textos, clientes].filter(Boolean), citados: citados.filter(({ texto }) => texto),
+    estado, situacao, textos: [...textos, clientes].filter(Boolean), citados: (estado === 'pronto' ? [simulado, ...citados] : [...citados, simulado]).filter(({ texto }) => texto),
     acoes: preparando(projeto) ? [...(estado === 'aguardando' ? ['responderPreparo'] : []), 'cancelarPreparo'] : acoesDeInicio(projeto),
   };
 }

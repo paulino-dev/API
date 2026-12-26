@@ -96,6 +96,8 @@ O agente entrega também, quando a aplicação tem login, um usuário de demonst
 
 Se a aplicação não tiver recarga automática, a receita a reinicia a cada publicação.
 
+**O que foi simulado.** **[proposta]** Quando o agente troca por dado inventado ou simulação algo que a aplicação deveria ter e ele não pôde conseguir, como um serviço externo ou um arquivo cifrado sem a chave, ele diz o quê e por quê ao entregar a receita. O administrador lê isso junto do projeto; o cliente, não. O motivo é a última prova da fatia: o agente inventou um acervo, e a tela só dizia que o projeto estava pronto.
+
 **Mais de um processo.** **[proposta]** É comum um site ter a tela e a API separadas. A receita passa a aceitar vários processos, com uma porta de entrada, e a publicação acompanha todos. O navegador do cliente só enxerga um endereço, então a tela precisa chegar à API por ele: pelo próprio servidor de desenvolvimento ou por um caminho, como `/api`, que o proxy da plataforma leva à outra porta. Se a aplicação só funcionar com endereços separados, o preparo termina em `não conseguiu`, com esse motivo.
 
 **Ajustes no código para rodar.** **[proposta]** O agente usa primeiro variáveis de ambiente e arquivos que o git ignora. Se for mesmo preciso mudar um arquivo versionado, o ajuste fica guardado com a receita e entra em toda sala como um commit próprio, "Ajuste para rodar na sala", antes das alterações do cliente. O administrador o vê na aba Projetos, a equipe o reconhece na branch, e ele não entra no `alteracoes.patch`. O "desfazer" não passa dele.

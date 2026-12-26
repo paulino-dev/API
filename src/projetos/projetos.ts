@@ -316,6 +316,8 @@ export class Projetos {
       if (!isDeepStrictEqual(await this.receita(id, banco), receita)) {
         throw new ErroDeProjeto('A receita do projeto mudou enquanto a imagem era construída. Construa-a de novo.');
       }
+      // A receita é a mesma: o preparo que a escreveu continua sendo o da imagem em uso.
+      await banco.consultar('UPDATE preparos SET imagem = $2 WHERE projeto_id = $1 AND imagem = (SELECT imagem FROM projetos WHERE id = $1)', [id, imagem]);
       await banco.consultar('UPDATE projetos SET imagem = $2 WHERE id = $1', [id, imagem]);
     });
   }

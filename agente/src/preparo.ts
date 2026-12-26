@@ -11,7 +11,7 @@ import type { DadosDoPreparo } from './configuracao.ts';
 import { conferirDesfecho, contem, LIMITES_DO_DESFECHO, type DesfechoDoPreparo, type MudancaDeTeste } from './entrega.ts';
 import type { Aviso, definirFerramentasDeConhecimento } from './ferramentas.ts';
 import { senhaRepetida, type Receita } from './receita.ts';
-import { criarFiltro, formasDe } from './segredos.ts';
+import { criarFiltro, formasDe, procurarSenha, senhasProcuradas } from './segredos.ts';
 
 // O modo de preparo: o agente descobre como rodar o projeto e entrega uma receita. Só existe na VM do preparo.
 
@@ -57,11 +57,12 @@ export class Preparo {
   }
 
   /** Lança, com o que corrigir, se a entrega não servir. */
-  async entregar(entrega: { receita: unknown; mudanca: unknown }): Promise<void> {
+  async entregar(entrega: { receita: unknown; mudanca: unknown; simulado?: unknown }): Promise<void> {
     const { pedido } = this;
     const desfecho = conferirDesfecho({ tipo: 'receita', ...entrega });
     if (desfecho.tipo !== 'receita') return;
     this.conferirReceita(desfecho.receita);
+    this.conferirSimulado(desfecho.simulado, desfecho.receita);
     await this.conferirArquivo(desfecho.mudanca, desfecho.receita.ajuste);
     if (this.pedido !== pedido) throw new Error('Este pedido já terminou.');
     this.exigirComoRodar();
@@ -96,6 +97,13 @@ export class Preparo {
     }
     const repetida = senhaRepetida(receita);
     if (repetida) throw new Error(repetida);
+  }
+
+  private conferirSimulado(simulado: string | undefined, { demonstracao }: Receita): void {
+    if (simulado === undefined) return;
+    const senhas = senhasProcuradas(demonstracao?.usuarios.map(({ senha }) => senha) ?? []);
+    if (this.limpar(simulado) === simulado && !senhas.some((senha) => procurarSenha(senha).test(simulado))) return;
+    throw new Error('"simulado" tem um segredo de teste ou uma senha. Diga o que foi trocado sem citar o valor.');
   }
 
   /** Como uma sala terá o arquivo: o do repositório, com o ajuste. O que só existe nesta VM não conta. */
@@ -252,7 +260,11 @@ export function definirFerramentasDoPreparo(preparo: Preparo, captura: CapturaDe
     tool(
       'entregar_receita',
       'Entrega a receita com que a plataforma vai rodar o projeto, e a mudança de teste com que ela vai prová-la. Termina o pedido.',
-      { receita: RECEITA, mudanca: MUDANCA },
+      {
+        receita: RECEITA, mudanca: MUDANCA,
+        simulado: z.string().optional()
+          .describe(`Só se algo que a aplicação deveria ter foi trocado por dado inventado ou simulação: o quê e por quê, em português simples, até ${LIMITES_DO_DESFECHO.simulado} caracteres`),
+      },
       async (entrega) => terminar(() => preparo.entregar(entrega), 'Receita entregue. A plataforma vai prová-la.', 'A receita não foi aceita.'),
     ),
     tool(

@@ -135,7 +135,7 @@ A suíte tinha 2.995 testes no commit medido por último (`94ae085`), pelo relat
 
 ## Limites conhecidos
 
-- Quando o agente troca por dados inventados algo que ele não pode ter, a tela diz que o projeto está pronto, sem aviso. Isso só aparece na aba Conhecimento.
-- O preparo interrompido na fila diz que "estava em andamento", embora não tivesse começado.
+- Nas provas acima, quando o agente trocou por dados inventados algo que ele não podia ter, a tela disse que o projeto estava pronto, sem aviso, e isso só apareceu na aba Conhecimento. Corrigido depois das medições: ele informa o que trocou ao entregar a receita, e a tela mostra em "O que o agente simulou". Isso ainda não foi provado com um agente de verdade.
+- Nas provas acima, o preparo interrompido na fila disse que "estava em andamento", embora não tivesse começado. Corrigido depois das medições: agora diz que a plataforma parou antes de ele começar.
 - Dois projetos com as mesmas tecnologias gravam anotações "como rodar" quase iguais.
 - Os da operação estão em "O preparo dos projetos", no [infra/README.md](../../infra/README.md).

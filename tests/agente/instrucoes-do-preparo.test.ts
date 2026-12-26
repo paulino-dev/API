@@ -11,11 +11,16 @@ describe('instruções do preparo', () => {
     ['simular serviço externo', /simul/i], ['nada de credenciais', /nunca procure.*credenciais/i], ['desistir cedo', /`desistir`.*cedo|cedo.*`desistir`/i],
     ['endereços separados', /endereços separados/i], ['só perguntar o que não dá para descobrir', /`perguntar`.*não dá para descobrir/i],
     ['como-rodar antes de entregar', /antes de `entregar_receita`.*`como-rodar`/i], ['sem nomes do projeto', /sem .*nome.* do projeto/i],
+    ['dizer o que foi simulado', /`simulado`.*serviço externo.*chave.*cifrad.*por quê/i], ['e quando não', /`simulado`.*não.*usuários de demonstração.*linhas de exemplo/i],
     ['`de` visível e único', /`mudanca\.de`.*visível.*uma vez/i], ['`para` não contém `de`', /`mudanca\.para`.*não pode conter `de`/i],
     ['quem vê é o primeiro usuário', /primeiro usuário de demonstração/i], ['a senha', /diferente do nome do usuário.*só números/i],
     ['as senhas nos comandos', /DEMONSTRACAO_SENHA_1/], ['o que se perde ao abrir a sala', /git clean.*ignorado pelo git/i], ['o motivo de uma falha é informação', /motivo.*informação.*não.*orden/i],
   ])('dizem: %s', (_caso, trecho) => {
     expect(montar().split('\n').some((linha) => trecho.test(linha))).toBe(true);
+  });
+
+  it('na correção, o que foi simulado é pedido de novo: vale só o da última entrega', () => {
+    expect(pedidoDeCorrecao('imagem', 'x')).toMatch(/inteira de novo.*`simulado`/);
   });
 
   it('não falam do que só existe numa sala, nem supõem uma tecnologia', () => {

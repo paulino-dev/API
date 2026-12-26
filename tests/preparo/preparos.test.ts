@@ -11,6 +11,7 @@ import { Preparos, type DependenciasDosPreparos, type EstadoDoPreparo } from '..
 import type { ResultadoDaProva } from '../../src/preparo/prova.js';
 import { Projetos } from '../../src/projetos/projetos.js';
 import { criarCifra } from '../../src/seguranca/cifra.js';
+import { erroEnorme, LIMITE_DO_ERRO_ENORME_MS } from '../apoio/chaves-inventadas.js';
 import { criarEsquemaDeTeste, type EsquemaDeTeste } from '../apoio/banco-de-teste.js';
 import { CHAVES, criarRaizDeTeste, DADOS } from '../apoio/projeto-de-teste.js';
 import { DEMONSTRACAO, TELA_E_API } from '../apoio/receitas-de-exemplo.js';
@@ -317,6 +318,18 @@ describe('os desvios', () => {
     await m.semVms();
   });
 
+  it('o erro enorme ao ligar a VM não prende a plataforma, e o segredo que o corte parte não aparece', async () => {
+    const m = montar([{ desfecho: ENTREGOU }]);
+    m.provas.push(REPROVOU);
+    depsDe(m).vm.ligar = async () => { throw new Error(erroEnorme(SEGREDO)); };
+    const inicio = performance.now();
+    await comecar(m);
+    const { motivo } = await m.ate('nao-conseguiu');
+    expect(performance.now() - inicio).toBeLessThan(LIMITE_DO_ERRO_ENORME_MS);
+    expect(motivo).not.toMatch(/segredo|inventado/);
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toMatch(/segredo-|-inventado/);
+  });
+
   it('o turno sem desfecho recebe um lembrete, uma vez', async () => {
     const m = montar([{}, {}]);
     await comecar(m);
@@ -495,7 +508,7 @@ describe('queda e vagas', () => {
       const m = montar([], {}, new Map([['loja/0000000a', true], ['loja/0000000b', false]]));
       await m.preparos.iniciar();
       const { motivo, aviso } = await m.ate(depois);
-      expect(motivo ?? aviso).toMatch(/plataforma parou/);
+      expect(motivo ?? aviso).toContain(estado === 'na-fila' ? 'A plataforma parou antes de o preparo começar.' : 'A plataforma parou enquanto o preparo estava em andamento.');
       await m.semVms();
       expect(m.pedidos).toEqual([]);
       expect(m.passos).not.toContain('criar');
@@ -531,6 +544,31 @@ describe('queda e vagas', () => {
     expect(m.ligado()).toBeUndefined();
   });
 
+  it('o que só esperava na fila quando a plataforma parou diz que nem começou', async () => {
+    const m = montar([{ preso: true }]);
+    await comecar(m);
+    await m.ate('explorando');
+    await m.preparos.pedir('horta', 'completo');
+    await m.preparos.parar();
+    expect((await m.preparos.doProjeto('horta'))?.motivo).toBe('A plataforma parou antes de o preparo começar.');
+    expect((await m.preparos.doProjeto('loja'))?.motivo).toBe('A plataforma parou enquanto o preparo estava em andamento.');
+  });
+
+  it.each([
+    ['o que já tinha trabalhado', '30 minutes', 10 * 60_000, 40 * 60_000], ['a parada longa, até o limite', '10 hours', 10 * 60_000, 2 * 3_600_000],
+    ['e nunca diminui', '10 hours', 3 * 3_600_000, 3 * 3_600_000],
+  ])('o tempo em que a plataforma ficou parada não conta além do limite: %s', async (_caso, faz, antes, total) => {
+    await inserir('0000000a', 'loja', 'explorando', { trabalhado_ms: antes });
+    await inserir('0000000b', 'horta', 'estudando', { trabalhado_ms: antes });
+    await banco.consultar('UPDATE preparos SET trabalha_desde = now() - $1::interval', [faz]);
+    const m = montar();
+    const perto = (ms: number) => { expect(ms).toBeGreaterThanOrEqual(total); expect(ms).toBeLessThan(total + 20_000); };
+    perto((await m.preparos.doProjeto('loja'))!.trabalhadoMs); // antes de a subida o encerrar
+    await m.preparos.iniciar();
+    perto((await m.ate('interrompido')).trabalhadoMs);
+    perto((await m.ate('pronto', 'horta')).trabalhadoMs);
+  });
+
   it('sem vaga, espera e diz por quê; com ela, começa', async () => {
     let livre = false;
     const m = montar([{ preso: true }], { reservarVaga: async (_id, gravar) => livre && banco.transacao(gravar) });
@@ -548,6 +586,79 @@ describe('queda e vagas', () => {
     expect(await projetos.imagemEmUso('loja')).toBe('v0');
     expect(await projetos.receita('loja')).toEqual(RECEITA);
   });
+});
+
+describe('o que o agente simulou', () => {
+  const TEXTO = 'O envio de e-mail foi simulado, porque falta a chave do serviço.';
+  const comSimulado = (simulado?: string): Turno => ({ desfecho: { ...ENTREGOU, ...(simulado !== undefined && { simulado }) } as DesfechoDoPreparo });
+  const guardados = async () => (await banco.consultar<{ simulado: string | null }>('SELECT simulado FROM preparos ORDER BY criado_em')).map(({ simulado }) => simulado);
+
+  it('fica com o preparo, à parte do aviso; sem ele, nada é dito', async () => {
+    const m = montar([{ ...comSimulado(TEXTO), anotacoes: [comoRodar()] }, {}, { desfecho: ENTREGOU }, {}]);
+    m.provas.push(PASSOU, { ...PASSOU, versao: 'v2' } as ResultadoDaProva);
+    await comecar(m);
+    const fim = await m.ate('pronto');
+    expect(fim.simulado).toBe(TEXTO);
+    expect(fim).not.toHaveProperty('aviso');
+    await m.preparos.pedir('horta', 'completo');
+    expect(await m.ate('pronto', 'horta')).not.toHaveProperty('simulado');
+  });
+
+  it('vale o da receita que passou: a correção o troca, ou o tira', async () => {
+    const m = montar([comSimulado('O primeiro.'), comSimulado('O segundo.'), {}, comSimulado('O terceiro.'), comSimulado(), {}]);
+    m.provas.push(REPROVOU, PASSOU, REPROVOU, { ...PASSOU, versao: 'v2' } as ResultadoDaProva);
+    await comecar(m);
+    expect((await m.ate('pronto')).simulado).toBe('O segundo.');
+    await m.semVms();
+    await m.preparos.pedir('loja', 'completo');
+    await vi.waitFor(async () => expect(await guardados()).toEqual(['O segundo.', null]), { timeout: 8000 });
+    expect(await m.ate('pronto')).not.toHaveProperty('simulado');
+  });
+
+  it('é o da receita em uso: continua depois de um estudo à parte, de um preparo que falha e de refeita a imagem', async () => {
+    const m = montar([comSimulado(TEXTO), {}, { anotacoes: [produto()] }, { desfecho: { tipo: 'desistencia', motivo: 'Não deu.', tentativas: [] } }]);
+    await comecar(m);
+    await m.ate('pronto');
+    await m.semVms();
+    const estudo = await m.preparos.pedir('loja', 'estudo');
+    await vi.waitFor(async () => expect(await m.preparos.doProjeto('loja')).toMatchObject({ ...estudo, estado: 'pronto', simulado: TEXTO }), { timeout: 8000 });
+    await m.semVms();
+    await projetos.guardarImagem('loja', await projetos.receita('loja'), 'v9');
+    await m.preparos.pedir('loja', 'completo');
+    expect((await m.ate('nao-conseguiu')).simulado).toBe(TEXTO);
+    await projetos.guardarReceita('loja', RECEITA, 'v10'); // outra receita, que não é deste preparo
+    expect(await m.preparos.doProjeto('loja')).not.toHaveProperty('simulado');
+  });
+
+  it('sobrevive a uma parada logo depois da troca', async () => {
+    const m = montar([comSimulado(TEXTO)], { prazos: { paradaMs: 50 } });
+    const trocou = promessa();
+    const { trocas } = depsDe(m);
+    const { trocar } = trocas;
+    trocas.trocar = async (...a) => { await trocar(...a); trocou.resolve(); await new Promise((resolver) => setTimeout(resolver, 300)); };
+    await comecar(m);
+    await trocou.promise;
+    await m.preparos.parar();
+    expect(await m.preparos.doProjeto('loja')).toMatchObject({ estado: 'pronto', aviso: expect.stringMatching(/plataforma parou/), simulado: TEXTO });
+  });
+
+  it('o que não entrou em uso não é mostrado', async () => {
+    const m = montar([comSimulado(TEXTO)]);
+    depsDe(m).trocas.trocar = async () => { throw new Error('a troca falhou'); };
+    await comecar(m);
+    expect(await m.ate('nao-conseguiu')).not.toHaveProperty('simulado');
+  });
+
+  it.each([['um segredo de teste', SEGREDO], ['uma chave', CHAVES.anthropic], ['a senha de demonstração da receita', DEMONSTRACAO.usuarios[0]!.senha]])(
+    'com %s, a entrega volta ao agente antes da prova, sem ser guardada nem registrada', async (_qual, valor) => {
+      const recusada = { ...comSimulado(`Usei ${valor} no lugar.`), desfecho: { ...ENTREGOU, receita: { ...RECEITA, demonstracao: DEMONSTRACAO }, simulado: `Usei ${valor} no lugar.` } as DesfechoDoPreparo };
+      const m = montar([recusada, comSimulado(TEXTO), {}]);
+      await comecar(m);
+      expect(await m.ate('pronto')).toMatchObject({ simulado: TEXTO, provas: 1 });
+      expect(m.pedidos[1]).toMatch(/"simulado"[^]*entregar_receita/);
+      expect(m.pedidos[1]).not.toContain(valor);
+      expect(JSON.stringify([await banco.consultar('SELECT * FROM preparos'), vi.mocked(console.error).mock.calls])).not.toContain(valor);
+    });
 });
 
 describe('o estudo avulso', () => {

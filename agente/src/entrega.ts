@@ -6,7 +6,8 @@ import { conferirReceita, type Receita } from './receita.ts';
 
 /** Troca `de` por `para` em `arquivo`, do projeto, e o texto novo tem de aparecer em `pagina`, da aplicação. */
 export interface MudancaDeTeste { arquivo: string; de: string; para: string; pagina: string }
-export interface Entrega { receita: Receita; mudanca: MudancaDeTeste }
+/** `simulado`: o que o agente trocou por algo inventado, e por quê. O serviço das VMs mais antigas não o manda. */
+export interface Entrega { receita: Receita; mudanca: MudancaDeTeste; simulado?: string }
 
 /** Como terminou um pedido do preparo. */
 export type DesfechoDoPreparo =
@@ -18,7 +19,7 @@ const LIMITE_DO_TEXTO_DA_MUDANCA = 500;
 const LIMITE_DO_ARQUIVO = 500;
 const LIMITE_DA_PAGINA = 2000;
 /** Em caracteres, menos `tentativas`, que é a quantidade. */
-export const LIMITES_DO_DESFECHO = { pergunta: 2000, motivo: 4000, tentativas: 30, tentativa: 1000 } as const;
+export const LIMITES_DO_DESFECHO = { pergunta: 2000, motivo: 4000, tentativas: 30, tentativa: 1000, simulado: 500 } as const;
 
 /** Confere tudo e devolve só os campos conhecidos. As falhas dizem o campo, e nunca citam o valor dele. */
 export function conferirDesfecho(dados: unknown): DesfechoDoPreparo {
@@ -43,7 +44,9 @@ export function conferirEntrega(dados: Record<string, unknown>): Entrega {
   const { arquivo, de, para, pagina } = dados.mudanca as unknown as MudancaDeTeste;
   const mudanca = { arquivo, de, para, pagina };
   conferirMudanca(mudanca);
-  return { receita, mudanca };
+  // Em branco, é como não informar.
+  const nada = dados.simulado === undefined || dados.simulado === null || (typeof dados.simulado === 'string' && !dados.simulado.trim());
+  return { receita, mudanca, ...(!nada && { simulado: texto(dados.simulado, 'simulado', LIMITES_DO_DESFECHO.simulado) }) };
 }
 
 function texto(valor: unknown, campo: string, limite: number): string {

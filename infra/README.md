@@ -316,9 +316,10 @@ O teto do preparo tem a mesma ressalva do das salas: a última chamada pode pass
 **Limites conhecidos.**
 
 - Nem todo projeto vai ficar pronto sozinho. Só servem sites que rodem em Linux.
-- Quando o agente não pode ter algum dado, como o de um arquivo cifrado sem a chave, ele pode pôr dados inventados no lugar em vez de perguntar. A tela diz que o projeto está pronto, sem aviso: isso só aparece nas anotações de produto, na aba Conhecimento. Leia-as antes de liberar o projeto para clientes.
+- Quando o agente não pode ter algum dado, como o de um arquivo cifrado sem a chave, ele pode pôr dados inventados no lugar em vez de perguntar. Ele é instruído a dizer isso ao entregar a receita, e o texto aparece junto do projeto, em "O que o agente simulou". Quem escreve é o agente, e ele pode esquecer; no projeto preparado antes desta versão, o texto falta. Leia também as anotações de produto, na aba Conhecimento, antes de liberar o projeto para clientes.
 - Numa queda da plataforma, o gasto da chamada em andamento pode não ser registrado. O valor certo é o do painel da Anthropic.
-- O preparo que estava na fila quando a plataforma parou diz que "estava em andamento", embora não tivesse começado.
+- O tempo em que a plataforma ficou parada conta como tempo de trabalho do preparo interrompido por uma queda, no máximo até completar o limite de `API_PREPARO_HORAS`.
+- Do erro de um comando, a plataforma guarda só a primeira linha e o fim. Uma linha única com mais de 16 mil caracteres no fim dele não aparece.
 - A anotação "como rodar" é uma por projeto. Dois projetos com as mesmas tecnologias podem gravar duas quase iguais.
 - As VMs do preparo e da prova têm um filtro que impede uma de se passar por outra na rede das salas. As salas não têm esse filtro. Um programa que a receita instale como root vai na imagem e roda também nelas.
 - Uma anotação técnica nascida no preparo vale para todos os projetos sem ninguém ler antes, e o repositório que o agente leu pode influenciá-la. Confira a aba Conhecimento depois de preparar um projeto de origem que você não conhece.
