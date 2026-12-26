@@ -45,6 +45,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   await servidor.parar();
 });
 
@@ -73,6 +74,7 @@ describe('criarIssue', () => {
     [301, 'mudou de endereço'],
     [401, 'não aceita a chave'],
     [403, 'Dê à chave a permissão Issues: Read and write.'],
+    [403, 'arquivado'],
     [404, 'Confira o endereço'],
     [410, 'Ligue-as'],
     [422, 'outro texto'],
@@ -95,6 +97,8 @@ describe('criarIssue', () => {
     [403, { 'retry-after': '90' }, undefined, 90_000],
     [429, {}, undefined, 60_000],
     [429, { 'retry-after': 'logo' }, undefined, 60_000],
+    [429, { 'retry-after': '9999999999' }, undefined, 24 * 3600_000],
+    [403, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '9999999999' }, undefined, 24 * 3600_000],
     [403, {}, { message: 'You have exceeded a secondary rate limit.' }, 60_000],
   ])('%i com %j é passageiro', async (status, cabecalhos, corpo, esperarMs) => {
     responder = () => ({ status, cabecalhos, corpo });
@@ -113,6 +117,7 @@ describe('criarIssue', () => {
   it.each<[string, Resposta]>([
     ['500', { status: 500 }], ['502', { status: 502 }], ['408', { status: 408 }],
     ['201 ilegível', { status: 201, corpo: '{"numb' }], ['201 sem número', { status: 201, corpo: {} }], ['202', { status: 202 }],
+    ['201 grande demais', { status: 201, corpo: { number: 42, body: 'x'.repeat(2 ** 20) } }],
   ])('%s: a issue pode existir', async (_nome, resposta) => {
     responder = () => resposta;
     expect((await erroDe(criar())).tipo).toBe('incerto');
@@ -164,6 +169,7 @@ describe('criarIssue', () => {
   it.each([
     'https://gitlab.com/quitanda/pomar', 'http://github.com/quitanda/pomar', 'https://github.com.exemplo.com/quitanda/pomar',
     'https://x@github.com/quitanda/pomar', 'https://github.com/quitanda/..', 'https://github.com/quitanda/pomar/issues', 'https://github.com/quitanda/.git',
+    'https://github.com/quitanda/..git', 'https://github.com/quitanda/...git',
   ])('só fala com repositórios do GitHub: %s', async (repositorio) => {
     expect((await erroDe(criarIssue(repositorio, CHAVE, ISSUE))).tipo).toBe('depende-de-alguem');
     expect(pedidos).toHaveLength(0);
@@ -203,6 +209,16 @@ describe('procurarIssue', () => {
   ])('%s nunca é "não existe"', async (_nome, resposta, tipo) => {
     responder = () => resposta;
     expect((await erroDe(procurar())).tipo).toBe(tipo);
+  });
+
+  it('lê uma página com cem corpos no maior tamanho, e recusa a que passa do limite', async () => {
+    // Cada caractere do corpo pode ocupar seis bytes no JSON.
+    const cheia = (vezes: number) => `[${Array.from({ length: 100 }, (_, i) => (
+      `{"number":${i + 1},"body":"${'\\u003c'.repeat(65_536 * vezes)}${i === 99 ? MARCA : ''}"}`)).join()}]`;
+    responder = () => ({ status: 200, corpo: cheia(1) });
+    expect(await procurar()).toBe(100);
+    responder = () => ({ status: 200, corpo: cheia(2) });
+    expect((await erroDe(procurar())).tipo).toBe('passageiro');
   });
 
   it('uma queda, ou páginas sem fim, também não', async () => {
@@ -313,6 +329,8 @@ describe('anexarImagens', () => {
   it.each([
     ['unknown flag: --attach', 'depende-de-alguem', 'Atualize o gh'],
     ['GraphQL: Resource not accessible by personal access token', 'depende-de-alguem', 'Contents: Read and write'],
+    ['attaching files requires write access to the repository', 'depende-de-alguem', 'Contents: Read and write'],
+    ['could not upload /dados/1-0-antes.png: attaching files requires write access to the repository', 'depende-de-alguem', 'Contents: Read and write'],
     ['HTTP 403: You have exceeded a secondary rate limit', 'passageiro', 'tenta de novo'],
     [`HTTP 502 ${CHAVE} ${SEGREDO_DA_RESPOSTA}`, 'passageiro', 'tenta de novo'],
   ])('a falha %s é %s', async (erro, tipo, trecho) => {
@@ -327,6 +345,23 @@ describe('anexarImagens', () => {
     const erro = await erroDe(anexar(semGh));
     expect(erro.tipo).toBe('depende-de-alguem');
     expect(erro.message).toContain('Instale o gh');
+  });
+
+  it('uma falha do disco é passageira, e a mensagem não traz o caminho', async () => {
+    vi.stubEnv('TMPDIR', '/nao-existe');
+    const erro = await erroDe(anexar(gh()));
+    expect(erro.tipo).toBe('passageiro');
+    expect(erro.message).toContain('pasta temporária');
+    expect(erro.message).not.toContain('/nao-existe');
+    expect(chamadas).toEqual([]);
+  });
+
+  it('um "#" no caminho da imagem mudaria o texto dela: é recusado', async () => {
+    const erro = await erroDe(anexarImagens(gh(), REPOSITORIO, CHAVE, 42, [{ arquivo: '/da#dos/1-0-antes.png', nome: 'Antes' }]));
+    expect(erro.tipo).toBe('depende-de-alguem');
+    expect(erro.message).toContain('"#"');
+    expect(erro.message).not.toContain('/da#dos');
+    expect(chamadas).toEqual([]);
   });
 
   it('se não dá para ler a issue, não anexa', async () => {

@@ -61,8 +61,9 @@ export function neutralizar(texto: string): string {
 const semLinks = (texto: string) => texto.replace(/(?<=\S)[/.](?=\S)|[:@#](?=\S)|GH-(?=\d)/gi, `$&${INVISIVEL}`);
 
 const semMarkdown = (linha: string) => linha
-  .replace(/[\\`*_[\]~|$]|^[-+=#]|(?<=^\d{1,9})[.)](?=\s|$)/g, '\\$&')
-  .replace(/[&<>]/g, (sinal) => ENTIDADES[sinal]!);
+  .replace(/[\\`*_[\]~|]|^[-+=#]|(?<=^\d{1,9})[.)](?=\s|$)/g, '\\$&')
+  .replace(/[&<>]/g, (sinal) => ENTIDADES[sinal]!)
+  .replaceAll('$', () => `${INVISIVEL}$`); // aqui, uma barra não impede a fórmula
 
 const nome = (texto: string) => neutralizar(emUmaLinha(texto));
 

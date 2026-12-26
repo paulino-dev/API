@@ -24,10 +24,14 @@ const LIMITE_MS = 30_000;
 const LIMITE_DA_CONFERENCIA_MS = 10_000;
 const LIMITE_DOS_ANEXOS_MS = 120_000;
 const ESPERA_SEM_PRAZO_MS = 60_000; // o mínimo que o GitHub pede quando não diz quanto esperar
+const MAIOR_ESPERA_MS = 24 * 60 * 60_000;
+const LIMITE_DA_RESPOSTA = 1024 * 1024; // em bytes
+// Um corpo tem até 65.536 caracteres, e cada um pode ocupar seis bytes no JSON: cem deles chegam a 38 MB.
+const LIMITE_DA_LISTA = 64 * 1024 * 1024;
 const FOLGA_DO_RELOGIO_MS = 10 * 60_000; // entre o da plataforma e o do GitHub
 const POR_PAGINA = 100;
 const MAXIMO_DE_PAGINAS = 50;
-const REPOSITORIO = /^https:\/\/github\.com\/([A-Za-z0-9][\w-]*)\/(?!\.{1,2}$)([\w.-]+?)(?:\.git)?$/i;
+const REPOSITORIO = /^https:\/\/github\.com\/([A-Za-z0-9][\w-]*)\/([\w.-]+?)(?:\.git)?$/i;
 const TENTA_DE_NOVO = 'A plataforma tenta de novo.';
 
 const dependeDeAlguem = (mensagem: string) => new ErroDeIssue(mensagem, 'depende-de-alguem');
@@ -35,7 +39,8 @@ const REPOSITORIO_MUDOU = 'O repositório mudou de endereço no GitHub. Atualize
 const MOTIVOS: Record<number, string> = {
   301: REPOSITORIO_MUDOU, 302: REPOSITORIO_MUDOU, 307: REPOSITORIO_MUDOU, 308: REPOSITORIO_MUDOU,
   401: 'O GitHub não aceita a chave do projeto: ela venceu ou foi revogada. Cadastre outra no projeto.',
-  403: 'A chave do projeto não pode criar issues. Dê à chave a permissão Issues: Read and write.',
+  403: 'A chave do projeto não pode criar issues. Dê à chave a permissão Issues: Read and write. '
+    + 'Se ela já tem, o repositório pode estar arquivado: desarquive-o no GitHub.',
   404: 'O GitHub não encontrou o repositório, ou a chave não tem acesso a ele. Confira o endereço e a chave no cadastro do projeto.',
   410: 'As issues estão desligadas no repositório. Ligue-as nas configurações dele, no GitHub.',
   422: 'O GitHub recusou o conteúdo da issue. Tire o ponto da fila e peça que ele seja enviado de novo com outro texto.',
@@ -45,7 +50,7 @@ const MOTIVOS_DE_UMA_ISSUE = { ...MOTIVOS, 301: ISSUE_SUMIU, 404: ISSUE_SUMIU, 4
 
 function donoENome(repositorio: string): string {
   const [, dono, nome] = REPOSITORIO.exec(repositorio) ?? [];
-  if (!dono || !nome || nome === '.git') throw dependeDeAlguem('O repositório do projeto não é do GitHub. Confira o endereço no cadastro do projeto.');
+  if (!dono || !nome || ['.', '..', '.git'].includes(nome.toLowerCase())) throw dependeDeAlguem('O repositório do projeto não é do GitHub. Confira o endereço no cadastro do projeto.');
   return `${dono}/${nome}`;
 }
 
@@ -76,7 +81,7 @@ async function conferirPermissao(repositorio: string, chave: string): Promise<Pe
 
 async function lerRepositorio(repositorio: string, chave: string): Promise<Record<string, unknown>> {
   const resposta = await pedir(donoENome(repositorio), chave, LIMITE_DA_CONFERENCIA_MS);
-  const dados: unknown = await resposta.json();
+  const dados = await lerJson(resposta);
   return resposta.status === 200 && eObjeto(dados) ? dados : {};
 }
 
@@ -93,7 +98,7 @@ export async function criarIssue(repositorio: string, chave: string, { titulo, c
     throw nemSaiu(motivo) ? semLigacao() : talvezCriada();
   }
   if (resposta.status !== 201) throw await traduzir(resposta, talvezCriada);
-  const dados: unknown = await resposta.json().catch(() => undefined);
+  const dados = await lerJson(resposta);
   if (!eObjeto(dados) || !eNumero(dados.number)) throw talvezCriada();
   return dados.number;
 }
@@ -109,7 +114,7 @@ export async function procurarIssue(repositorio: string, chave: string, marca: s
       state: 'all', since: new Date(desde.getTime() - FOLGA_DO_RELOGIO_MS).toISOString(),
       sort: 'created', direction: 'asc', per_page: String(POR_PAGINA), page: String(pagina),
     });
-    const issues = await ler(`${caminho}?${consulta}`, chave);
+    const issues = await ler(`${caminho}?${consulta}`, chave, { limite: LIMITE_DA_LISTA });
     if (!Array.isArray(issues)) throw ilegivel();
     for (const issue of issues as unknown[]) {
       // A lista do GitHub também traz os pull requests.
@@ -121,15 +126,19 @@ export async function procurarIssue(repositorio: string, chave: string, marca: s
 }
 
 /**
- * Anexa à issue as imagens que ela ainda não tem, e pode ser repetida. `arquivo` é um caminho da plataforma, sem `#`, que
- * para o `gh` separa o texto alternativo.
+ * Anexa à issue as imagens que ela ainda não tem, e pode ser repetida. `arquivo` é um caminho da plataforma. Só lança
+ * `ErroDeIssue`.
  */
 export async function anexarImagens(
   executor: Executor, repositorio: string, chave: string, issue: number, imagens: { arquivo: string; nome: NomeDaImagem }[],
 ): Promise<void> {
   const caminho = donoENome(repositorio);
+  // Para o `gh`, o `#` separa o texto alternativo.
+  if (imagens.some(({ arquivo }) => resolve(arquivo).includes('#'))) {
+    throw dependeDeAlguem('O caminho da pasta de dados da plataforma tem um "#", e o gh não aceita imagens de lá. Use uma pasta sem esse sinal.');
+  }
   const faltam = async () => {
-    const dados = await ler(`${caminho}/issues/${issue}`, chave, MOTIVOS_DE_UMA_ISSUE);
+    const dados = await ler(`${caminho}/issues/${issue}`, chave, { motivos: MOTIVOS_DE_UMA_ISSUE });
     if (!eObjeto(dados)) throw ilegivel();
     const corpo = typeof dados.body === 'string' ? dados.body : '';
     // É como o `gh` as escreve. No texto de fora, os colchetes levam uma barra.
@@ -146,13 +155,15 @@ export async function anexarImagens(
       GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_TELEMETRY: 'false', GH_DEBUG: '',
     },
     LIMITE_DOS_ANEXOS_MS,
-  ));
+  )).catch(() => {
+    throw new ErroDeIssue(`A pasta temporária para anexar as imagens falhou. Confira o espaço em disco da máquina da plataforma. ${TENTA_DE_NOVO}`, 'passageiro');
+  });
   if (codigo === 0) return;
   if (/^Não foi possível executar "gh".*ENOENT/m.test(erro)) throw dependeDeAlguem('O programa gh não está na máquina da plataforma. Instale o gh para anexar as imagens.');
   if (erro.includes('unknown flag')) throw dependeDeAlguem('O programa gh da máquina da plataforma não sabe anexar imagens. Atualize o gh.');
   // Ele falha também quando só uma parte entrou, ou quando o prazo acabou depois do envio.
   if (!(await faltam()).length) return;
-  if (/not accessible|HTTP 40[13]/i.test(erro) && !/rate limit/i.test(erro)) {
+  if (/not accessible|requires write access|HTTP 40[13]/i.test(erro) && !/rate limit/i.test(erro)) {
     throw dependeDeAlguem('A chave do projeto não pode anexar imagens. Dê à chave as permissões Contents: Read and write e Issues: Read and write.');
   }
   throw new ErroDeIssue(`As imagens não puderam ser anexadas à issue. ${TENTA_DE_NOVO}`, 'passageiro');
@@ -174,8 +185,8 @@ async function pedir(caminho: string, chave: string, limiteMs: number, corpo?: o
   });
 }
 
-/** Uma leitura não cria nada: o que não se sabe dela é passageiro. */
-async function ler(caminho: string, chave: string, motivos = MOTIVOS): Promise<unknown> {
+/** Uma leitura não cria nada: o que não se sabe dela é passageiro. Devolve `undefined` se a resposta for ilegível. */
+async function ler(caminho: string, chave: string, { motivos = MOTIVOS, limite = LIMITE_DA_RESPOSTA } = {}): Promise<unknown> {
   let resposta: Response;
   try {
     resposta = await pedir(caminho, chave, LIMITE_MS);
@@ -183,9 +194,31 @@ async function ler(caminho: string, chave: string, motivos = MOTIVOS): Promise<u
     throw motivo instanceof ErroDeIssue ? motivo : semLigacao();
   }
   if (resposta.status !== 200) throw await traduzir(resposta, ilegivel, motivos);
-  return resposta.json().catch(() => {
-    throw ilegivel();
-  });
+  return lerJson(resposta, limite);
+}
+
+/** `undefined` se ela passar do limite ou não chegar inteira. */
+async function lerTexto(resposta: Response, limite = LIMITE_DA_RESPOSTA): Promise<string | undefined> {
+  const partes: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for await (const parte of resposta.body ?? []) {
+      bytes += parte.length;
+      if (bytes > limite) return undefined; // sair daqui encerra a leitura
+      partes.push(parte);
+    }
+  } catch {
+    return undefined;
+  }
+  return Buffer.concat(partes).toString('utf8');
+}
+
+async function lerJson(resposta: Response, limite?: number): Promise<unknown> {
+  try {
+    return JSON.parse(await lerTexto(resposta, limite) ?? '');
+  } catch {
+    return undefined;
+  }
 }
 
 const semLigacao = () => new ErroDeIssue(`Não foi possível falar com o GitHub. ${TENTA_DE_NOVO}`, 'passageiro');
@@ -207,18 +240,19 @@ async function traduzir(
     ?? `O GitHub recusou o pedido (código ${status}). Confira o repositório e a chave no cadastro do projeto.`);
 }
 
-/** Quanto o GitHub mandou esperar, se mandou. O 403 dele também serve para excesso de pedidos, às vezes só dito no texto. */
+/** Quanto o GitHub mandou esperar, se mandou, até um dia. O 403 dele também serve para excesso de pedidos, às vezes só dito no texto. */
 async function esperaPedida(resposta: Response): Promise<number | undefined> {
   const { status, headers } = resposta;
   const segundos = (nome: string) => (/^\d{1,10}$/.test(headers.get(nome) ?? '') ? Number(headers.get(nome)) : undefined);
+  const ate = (ms: number) => Math.min(ms, MAIOR_ESPERA_MS);
   const pedida = segundos('retry-after');
-  if (status >= 500) return pedida === undefined ? undefined : pedida * 1000;
+  if (status >= 500) return pedida === undefined ? undefined : ate(pedida * 1000);
   const semRestantes = headers.get('x-ratelimit-remaining') === '0';
-  const peloTexto = async () => /rate limit/i.test(await resposta.text().catch(() => ''));
+  const peloTexto = async () => /rate limit/i.test(await lerTexto(resposta) ?? '');
   if (status !== 429 && !(status === 403 && (headers.has('retry-after') || semRestantes || await peloTexto()))) return undefined;
-  if (pedida !== undefined) return pedida * 1000;
+  if (pedida !== undefined) return ate(pedida * 1000);
   const volta = semRestantes ? segundos('x-ratelimit-reset') : undefined;
-  return volta === undefined ? ESPERA_SEM_PRAZO_MS : Math.max(0, volta * 1000 - Date.now()) + 1000;
+  return volta === undefined ? ESPERA_SEM_PRAZO_MS : ate(Math.max(0, volta * 1000 - Date.now()) + 1000);
 }
 
 /** Só quando é certo: a ligação com o GitHub nem chegou a abrir. */
