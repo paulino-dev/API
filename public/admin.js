@@ -4,6 +4,7 @@ import {
   montarProjetos, montarSalas, mudancas, nomeDaSala, perguntaDoEncerramento, vinculosAMudar,
 } from './admin-estado.js';
 import { criarLista } from './admin-lista.js';
+import { avisoDoCadastro, criarPreparo, limitesDoPreparo, novidadesDoPreparo, preparando } from './admin-preparo.js';
 import { criarSegredos } from './admin-segredos.js';
 import { agora, encerrarSala, motivoDaFalha, pedir } from './api.js';
 import { montarCabecalho } from './cabecalho.js';
@@ -15,6 +16,7 @@ import { avisoDaConsulta, enderecoDaSala } from './sala-estado.js';
 import { enderecoDaEntrada } from './volta.js';
 
 const INTERVALO_MS = 15_000;
+const INTERVALO_DO_PREPARO_MS = 5000; // na aba Projetos, com algum em andamento
 const LIMITE_MS = 20_000;
 
 const elementos = Object.fromEntries([...document.querySelectorAll('[id]')].map((elemento) => [elemento.id, elemento]));
@@ -22,8 +24,13 @@ const elementos = Object.fromEntries([...document.querySelectorAll('[id]')].map(
 const conhecimento = criarConhecimento({
   elementos, agir, confirmar, abrirFormulario, consultar, pedir: (metodo, caminho, dados) => pedir(metodo, caminho, LIMITE_MS, dados),
 });
+const preparo = criarPreparo({
+  elementos, agir, confirmar, abrirFormulario, fecharFormulario, abrirProjeto, pedir: (metodo, caminho, dados) => pedir(metodo, caminho, LIMITE_MS, dados),
+  projetoAtual: (id) => dados.projetos?.projetos.find((projeto) => projeto.id === id), opcoes: () => dados.projetos?.opcoes,
+});
 const ACOES = {
   ...conhecimento.acoes,
+  ...preparo.acoes,
   editarProjeto: { rotulo: 'Editar', agir: abrirProjeto },
   desativarProjeto: { rotulo: 'Desativar', agir: desativarProjeto },
   reativarProjeto: { rotulo: 'Reativar', agir: (projeto) => ativar('projetos', projeto, true) },
@@ -42,7 +49,7 @@ const ACOES = {
 const daSala = ({ id }) => `, sala ${id}`; // a mesma pessoa pode ter várias do mesmo projeto
 const doProjeto = ({ projetoNome }) => `, ${projetoNome}`; // o mesmo assunto pode estar em vários projetos
 const listas = {
-  projetos: criarLista({ lista: elementos['lista-projetos'], titulo: elementos['titulo-projetos'], acoes: ACOES, copiar }),
+  projetos: criarLista({ lista: elementos['lista-projetos'], titulo: elementos['titulo-projetos'], acoes: ACOES, copiar, criarQuadro: preparo.criarQuadro }),
   pessoas: criarLista({ lista: elementos['lista-pessoas'], titulo: elementos['titulo-pessoas'], acoes: ACOES, copiar }),
   salas: criarLista({ lista: elementos['lista-salas'], titulo: elementos['titulo-salas'], acoes: ACOES, copiar, distinguir: daSala }),
   encerradas: criarLista({ lista: elementos['lista-encerradas'], titulo: elementos['titulo-encerradas'], acoes: ACOES, copiar, distinguir: daSala }),
@@ -125,9 +132,14 @@ async function consultar() {
   if (esta !== consultaCorrente) return; // a pessoa mudou de aba, ou uma ação terminou depois
   consultaPendente = false;
   escrever(elementos.aviso, aviso);
+  if (novo && deQual === 'projetos') escrever(elementos.anuncio, novidadesDoPreparo(dados.projetos?.projetos, novo.projetos));
   if (novo) dados[deQual] = deQual === 'salas' && dados.salas ? { ...novo, ...juntarEncerradas(dados.salas, novo) } : novo;
   desenhar();
-  if (!document.hidden) proximaConsulta = setTimeout(consultar, INTERVALO_MS);
+  if (!document.hidden) proximaConsulta = setTimeout(consultar, intervalo());
+}
+
+function intervalo() {
+  return aba === 'projetos' && dados.projetos?.projetos.some(preparando) ? INTERVALO_DO_PREPARO_MS : INTERVALO_MS;
 }
 
 function desenhar() {
@@ -137,7 +149,7 @@ function desenhar() {
     for (const nome of LISTAS_DA_ABA[aba] ?? [aba]) escrever(elementos[`vazio-${nome}`], texto);
   } else if (aba === 'projetos') {
     elementos['novo-projeto'].disabled = false;
-    desenharLista('projetos', montarProjetos(atual), atual.projetos, 'Nenhum projeto cadastrado.');
+    desenharLista('projetos', montarProjetos(atual, preparo.cancelados), atual.projetos, 'Nenhum projeto cadastrado.');
   } else if (aba === 'pessoas') {
     desenharLista('pessoas', montarPessoas(atual), atual.usuarios, 'Nenhuma pessoa cadastrada.');
   } else if (aba === 'conhecimento') {
@@ -217,21 +229,27 @@ async function agir(id, andamento, feito, operacao) {
   // O botão usado perde o foco ao ser desabilitado, e pode ter sumido.
   if (document.activeElement !== document.body) return;
   if (origem?.isConnected && !origem.disabled) origem.focus({ preventScroll: true });
-  if (document.activeElement === document.body) elementos[`titulo-${aba}`].focus();
+  if (document.activeElement !== document.body) return;
+  const doItem = (LISTAS_DA_ABA[aba] ?? [aba]).map((nome) => listas[nome].tituloDe(id)).find((titulo) => titulo?.isConnected);
+  if (doItem) doItem.focus({ preventScroll: true });
+  else elementos[`titulo-${aba}`].focus();
 }
 
 let aoConfirmar;
 
-function confirmar({ titulo, texto, botao }, operacao) {
+function confirmar({ titulo, texto, botao, voltar = 'Cancelar' }, operacao) {
   aoConfirmar = operacao;
   escrever(elementos['confirmacao-titulo'], titulo);
   escrever(elementos['confirmacao-texto'], texto);
+  escrever(elementos['confirmacao-voltar'], voltar);
   escrever(elementos['confirmacao-confirmar'], botao);
   elementos.confirmacao.returnValue = '';
   elementos.confirmacao.showModal();
 }
 elementos.confirmacao.addEventListener('close', () => {
-  if (elementos.confirmacao.returnValue === 'confirmar') aoConfirmar();
+  const operacao = aoConfirmar;
+  aoConfirmar = undefined; // uma confirmação vale uma vez
+  if (elementos.confirmacao.returnValue === 'confirmar') operacao?.();
 });
 
 function ativar(tipo, { id, nome }, ativo) {
@@ -241,8 +259,9 @@ function ativar(tipo, { id, nome }, ativo) {
 }
 
 function desativarProjeto(projeto) {
+  const doPreparo = preparando(projeto) ? ` O preparo em andamento é cancelado, e o que ele já gastou, ${emDolares(projeto.preparo.gastoUsd)}, não volta.` : '';
   confirmar({
-    titulo: `Desativar ${projeto.nome}?`, texto: 'Ninguém abre sala nova neste projeto. As que já estão abertas continuam.', botao: 'Desativar',
+    titulo: `Desativar ${projeto.nome}?`, texto: `Ninguém abre sala nova neste projeto. As que já estão abertas continuam.${doPreparo}`, botao: 'Desativar',
   }, () => ativar('projetos', projeto, false));
 }
 
@@ -274,17 +293,18 @@ async function copiar(comando) {
 // Formulários: o campo tem o id "formulário-campo", e o erro dele, "formulário-campo-erro"
 
 const CAMPOS = {
-  projeto: ['id', 'nome', 'repositorio', 'branch', 'github', 'anthropic', 'receita', 'modelo', 'tetoPorSalaUsd', 'dadosFicticios', 'demonstracao'],
+  projeto: ['id', 'nome', 'repositorio', 'branch', 'github', 'anthropic', 'receita', 'modelo', 'tetoPorSalaUsd', 'tetoDoPreparoUsd', 'dadosFicticios', 'demonstracao'],
   pessoa: ['nome', 'email', 'papel', 'senha'],
   vinculos: [],
   senha: ['senhaAtual', 'senha'],
   teto: ['tetoUsd'],
   anotacao: ['texto', 'tecnologias', 'funcionou', 'naoFuncionou'],
+  resposta: ['texto'],
 };
 const SEGREDOS_DE_TESTE = 'segredosDeTeste'; // são vários campos, que `segredos` lê
 const segredos = criarSegredos({ lista: elementos['projeto-segredos'], novo: elementos['projeto-novo-segredo'] });
 const SECRETOS = ['github', 'anthropic', 'senhaAtual', 'senha'];
-let formulario; // o que está aberto: { nome, campos, enviar, feito, enviando }
+let formulario; // o que está aberto: { nome, campos, enviar, feito, salvar, salvando, enviando }
 
 for (const [nome, campos] of Object.entries(CAMPOS)) {
   const dialogo = elementos[nome];
@@ -292,9 +312,7 @@ for (const [nome, campos] of Object.entries(CAMPOS)) {
     evento.preventDefault();
     enviarFormulario();
   });
-  elementos[`${nome}-cancelar`].addEventListener('click', () => {
-    if (!formulario?.enviando) dialogo.close();
-  });
+  elementos[`${nome}-cancelar`].addEventListener('click', () => fecharFormulario(nome));
   dialogo.addEventListener('cancel', (evento) => { // a tecla Esc
     if (formulario?.enviando) evento.preventDefault();
   });
@@ -311,13 +329,20 @@ function limparSegredos(nome, campos) {
 }
 
 /** `campos`: os que este uso do formulário tem; os outros não são enviados. `enviar` recebe o que foi digitado. */
-function abrirFormulario(nome, { titulo, valores = {}, campos = CAMPOS[nome], enviar, feito }) {
-  formulario = { nome, campos, enviar, feito, enviando: false };
+function abrirFormulario(nome, { titulo, valores = {}, campos = CAMPOS[nome], enviar, feito, salvar = 'Salvar', salvando = 'Salvando…' }) {
+  formulario = { nome, campos, enviar, feito, salvar, salvando, enviando: false };
   if (titulo) escrever(elementos[`${nome}-titulo`], titulo);
   for (const campo of CAMPOS[nome]) elementos[`${nome}-${campo}`].value = valores[campo] ?? '';
   limparErros(nome);
-  escrever(elementos[`${nome}-salvar`], 'Salvar');
+  escrever(elementos[`${nome}-salvar`], salvar);
   elementos[nome].showModal();
+}
+
+/** Devolve se fechou: o que está sendo enviado fica até a resposta. */
+function fecharFormulario(nome) {
+  if (formulario?.enviando) return false;
+  elementos[nome].close();
+  return true;
 }
 
 const comErro = (nome, campos) => (nome === 'projeto' ? [...campos, SEGREDOS_DE_TESTE] : campos);
@@ -338,7 +363,7 @@ async function enviarFormulario() {
   limparErros(nome);
   escrever(elementos.erro, '');
   escrever(elementos.andamento, '');
-  escrever(elementos[`${nome}-salvar`], 'Salvando…');
+  escrever(elementos[`${nome}-salvar`], este.salvando);
   let falha;
   let saiu;
   try {
@@ -348,7 +373,7 @@ async function enviarFormulario() {
   }
   este.enviando = false;
   const aberto = formulario === este; // o navegador deixa fechar à força, com dois Esc
-  if (aberto) escrever(elementos[`${nome}-salvar`], 'Salvar');
+  if (aberto) escrever(elementos[`${nome}-salvar`], este.salvar);
   if (falha) mostrarFalha(este, falha, aberto);
   else {
     if (aberto) elementos[nome].close();
@@ -373,6 +398,10 @@ function mostrarFalha({ nome, campos }, erro, aberto) {
   elementos[`${nome}-${erro.campo}`].focus(); // o leitor de tela lê o erro junto, pelo `aria-describedby`
 }
 
+let avisarDoPreparo; // no formulário aberto, com o teto que está no campo
+elementos['projeto-tetoDoPreparoUsd'].addEventListener('input', () => avisarDoPreparo());
+const lerTetoDoPreparo = (texto) => (texto.trim() ? lerDolares(texto) : null); // vazio, o da plataforma
+
 function abrirProjeto(projeto) {
   const { opcoes } = dados.projetos;
   const novo = !projeto;
@@ -381,23 +410,32 @@ function abrirProjeto(projeto) {
   elementos['projeto-repositorio-imagem'].hidden = novo;
   escrever(elementos['projeto-github-dica'], novo ? '' : dicaDaChave(projeto.chaves.github));
   escrever(elementos['projeto-anthropic-dica'], novo ? '' : dicaDaChave(projeto.chaves.anthropic));
-  preencherOpcoes(elementos['projeto-receita'], opcoes.receitas, projeto?.receita);
+  preencherOpcoes(elementos['projeto-receita'], projeto?.receita ? opcoes.receitas : ['', ...opcoes.receitas], projeto?.receita);
+  escrever(elementos['projeto-receita-dica'], projeto?.receitaEmUso?.origem === 'preparo'
+    ? 'Está em uso a receita que o agente escreveu no preparo. Trocar este arquivo não muda as salas.'
+    : 'Ela diz como montar a aplicação. Não é preciso escolher: no preparo, o agente escreve a dele, que passa a valer no lugar do arquivo.');
+  const limites = limitesDoPreparo(opcoes);
+  escrever(elementos['projeto-tetoDoPreparoUsd-dica'], `Vazio, vale o da plataforma: ${emDolares(limites.tetoUsd)}. Muda só os preparos que ainda vão começar.`);
   preencherOpcoes(elementos['projeto-modelo'], opcoes.modelos, projeto?.modelo);
   segredos.mostrar(projeto?.segredosDeTeste ?? []);
-  const ler = (valores) => ({ ...valores, tetoPorSalaUsd: lerDolares(valores.tetoPorSalaUsd) });
+  const ler = (valores) => ({ ...valores, tetoPorSalaUsd: lerDolares(valores.tetoPorSalaUsd), tetoDoPreparoUsd: lerTetoDoPreparo(valores.tetoDoPreparoUsd) });
   const comSegredos = (dadosDoProjeto) => {
     const mudados = segredos.ler();
     return mudados ? { ...dadosDoProjeto, [SEGREDOS_DE_TESTE]: mudados } : dadosDoProjeto;
   };
+  elementos['projeto-preparo'].hidden = !novo;
+  avisarDoPreparo = () => escrever(elementos['projeto-preparo'], novo ? avisoDoCadastro(lerTetoDoPreparo(elementos['projeto-tetoDoPreparoUsd'].value), limites) : '');
   if (novo) {
-    return abrirFormulario('projeto', {
-      titulo: 'Cadastrar projeto', valores: { receita: opcoes.receitas[0], modelo: opcoes.modelos[0] },
-      enviar: async (valores) => pedir('POST', 'admin/projetos', LIMITE_MS, comSegredos(ler(valores))), feito: 'Projeto cadastrado.',
+    abrirFormulario('projeto', {
+      titulo: 'Cadastrar projeto', valores: { modelo: opcoes.modelos[0] }, salvar: 'Cadastrar e preparar', feito: 'Projeto cadastrado.',
+      enviar: async (valores) => pedir('POST', 'admin/projetos', LIMITE_MS, comSegredos({ ...ler(valores), receita: valores.receita || undefined })),
     });
+    return avisarDoPreparo();
   }
   const campos = CAMPOS.projeto.filter((campo) => campo !== 'id');
   const antes = Object.fromEntries(campos.map((campo) => [campo, SECRETOS.includes(campo) ? '' : projeto[campo] ?? '']));
-  antes.tetoPorSalaUsd = String(projeto.tetoPorSalaUsd).replace('.', ',');
+  for (const teto of ['tetoPorSalaUsd', 'tetoDoPreparoUsd']) antes[teto] = String(antes[teto]).replace('.', ',');
+  avisarDoPreparo();
   abrirFormulario('projeto', {
     titulo: `Editar ${projeto.nome}`, valores: antes, campos, feito: `Projeto atualizado: ${projeto.nome}.`,
     enviar: (valores) => alterar(`admin/projetos/${projeto.id}`, comSegredos(mudancas(ler(antes), ler(valores)))),
@@ -414,7 +452,7 @@ function preencherOpcoes(selecao, opcoes, atual) {
   selecao.replaceChildren(...todas.map((valor) => {
     const opcao = document.createElement('option');
     opcao.value = valor;
-    opcao.textContent = valor;
+    opcao.textContent = valor || 'Nenhum: o agente escreve a receita';
     return opcao;
   }));
 }

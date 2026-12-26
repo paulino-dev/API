@@ -30,6 +30,21 @@ h3 { margin: 0; font-size: 1rem; line-height: 1.4; overflow-wrap: anywhere; }
 [data-estado='criando'] .situacao::before { background: var(--destaque); }
 :is([data-estado='pronta'], [data-estado='ativo']) .situacao::before { background: var(--bom); }
 [data-estado='falhou'] .situacao::before { background: var(--ruim); }
+/* A pergunta e o motivo podem vir de uma máquina não confiável, e ser longos. */
+.preparo { margin: 0.75rem 0; padding: 0.25rem 0 0.25rem 0.75rem; border-left: 3px solid var(--linha); }
+:is([data-preparo='na-fila'], [data-preparo='explorando'], [data-preparo='provando'], [data-preparo='estudando'], [data-preparo='aguardando']) { border-color: var(--destaque); }
+:is([data-preparo='nao-conseguiu'], [data-preparo='interrompido']) { border-color: var(--ruim); }
+[data-preparo='pronto'] { border-color: var(--bom); }
+.situacao-do-preparo { font-weight: 600; overflow-wrap: anywhere; }
+.preparo .linha { margin-top: 0.25rem; }
+[data-preparo='aguardando'] .linha:first-child { font-weight: 600; color: var(--texto); }
+.rotulo-do-citado { margin-top: 0.5rem; font-size: 0.875rem; font-weight: 600; }
+.citado { max-height: 10rem; margin: 0.25rem 0 0.5rem; padding: 0.5rem 0.75rem; overflow: auto; font-size: 0.875rem; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--fundo-do-bloco); border: 1px solid var(--linha); border-radius: 4px; }
+#resposta-pergunta { max-height: 30vh; }
+#ajuste-texto { max-height: 55vh; }
+#ajuste p { margin: 0.5rem 0; }
+#confirmacao-texto { white-space: pre-line; overflow-wrap: anywhere; }
+.aviso-do-preparo { margin-top: 1.5rem !important; padding: 0.75rem; background: var(--fundo-do-bloco); border: 1px solid var(--linha); border-left: 3px solid var(--destaque); border-radius: 4px; }
 .linha { font-size: 0.875rem; color: var(--texto-suave); overflow-wrap: anywhere; }
 .aviso-do-item { margin-top: 0.5rem; padding-left: 0.75rem; font-size: 0.875rem; border-left: 3px solid var(--ruim); overflow-wrap: anywhere; }
 .texto-do-item { margin: 0.5rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -58,7 +73,9 @@ dialog .formulario { display: block; }
 fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .segredo { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); align-items: end; gap: 0.5rem 1rem; margin-top: 0.75rem; }
 .segredo label { overflow-wrap: anywhere; }
-#projeto-novo-segredo { margin-top: 0.75rem; }
+#projeto-novo-segredo, #resposta-segredos { margin-top: 0.75rem; }
+#resposta-custo { margin-top: 1rem; }
+.formulario #resposta-rotulo { margin-top: 0.75rem; }
 .opcao { display: flex; align-items: center; gap: 0.75rem; min-height: 2.75rem; overflow-wrap: anywhere; }
 .campo .opcao input { flex: none; width: 1.25rem; min-height: 1.25rem; accent-color: var(--destaque); }
 .campo .opcao label { flex: 1; min-width: 0; margin: 0; padding: 0.5rem 0; font-size: 1rem; font-weight: 400; }
@@ -92,6 +109,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
     <p id="andamento" role="status"></p>
     <p class="erro" id="erro" role="alert"></p>
   </div>
+  <p class="so-leitor" id="anuncio" role="status"></p>
 
   <section role="tabpanel" id="painel-projetos" aria-labelledby="aba-projetos" hidden>
     <div class="topo">
@@ -167,7 +185,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
       <label for="projeto-repositorio">Repositório no GitHub</label>
       <input id="projeto-repositorio" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://github.com/organizacao/repositorio.git" required aria-describedby="projeto-repositorio-erro">
       <p class="erro" id="projeto-repositorio-erro"></p>
-      <p class="suave" id="projeto-repositorio-imagem">Se mudar para outro repositório, refaça a imagem base do projeto: a atual foi feita com o código do anterior.</p>
+      <p class="suave" id="projeto-repositorio-imagem">Se mudar para outro repositório, toque depois em "Preparar de novo", na lista: o que as salas usam hoje foi feito com o código do anterior.</p>
     </div>
     <div class="campo">
       <label for="projeto-branch">Branch das salas</label>
@@ -195,9 +213,10 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
       <button type="button" id="projeto-novo-segredo">Adicionar segredo</button>
     </fieldset>
     <div class="campo">
-      <label for="projeto-receita">Receita</label>
-      <select id="projeto-receita" required aria-describedby="projeto-receita-erro"></select>
+      <label for="projeto-receita">Arquivo de receita (opcional)</label>
+      <select id="projeto-receita" aria-describedby="projeto-receita-erro projeto-receita-dica"></select>
       <p class="erro" id="projeto-receita-erro"></p>
+      <p class="suave" id="projeto-receita-dica"></p>
     </div>
     <div class="campo">
       <label for="projeto-modelo">Modelo do agente</label>
@@ -211,6 +230,12 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
       <p class="suave" id="projeto-tetoPorSalaUsd-dica">Vale para as salas novas. O das abertas muda na aba Salas.</p>
     </div>
     <div class="campo">
+      <label for="projeto-tetoDoPreparoUsd">Teto de gasto por preparo, em dólares (opcional)</label>
+      <input id="projeto-tetoDoPreparoUsd" inputmode="decimal" autocomplete="off" aria-describedby="projeto-tetoDoPreparoUsd-erro projeto-tetoDoPreparoUsd-dica">
+      <p class="erro" id="projeto-tetoDoPreparoUsd-erro"></p>
+      <p class="suave" id="projeto-tetoDoPreparoUsd-dica"></p>
+    </div>
+    <div class="campo">
       <label for="projeto-dadosFicticios">Dados fictícios (opcional)</label>
       <input id="projeto-dadosFicticios" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="config/dados-ficticios.sql" aria-describedby="projeto-dadosFicticios-erro">
       <p class="erro" id="projeto-dadosFicticios-erro"></p>
@@ -220,10 +245,11 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
       <input id="projeto-demonstracao" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="config/demonstracao.json" aria-describedby="projeto-demonstracao-erro">
       <p class="erro" id="projeto-demonstracao-erro"></p>
     </div>
+    <p class="aviso-do-preparo" id="projeto-preparo" hidden></p>
     <p class="erro" id="projeto-erro" role="alert"></p>
     <div class="botoes">
       <button type="button" id="projeto-cancelar">Cancelar</button>
-      <button class="principal" id="projeto-salvar">Salvar</button>
+      <button class="principal" id="projeto-salvar" aria-describedby="projeto-preparo">Salvar</button>
     </div>
   </form>
 </dialog>
@@ -355,11 +381,40 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
   </form>
 </dialog>
 
+<dialog id="resposta" class="largo" aria-labelledby="resposta-titulo">
+  <h2 id="resposta-titulo"></h2>
+  <form class="formulario" id="resposta-formulario" novalidate>
+    <p class="rotulo-do-citado" id="resposta-rotulo">O agente pergunta</p>
+    <div class="citado" id="resposta-pergunta" role="region" aria-labelledby="resposta-rotulo" tabindex="0"></div>
+    <div class="campo">
+      <label for="resposta-texto">Sua resposta</label>
+      <textarea id="resposta-texto" rows="5" required autofocus aria-describedby="resposta-texto-erro resposta-texto-dica"></textarea>
+      <p class="erro" id="resposta-texto-erro"></p>
+      <p id="resposta-texto-dica"><strong>Nunca informe senha ou chave de produção.</strong> Se o agente precisa de uma de teste, cadastre-a em "Segredos de teste" e responda só com o nome dela.</p>
+    </div>
+    <button type="button" id="resposta-segredos">Abrir os segredos de teste</button>
+    <p class="suave" id="resposta-custo">Com a resposta, o agente volta ao trabalho quando chegar a vez na fila, e volta a gastar, até o teto deste preparo.</p>
+    <p class="erro" id="resposta-erro" role="alert"></p>
+    <div class="botoes">
+      <button type="button" id="resposta-cancelar">Fechar</button>
+      <button class="principal" id="resposta-salvar" aria-describedby="resposta-custo">Enviar resposta</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="ajuste" class="largo" aria-labelledby="ajuste-titulo">
+  <h2 id="ajuste-titulo"></h2>
+  <p>O que o agente precisou mudar no código para a aplicação rodar na sala. Entra em toda sala nova, antes das mudanças do cliente, e aparece na branch da sala como "Ajuste para rodar na sala".</p>
+  <p id="ajuste-recado" role="status"></p>
+  <pre class="motivo" id="ajuste-texto" role="region" aria-labelledby="ajuste-titulo" tabindex="0" hidden></pre>
+  <div class="botoes"><button type="button" class="principal" id="ajuste-fechar">Fechar</button></div>
+</dialog>
+
 <dialog id="confirmacao" aria-labelledby="confirmacao-titulo" aria-describedby="confirmacao-texto">
   <h2 id="confirmacao-titulo"></h2>
   <p id="confirmacao-texto"></p>
   <form method="dialog">
-    <button value="cancelar" autofocus>Cancelar</button>
+    <button value="cancelar" id="confirmacao-voltar" autofocus>Cancelar</button>
     <button value="confirmar" class="principal" id="confirmacao-confirmar"></button>
   </form>
 </dialog>

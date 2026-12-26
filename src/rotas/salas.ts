@@ -20,7 +20,7 @@ export interface Saude { pronta: boolean; pausada?: true; desligada?: true }
 
 export interface DependenciasDasSalas {
   salas: Salas;
-  projetos: Pick<Projetos, 'doUsuario'>;
+  projetos: Pick<Projetos, 'doUsuario' | 'imagemEmUso'>;
   sessoes: Sessoes;
   conexoes: Conexoes;
   acesso: Acesso;
@@ -41,10 +41,14 @@ export function rotasDasSalas(d: DependenciasDasSalas, recurso: string, req: Inc
   return {
     'api/salas': {
       async GET() {
-        const [{ salas, semVaga }, projetos] = await Promise.all([d.salas.inicio(usuario), d.projetos.doUsuario(usuario)]);
+        const [{ salas, semVaga }, projetos, prontas] = await Promise.all([
+          d.salas.inicio(usuario), d.projetos.doUsuario(usuario), d.salas.imagensProntas(),
+        ]);
+        // No meio de uma troca, a imagem falta por um instante: o que já teve uma aprovada continua podendo abrir.
+        const semPreparo = async (id: string) => Boolean(prontas && !prontas.includes(id)) && (await d.projetos.imagemEmUso(id)) === null;
         responderJson(res, 200, {
           salas: salas.map((sala) => paraTela(sala, usuario)),
-          projetos: projetos.map(({ id, nome }) => ({ id, nome })),
+          projetos: await Promise.all(projetos.map(async ({ id, nome }) => ({ id, nome, ...(await semPreparo(id) && { semPreparo: true }) }))),
           semVaga,
         });
       },

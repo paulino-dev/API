@@ -3,14 +3,16 @@ import { escrever } from './escrever.js';
 /**
  * Desenha os itens de `admin-estado.js` numa lista. Cada um mantém o elemento dele: recriá-lo tiraria o foco de quem usa o
  * teclado. `acoes`: pelo nome, `{ rotulo, agir }` ou, se for um link, `{ rotulo, endereco, outraAba }`; recebem o dado que gerou o item.
- * `titulo`: recebe o foco se o item que o tinha sair da lista.
+ * `oQue` completa o rótulo para o leitor de tela. `titulo`: recebe o foco se o item que o tinha sair da lista. `criarQuadro`: a parte que só
+ * alguns itens têm, abaixo da situação, `{ elemento, desenhar(descricao) }`.
  */
-export function criarLista({ lista, titulo, acoes, copiar, distinguir = () => '' }) {
+export function criarLista({ lista, titulo, acoes, copiar, distinguir = () => '', criarQuadro }) {
   const itens = new Map(); // o que está na tela, pelo id
 
   function desenhar(descricoes, dados, ocupados) {
     const porId = new Map(dados.map((dado) => [dado.id, dado]));
     const comFoco = document.activeElement;
+    const donoDoFoco = [...itens.values()].find(({ botoes }) => [...botoes.values()].includes(comFoco));
     for (const [id, item] of itens) {
       if (porId.has(id)) continue;
       item.linha.remove();
@@ -29,7 +31,9 @@ export function criarLista({ lista, titulo, acoes, copiar, distinguir = () => ''
       if (comFoco?.isConnected && comFoco !== document.activeElement) comFoco.focus({ preventScroll: true }); // mudar de lugar tira o foco
     }
     lista.hidden = descricoes.length === 0;
-    if (comFoco && !comFoco.isConnected) titulo.focus();
+    if (!comFoco || comFoco.isConnected) return;
+    if (donoDoFoco?.linha.isConnected) donoDoFoco.titulo.focus({ preventScroll: true }); // só o botão saiu
+    else titulo.focus();
   }
 
   function criarItem() {
@@ -37,13 +41,15 @@ export function criarLista({ lista, titulo, acoes, copiar, distinguir = () => ''
       linha: criar('li'), titulo: criar('h3'), situacao: criar('p', 'situacao'), textos: criar('div'), linhas: criar('div'), avisos: criar('div'),
       comando: criar('div', 'comando'), codigo: criar('code'), motivo: criar('pre', 'motivo'), acoes: criar('div', 'acoes'), botoes: new Map(),
     };
+    item.titulo.tabIndex = -1;
     item.motivo.tabIndex = 0;
     item.motivo.setAttribute('role', 'region');
     item.motivo.setAttribute('aria-label', 'Motivo técnico');
     item.copiar = criarBotao('Copiar', () => copiar(item.codigo.textContent));
     item.comando.append(item.codigo, item.copiar);
     const dados = criar('div');
-    dados.append(item.titulo, item.situacao, item.textos, item.linhas, item.avisos, item.comando, item.motivo);
+    item.quadro = criarQuadro?.();
+    dados.append(item.titulo, item.situacao, ...(item.quadro ? [item.quadro.elemento] : []), item.textos, item.linhas, item.avisos, item.comando, item.motivo);
     item.linha.append(dados, item.acoes);
     return item;
   }
@@ -52,6 +58,7 @@ export function criarLista({ lista, titulo, acoes, copiar, distinguir = () => ''
     item.linha.dataset.estado = descricao.estado;
     escrever(item.titulo, descricao.titulo);
     escrever(item.situacao, descricao.situacao);
+    item.quadro?.desenhar(descricao);
     escreverParagrafos(item.textos, descricao.textos, 'texto-do-item');
     escreverParagrafos(item.linhas, descricao.linhas, 'linha');
     escreverParagrafos(item.avisos, descricao.avisos, 'aviso-do-item');
@@ -74,20 +81,22 @@ export function criarLista({ lista, titulo, acoes, copiar, distinguir = () => ''
       }
       for (const nome of nomes) {
         if (item.botoes.has(nome)) continue;
-        const { rotulo, agir, endereco, outraAba } = acoes[nome];
-        item.botoes.set(nome, endereco ? criarLink(rotulo, endereco(item.dado), outraAba) : criarBotao(rotulo, () => agir(item.dado)));
+        const { rotulo, agir, endereco, outraAba, principal } = acoes[nome];
+        const botao = endereco ? criarLink(rotulo, endereco(item.dado), outraAba) : criarBotao(rotulo, () => agir(item.dado));
+        if (principal) botao.className = 'principal';
+        item.botoes.set(nome, botao);
       }
       const comFoco = document.activeElement;
       item.acoes.append(...nomes.map((nome) => item.botoes.get(nome)));
       if (comFoco?.isConnected && comFoco !== document.activeElement) comFoco.focus({ preventScroll: true });
     }
-    for (const botao of item.botoes.values()) {
-      escrever(botao.querySelector('span'), deQual);
+    for (const [nome, botao] of item.botoes) {
+      escrever(botao.querySelector('span'), `${acoes[nome].oQue ?? ''}${deQual}`);
       botao.disabled = ocupado; // no link, não tem efeito
     }
   }
 
-  return { desenhar, primeiroBotao: (id) => itens.get(id)?.botoes.values().next().value };
+  return { desenhar, tituloDe: (id) => itens.get(id)?.titulo, primeiroBotao: (id) => itens.get(id)?.botoes.values().next().value };
 }
 
 function criar(nome, classe = '') {

@@ -7,7 +7,7 @@ import { conferirDadosFicticios, ErroDeProjeto, Projetos, type DadosDoProjeto } 
 import { criarCifra } from '../../src/seguranca/cifra.js';
 import type { Usuario } from '../../src/usuarios/usuarios.js';
 import { criarEsquemaDeTeste, type EsquemaDeTeste } from '../apoio/banco-de-teste.js';
-import { DEMONSTRACAO, TELA_E_API } from '../apoio/receitas-de-exemplo.js';
+import { AJUSTE, DEMONSTRACAO, TELA_E_API } from '../apoio/receitas-de-exemplo.js';
 import { CHAVES, criarRaizDeTeste, DADOS } from '../apoio/projeto-de-teste.js';
 
 let raiz: string;
@@ -393,6 +393,18 @@ describe('a receita que um preparo escreveu', () => {
     expect(linha.demonstracao_aprendida).toEqual(expect.any(String));
     for (const visto of [linha, await projetos.listar(), await projetos.obter('loja')]) expect(JSON.stringify(visto)).not.toMatch(/senha-de-mentira|gerente@/);
     expect(JSON.stringify(await projetos.listar())).not.toMatch(/aprendida/);
+  });
+
+  it('diz de cada projeto de onde vem a receita em uso, e se ela muda o código', async () => {
+    await projetos.criar({ ...DADOS, id: 'arquivo' });
+    await projetos.criar({ ...SEM_DADOS, id: 'aprendida', receita: 'receitas/sem-dados.json' });
+    await projetos.guardarReceita('aprendida', { ...TELA_E_API, ajuste: AJUSTE });
+    await projetos.criar({ ...SEM_DADOS, id: 'nenhuma', receita: undefined });
+    await projetos.criar({ ...DADOS, id: 'sumiu' });
+    await banco.consultar(`UPDATE projetos SET receita = 'receitas/sumiu.json' WHERE id = 'sumiu'`); // não impede de mostrar os outros
+    expect([...await projetos.receitasEmUso()].sort()).toEqual([
+      ['aprendida', { origem: 'preparo', comAjuste: true }], ['arquivo', { origem: 'arquivo', comAjuste: false }], ['sumiu', { origem: 'arquivo', comAjuste: false }],
+    ]);
   });
 
   it('se elas não puderem ser lidas, a receita vale sem elas', async () => {

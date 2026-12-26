@@ -128,6 +128,12 @@ export class Conhecimento {
     });
   }
 
+  /** Os projetos com alguma anotação de produto. */
+  async comProduto(): Promise<Set<string>> {
+    const linhas = await this.banco.consultar<{ id: string }>('SELECT DISTINCT projeto_id AS id FROM conhecimento_do_produto');
+    return new Set(linhas.map(({ id }) => id));
+  }
+
   async doProduto(projetoId: string): Promise<GuardadaDeProduto[]> {
     const linhas = await this.banco.consultar<Linha>(
       'SELECT * FROM conhecimento_do_produto WHERE projeto_id = $1 ORDER BY atualizada_em DESC, id', [projetoId],

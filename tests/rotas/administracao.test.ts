@@ -25,6 +25,7 @@ import { abrirSessao, criarEsquemaDeTeste, type EsquemaDeTeste } from '../apoio/
 import { GerenteFalso, novaSala } from '../apoio/gerente-falso.js';
 import { preparosParados } from '../apoio/preparos-parados.js';
 import { CHAVES, criarRaizDeTeste, DADOS } from '../apoio/projeto-de-teste.js';
+import { AJUSTE, TELA_E_API } from '../apoio/receitas-de-exemplo.js';
 import { ContasFalsas, ConversaFalsa, pedido, subirServico, TOKEN } from '../apoio/servico-falso.js';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 }); // conferir uma senha custa caro de propósito
@@ -49,7 +50,7 @@ let cookieDaBia: string;
 beforeAll(async () => {
   raiz = criarRaizDeTeste();
   mkdirSync(join(raiz, 'public'));
-  for (const nome of ['inicio.html', 'admin.html', 'admin.js', 'admin-estado.js', 'admin-conhecimento.js', 'admin-segredos.js', 'cabecalho.js']) writeFileSync(join(raiz, 'public', nome), nome);
+  for (const nome of ['inicio.html', 'admin.html', 'admin.js', 'admin-estado.js', 'admin-conhecimento.js', 'admin-preparo.js', 'admin-segredos.js', 'cabecalho.js']) writeFileSync(join(raiz, 'public', nome), nome);
   esquema = await criarEsquemaDeTeste();
   banco = await abrirBanco(esquema.url);
   sessoes = new Sessoes(banco);
@@ -136,7 +137,7 @@ describe('acesso', () => {
 
   it('a lista tem as rotas do plano', () => {
     expect(rotas.map((rota) => rota.join(' ')).sort()).toEqual([
-      'DELETE conhecimento/:anotacao', 'DELETE projetos/:projeto/clientes/:usuario', 'GET conhecimento', 'GET projetos', 'GET salas', 'GET salas/:sala/conversa', 'GET usuarios',
+      'DELETE conhecimento/:anotacao', 'DELETE projetos/:projeto/clientes/:usuario', 'GET conhecimento', 'GET projetos', 'GET projetos/:projeto/ajuste', 'GET salas', 'GET salas/:sala/conversa', 'GET usuarios',
       'PATCH conhecimento/:anotacao', 'PATCH projetos/:projeto', 'PATCH salas/:sala', 'PATCH usuarios/:usuario',
       'POST conhecimento/:anotacao/liberar', 'POST conhecimento/:anotacao/proposta', 'POST projetos',
       'POST projetos/:projeto/preparo', 'POST projetos/:projeto/preparo/cancelar', 'POST projetos/:projeto/preparo/resposta', 'POST usuarios',
@@ -173,7 +174,7 @@ describe('acesso', () => {
 
   it('a página e o que ela carrega: o cliente recebe o mesmo 404, também com o endereço disfarçado, e o visitante vai à entrada', async () => {
     const { pedir } = await subir();
-    for (const nome of ['admin.html', 'admin.js', 'admin-estado.js', 'admin-conhecimento.js', 'admin-segredos.js', '%61dmin.html', 'admin%2ehtml']) {
+    for (const nome of ['admin.html', 'admin.js', 'admin-estado.js', 'admin-conhecimento.js', 'admin-preparo.js', 'admin-segredos.js', '%61dmin.html', 'admin%2ehtml']) {
       expect(semCabecalhos(await pedir('GET', `/_plataforma/${nome}`, undefined, { cookie: cookieDaBia })), nome).toEqual(NAO_ENCONTRADO);
       expect((await pedir('GET', `/_plataforma/${nome}`)).status, nome).toBe(200);
     }
@@ -252,6 +253,21 @@ describe('acesso', () => {
       expect(await semImagem('POST', 'projetos/demo/preparo', { tipo: 'estudo' })).toMatchObject({ status: 409, dados: { erro: expect.stringMatching(/Prepare-o/) } });
     });
 
+    it('diz que receita está em uso e se há conhecimento do produto, e entrega o ajuste só quando ele é pedido', async () => {
+      const { pedir } = await subir(new GerenteFalso([novaSala({ id: A })]));
+      const { receita: _, dadosFicticios: _d, ...semReceita } = { ...DADOS, ...CHAVES, id: 'novo', nome: 'Novo' };
+      await pedir('POST', 'projetos', semReceita);
+      expect(await doProjeto(pedir, 'novo')).toMatchObject({ receitaEmUso: null, comConhecimento: false });
+      expect(semCabecalhos(await pedir('GET', 'projetos/demo/ajuste'))).toEqual({ status: 200, dados: { ajuste: '' } });
+      await projetos.guardarReceita('novo', { ...TELA_E_API, ajuste: AJUSTE });
+      await new Conhecimento(banco, projetos).receber({ projetoId: 'demo', salaId: A, branch: 'main', commit: 'c1' }, [{ n: 1, sobre: 'produto', assunto: 'Pedidos', texto: 'Lista.' }]);
+      expect(await doProjeto(pedir, 'novo')).toMatchObject({ receitaEmUso: { origem: 'preparo', comAjuste: true }, comConhecimento: false });
+      expect(await doProjeto(pedir)).toMatchObject({ comConhecimento: true });
+      expect(JSON.stringify(await doProjeto(pedir, 'novo'))).not.toContain('diff --git');
+      expect((await pedir('GET', 'projetos/novo/ajuste')).dados).toEqual({ ajuste: AJUSTE });
+      expect((await pedir('GET', 'projetos/nada/ajuste')).status).toBe(404);
+    });
+
     it('desativar o projeto cancela o preparo', async () => {
       const { pedir } = await subir();
       await pedir('POST', 'projetos/demo/preparo', {});
@@ -291,10 +307,11 @@ describe('projetos', () => {
     const lista = await pedir('GET', 'projetos');
     expect(lista.dados.projetos.find(({ id }: { id: string }) => id === 'novo')).toEqual({
       ...DADOS, id: 'novo', nome: '<b>Novo</b>', ativo: true, chaves: { github: '…ab12', anthropic: '…cd34' }, segredosDeTeste: [], gastoUsd: 0, imagemBase: 'ausente',
-      gastoDoPreparoUsd: 0, preparo: expect.objectContaining({ estado: 'na-fila' }),
+      gastoDoPreparoUsd: 0, preparo: expect.objectContaining({ estado: 'na-fila' }), receitaEmUso: { origem: 'arquivo', comAjuste: false }, comConhecimento: false,
     });
     expect(lista.dados.opcoes).toEqual({
       receitas: ['receitas/incompleta.json', 'receitas/loja.json', 'receitas/sem-dados.json'], modelos: ['claude-opus-5-6', 'claude-haiku-5-5'],
+      preparo: { tetoUsd: 10, horas: 2 },
     });
     for (const chave of Object.values(CHAVES)) expect(JSON.stringify([criado, lista])).not.toContain(chave);
   });

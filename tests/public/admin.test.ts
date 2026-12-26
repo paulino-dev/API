@@ -119,11 +119,11 @@ describe('projetos', () => {
     await clicar(elemento('novo-projeto'));
     expect([elemento('projeto').open, elemento('projeto-area-do-id').hidden, elemento('projeto-branch').value]).toEqual([true, false, '']);
     expect(elemento('projeto-repositorio-imagem').hidden).toBe(true); // ainda não há imagem
-    expect(elemento('projeto-receita').children.map(({ value }) => value)).toEqual(['receitas/loja.json', 'receitas/outra.json']);
+    expect(elemento('projeto-receita').children.map(({ value }) => value)).toEqual(['', 'receitas/loja.json', 'receitas/outra.json']);
     await enviar('projeto', { id: 'novo', nome: 'Novo', repositorio: 'r', branch: 'homologacao', github: 'chave-a', anthropic: 'chave-b', receita: 'receitas/outra.json', tetoPorSalaUsd: '12,50' });
     expect(mudancas()).toEqual([['POST admin/projetos', {
       id: 'novo', nome: 'Novo', repositorio: 'r', branch: 'homologacao', github: 'chave-a', anthropic: 'chave-b', receita: 'receitas/outra.json', modelo: 'modelo-a',
-      tetoPorSalaUsd: 12.5, dadosFicticios: '', demonstracao: '',
+      tetoPorSalaUsd: 12.5, tetoDoPreparoUsd: null, dadosFicticios: '', demonstracao: '',
     }]]);
     expect([elemento('projeto').open, elemento('projeto-github').value, elemento('projeto-anthropic').value]).toEqual([false, '', '']);
     expect(elemento('andamento').textContent).toBe('Projeto cadastrado.');
@@ -136,7 +136,7 @@ describe('projetos', () => {
     expect([elemento('projeto-github').value, elemento('projeto-github-dica').textContent]).toEqual(['', 'Cadastrada, termina em ab12. Deixe vazio para manter.']);
     expect([elemento('projeto-area-do-id').hidden, elemento('projeto-tetoPorSalaUsd').value]).toEqual([true, '2,5']);
     expect(elemento('projeto-repositorio-imagem').hidden).toBe(false);
-    expect(lerPublico('admin.html')).toMatch(/id="projeto-repositorio-imagem">[^<]*refaça a imagem base/);
+    expect(lerPublico('admin.html')).toMatch(/id="projeto-repositorio-imagem">[^<]*"Preparar de novo"/);
     await enviar('projeto', { nome: 'Loja nova' });
     expect(mudancas()).toEqual([['PATCH admin/projetos/loja', { nome: 'Loja nova' }]]);
   });
@@ -270,6 +270,183 @@ describe('projetos', () => {
     expect(mudancas()).toEqual([['PATCH admin/projetos/loja', { ativo: false }]]);
     await clicar(botao('Reativar'));
     expect(mudancas().at(-1)).toEqual(['PATCH admin/projetos/loja', { ativo: true }]);
+  });
+});
+
+describe('preparo', () => {
+  const PREPARO = {
+    id: 'p1', projetoId: 'loja', tipo: 'completo', estado: 'explorando', tetoUsd: 10, gastoUsd: 1.2, trabalhadoMs: 60_000, limiteMs: 7_200_000, provas: 0, tentativas: [],
+    criadoEm: '2026-12-26T10:00:00Z',
+  };
+  const com = (preparo: Record<string, unknown> | undefined, campos: Record<string, unknown> = {}) => (
+    { projetos: [{ ...PROJETO, comConhecimento: false, ...(preparo && { preparo: { ...PREPARO, ...preparo } }), ...campos }] }
+  );
+  const ESPERANDO = { estado: 'aguardando', pergunta: 'Qual <b>loja</b>?', venceEm: '2027-01-02T10:00:00Z' };
+  const consultas = (pedidos: string[]) => pedidos.filter((pedido) => pedido === 'GET admin/projetos').length;
+
+  it('antes de cadastrar, diz que o preparo começa sozinho e quanto pode gastar, com o teto digitado', async () => {
+    const { elemento, clicar, enviar, mudancas, botao } = await abrir('projetos');
+    await clicar(elemento('novo-projeto'));
+    expect([elemento('projeto-preparo').hidden, elemento('projeto-salvar').textContent, elemento('projeto-receita').value]).toEqual([false, 'Cadastrar e preparar', '']);
+    expect(elemento('projeto-preparo').textContent).toMatch(/começa sozinho.*US\$ 10,00.*2 horas.*nunca a de produção/);
+    elemento('projeto-tetoDoPreparoUsd').value = '3,5';
+    elemento('projeto-tetoDoPreparoUsd').emitir('input');
+    expect(elemento('projeto-preparo').textContent).toContain('US$ 3,50');
+    await enviar('projeto', { id: 'novo' });
+    expect(mudancas()[0]![1]).toMatchObject({ id: 'novo', tetoDoPreparoUsd: 3.5 });
+    expect(mudancas()[0]![1]).not.toHaveProperty('receita'); // sem arquivo, quem a escreve é o agente
+    await clicar(botao('Editar'));
+    expect([elemento('projeto-preparo').hidden, elemento('projeto-salvar').textContent]).toEqual([true, 'Salvar']);
+  });
+
+  it('na edição, esvaziar o teto do preparo volta ao da plataforma, e a dica diz que receita vale', async () => {
+    const { elemento, botao, clicar, enviar, mudancas } = await abrir('projetos', com(undefined, { tetoDoPreparoUsd: 3.5, receitaEmUso: { origem: 'preparo', comAjuste: false } }));
+    await clicar(botao('Editar'));
+    expect(elemento('projeto-tetoDoPreparoUsd').value).toBe('3,5');
+    expect(elemento('projeto-receita-dica').textContent).toMatch(/Está em uso a receita que o agente escreveu/);
+    expect(elemento('projeto-receita').children.map(({ value }) => value)).toEqual(['receitas/loja.json', 'receitas/outra.json']); // a que existe não pode ser tirada
+    await enviar('projeto', { tetoDoPreparoUsd: '' });
+    expect(mudancas()).toEqual([['PATCH admin/projetos/loja', { tetoDoPreparoUsd: null }]]);
+  });
+
+  it('com um preparo em andamento, atualiza a cada 5 s, só com a aba do navegador visível e sem acumular pedidos', async () => {
+    const { documento, pedidos, dados } = await abrir('projetos', com({}));
+    expect(consultas(pedidos)).toBe(1);
+    await passar(5000);
+    expect(consultas(pedidos)).toBe(2);
+    documento.hidden = true;
+    documento.emitir('visibilitychange');
+    await passar(60_000);
+    expect(consultas(pedidos)).toBe(2);
+    documento.hidden = false;
+    documento.emitir('visibilitychange');
+    await passar();
+    expect(consultas(pedidos)).toBe(3);
+    const rapido = globalThis.fetch;
+    let soltar = () => {};
+    vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+      await new Promise<void>((resolve) => { soltar = resolve; });
+      return rapido(...args);
+    });
+    await passar(5000); // esta fica sem resposta
+    await passar(14_000);
+    expect(consultas(pedidos)).toBe(3);
+    vi.stubGlobal('fetch', rapido);
+    dados.projetos = com({ estado: 'pronto' }).projetos;
+    soltar();
+    await passar();
+    expect(consultas(pedidos)).toBe(4);
+    await passar(5000);
+    expect(consultas(pedidos)).toBe(4); // sem nada em andamento, a de sempre
+  });
+
+  it('o texto da VM entra como texto, e a mudança de situação é anunciada uma vez', async () => {
+    const { elemento, linhas, texto, dados } = await abrir('projetos', com({ andamento: '<img src=x>' }));
+    expect(texto(linhas()[0]!)).toContain('Agora: <img src=x>.');
+    expect(elemento('anuncio').textContent).toBe('');
+    Object.assign(dados, com(ESPERANDO));
+    await passar(5000);
+    expect(elemento('anuncio').textContent).toBe('Loja: O agente precisa de uma resposta sua.');
+    expect(texto(linhas()[0]!)).toContain('Qual <b>loja</b>?');
+    await passar(5000);
+    expect(elemento('anuncio').textContent).toBe('');
+  });
+
+  it('a atualização não mexe no que se digita na resposta nem no foco, também se a situação mudar', async () => {
+    const { elemento, botao, clicar, dados, documento } = await abrir('projetos', com(ESPERANDO));
+    await clicar(botao('Responder'));
+    expect([elemento('resposta').open, elemento('resposta-pergunta').textContent, elemento('resposta-salvar').textContent]).toEqual([true, 'Qual <b>loja</b>?', 'Enviar resposta']);
+    elemento('resposta-texto').value = 'Pela met';
+    elemento('resposta-texto').focus();
+    Object.assign(dados, com({ estado: 'interrompido' }));
+    await passar(5000);
+    expect([elemento('resposta-texto').value, documento.activeElement === elemento('resposta-texto'), elemento('resposta').open]).toEqual(['Pela met', true, true]);
+  });
+
+  it('a resposta recusada continua na tela, e o botão leva aos segredos de teste sem perdê-la', async () => {
+    const caminho = 'POST admin/projetos/loja/preparo/resposta';
+    const { elemento, botao, clicar, enviar, documento, mudancas, respostas } = await abrir('projetos', com(ESPERANDO), {
+      [caminho]: { status: 400, dados: { erro: 'Parece uma chave. Cadastre-a em "Segredos de teste".', campo: 'texto' } },
+    });
+    await clicar(botao('Responder'));
+    elemento('resposta-texto').value = 'a de vendas';
+    elemento('resposta-texto').emitir('input');
+    await enviar('resposta');
+    expect([elemento('resposta').open, elemento('resposta-texto').value, elemento('resposta-texto-erro').textContent]).toEqual([true, 'a de vendas', 'Parece uma chave. Cadastre-a em "Segredos de teste".']);
+    expect(documento.activeElement).toBe(elemento('resposta-texto'));
+    await clicar(elemento('resposta-segredos'));
+    expect([elemento('resposta').open, elemento('projeto').open, documento.activeElement === elemento('projeto-segredosDeTeste')]).toEqual([false, true, true]);
+    elemento('projeto-cancelar').emitir('click');
+    await clicar(botao('Responder'));
+    expect(elemento('resposta-texto').value).toBe('a de vendas');
+    delete respostas[caminho];
+    await enviar('resposta');
+    expect(mudancas().at(-1)).toEqual([caminho, { texto: 'a de vendas' }]);
+    expect(elemento('resposta').open).toBe(false);
+    await clicar(botao('Responder')); // a mesma pergunta, de novo
+    expect(elemento('resposta-texto').value).toBe('');
+  });
+
+  it('se a pergunta mudou enquanto se escrevia, a resposta não vai para a outra', async () => {
+    const { elemento, botao, clicar, enviar, dados, mudancas } = await abrir('projetos', com(ESPERANDO));
+    await clicar(botao('Responder'));
+    Object.assign(dados, com({ ...ESPERANDO, pergunta: 'E o banco?' }));
+    await passar(5000);
+    await enviar('resposta', { texto: 'A de vendas.' });
+    expect([mudancas(), elemento('resposta-texto').value]).toEqual([[], 'A de vendas.']);
+    expect(elemento('resposta-texto-erro').textContent).toMatch(/pergunta do agente mudou/);
+  });
+
+  it('"Cancelar" confirma com o que se perde, e não é oferecido de novo enquanto a máquina sai', async () => {
+    const { elemento, botao, clicar, confirmar, mudancas, documento } = await abrir('projetos', com({}));
+    await clicar(botao('Cancelar'));
+    expect(elemento('confirmacao-titulo').textContent).toBe('Cancelar o preparo de Loja?');
+    expect([elemento('confirmacao-voltar').textContent, elemento('confirmacao-confirmar').textContent]).toEqual(['Voltar', 'Cancelar o preparo']);
+    await confirmar('cancelar');
+    expect(mudancas()).toEqual([]);
+    await clicar(botao('Cancelar'));
+    await confirmar();
+    expect(mudancas()).toEqual([['POST admin/projetos/loja/preparo/cancelar', {}]]);
+    expect(botao('Cancelar')).toBeUndefined();
+    expect(documento.activeElement!.textContent).toBe('Loja'); // o botão usado sumiu: o foco fica no projeto
+  });
+
+  it('"Preparar de novo" e "Estudar o projeto" confirmam, e um clique duplo não pede duas vezes', async () => {
+    const { elemento, botao, clicar, confirmar, mudancas } = await abrir('projetos', com(undefined));
+    await clicar(botao('Estudar o projeto'));
+    expect(elemento('confirmacao-texto').textContent).toContain('US$ 10,00');
+    await confirmar();
+    await clicar(botao('Preparar de novo'));
+    expect(elemento('confirmacao-voltar').textContent).toBe('Cancelar');
+    elemento('confirmacao').returnValue = 'confirmar';
+    elemento('confirmacao').close();
+    expect(botao('Preparar de novo').disabled).toBe(true);
+    elemento('confirmacao').emitir('close');
+    await passar();
+    expect(mudancas()).toEqual([['POST admin/projetos/loja/preparo', { tipo: 'estudo' }], ['POST admin/projetos/loja/preparo', { tipo: 'completo' }]]);
+  });
+
+  it('"Tentar de novo" repete o mesmo tipo, e a recusa aparece', async () => {
+    const { elemento, botao, clicar, confirmar, mudancas } = await abrir('projetos', com({ tipo: 'estudo', estado: 'interrompido' }), {
+      'POST admin/projetos/loja/preparo': { status: 409, dados: { erro: 'Não há imagem.' } },
+    });
+    await clicar(botao('Tentar de novo'));
+    await confirmar();
+    expect([mudancas(), elemento('erro').textContent]).toEqual([[['POST admin/projetos/loja/preparo', { tipo: 'estudo' }]], 'Não há imagem.']);
+  });
+
+  it('o ajuste no código abre à parte, como texto', async () => {
+    const { elemento, botao, clicar } = await abrir('projetos', com(undefined, { receitaEmUso: { origem: 'preparo', comAjuste: true } }), {
+      'GET admin/projetos/loja/ajuste': { dados: { ajuste: '-a\n+<b>' } },
+    });
+    await clicar(botao('Ver ajuste'));
+    expect([elemento('ajuste').open, elemento('ajuste-texto').textContent, elemento('ajuste-texto').hidden]).toEqual([true, '-a\n+<b>', false]);
+  });
+
+  it('desativar avisa que o preparo em andamento é cancelado', async () => {
+    const { elemento, botao, clicar } = await abrir('projetos', com({}));
+    await clicar(botao('Desativar'));
+    expect(elemento('confirmacao-texto').textContent).toMatch(/preparo em andamento é cancelado.*US\$ 1,20/);
   });
 });
 
@@ -443,7 +620,7 @@ describe('conhecimento', () => {
     expect(produto).toContain('Loja · sala aaaaaaa1 · branch main · abcdef0');
     for (const trecho of ['Problema e solução', '.NET 10, Nginx', 'O que funcionou:\nReiniciar.', 'O que não funcionou:\nEsperar.', 'Só este projeto usa']) expect(tecnica).toContain(trecho);
     expect([botao('Usar em outros projetos', 0, 'tecnico') !== undefined, botao('Usar em outros projetos') === undefined]).toEqual([true, true]);
-    expect(lerPublico('admin-conhecimento.js') + lerPublico('admin-lista.js') + lerPublico('admin-segredos.js')).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML/);
+    expect(lerPublico('admin-conhecimento.js') + lerPublico('admin-lista.js') + lerPublico('admin-preparo.js') + lerPublico('admin-segredos.js')).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML/);
   });
 
   it('os filtros consultam de novo, e a atualização os mantém', async () => {

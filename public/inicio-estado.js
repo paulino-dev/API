@@ -11,6 +11,7 @@ const SITUACOES = {
 };
 
 const SEM_PROJETO = 'Você ainda não tem acesso a nenhum projeto. Fale com a equipe.';
+const NENHUM_PRONTO = 'Nenhum dos seus projetos está pronto para abrir sala ainda. Assim que um ficar, ele aparece aqui. Se demorar, fale com a equipe.';
 const SEM_SALA = 'Você não tem nenhuma sala aberta.';
 const SEM_VAGA = 'Todas as vagas estão ocupadas agora. Assim que uma ficar livre, você poderá abrir uma sala aqui.';
 
@@ -23,11 +24,12 @@ export function montarInicio({ salas, projetos, semVaga }) {
     abertura: aberturaParaDistinguir(sala, daPessoa),
     paraEquipe: paraEquipe(sala), motivo: sala.motivoDaFalha ?? '',
   }));
-  const semProjeto = projetos.length === 0;
+  const prontos = projetos.filter(({ semPreparo }) => !semPreparo);
+  const semProjeto = projetos.length === 0 ? SEM_PROJETO : prontos.length === 0 ? NENHUM_PRONTO : '';
   return {
     salas: minhas,
-    projetos,
-    mensagem: minhas.length > 0 ? '' : semProjeto ? SEM_PROJETO : SEM_SALA,
+    projetos: prontos,
+    mensagem: minhas.length > 0 ? '' : semProjeto || SEM_SALA,
     vagas: semVaga && !semProjeto ? SEM_VAGA : '',
   };
 }

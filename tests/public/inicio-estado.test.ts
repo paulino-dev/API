@@ -35,6 +35,20 @@ describe('as salas', () => {
   });
 });
 
+describe('projeto nunca preparado', () => {
+  const NOVO = { id: 'c', nome: 'Novo', semPreparo: true };
+
+  it('não aparece para abrir sala', () => {
+    expect(montar({ projetos: [...PROJETOS, NOVO] }).projetos).toEqual(PROJETOS);
+  });
+
+  it('se for o único, a página explica; as salas e a vaga não mudam isso', () => {
+    const inicio = montar({ salas: [], projetos: [NOVO], semVaga: true });
+    expect(inicio).toMatchObject({ projetos: [], vagas: '', mensagem: 'Nenhum dos seus projetos está pronto para abrir sala ainda. Assim que um ficar, ele aparece aqui. Se demorar, fale com a equipe.' });
+    expect(montar({ projetos: [NOVO] }).mensagem).toBe('');
+  });
+});
+
 describe('salas do mesmo projeto', () => {
   const as = (minuto: number, segundo = 0) => new Date(2026, 11, 25, 9, minuto, segundo).toISOString();
   const aberturas = (...salas: ReturnType<typeof sala>[]) => montar({ salas }).salas.map(({ abertura }: { abertura: string }) => abertura);

@@ -192,6 +192,12 @@ export class Preparos {
     this.prazos = { ...PRAZOS, ...d.prazos };
   }
 
+  /** Os de quem não tem os próprios. */
+  get limites(): { tetoUsd: number; horas: number } {
+    const { tetoUsd, horas } = this.d.limites;
+    return { tetoUsd, horas };
+  }
+
   /** O que ainda não terminou é o mesmo pedido: dois não se somam. Lança `ErroDePreparo` se o projeto não puder ser preparado. */
   async pedir(projetoId: string, tipo: TipoDePreparo): Promise<{ id: string }> {
     const projeto = await this.d.projetos.obter(projetoId);

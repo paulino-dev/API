@@ -687,6 +687,15 @@ describe('API da sala', () => {
     });
   });
 
+  it('GET api/salas marca o projeto que nunca ficou pronto; o que já tem versão aprovada, não, nem no meio de uma troca de imagem', async () => {
+    const servidor = await subir(new GerenteFalso()); // só há imagem do "demo"
+    const marcados = async () => JSON.parse((await pedir(servidor, SALAS)).texto).projetos;
+    expect(await marcados()).toEqual([{ id: 'outro', nome: 'Outro', semPreparo: true }, { id: 'demo', nome: 'Projeto Demonstração' }]);
+    await banco.consultar(`UPDATE projetos SET imagem = 'v1' WHERE id = 'outro'`);
+    expect(await marcados()).toEqual([{ id: 'outro', nome: 'Outro' }, { id: 'demo', nome: 'Projeto Demonstração' }]);
+    await banco.consultar(`UPDATE projetos SET imagem = NULL WHERE id = 'outro'`);
+  });
+
   it('GET api/salas diz quando as vagas acabaram, e continua trazendo as salas da pessoa', async () => {
     const servidor = await subir(new GerenteFalso([novaSala()]), undefined, undefined, { limites: { ativas: 1 } });
     expect(JSON.parse((await pedir(servidor, SALAS)).texto)).toMatchObject({ salas: [{ id: novaSala().id }], semVaga: true });

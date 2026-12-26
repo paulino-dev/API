@@ -41,6 +41,9 @@ export interface ProjetoParaAdmin extends Projeto {
   segredosDeTeste: string[];          // só os nomes
 }
 
+/** De onde vem a receita que as salas usam, e se ela muda algum arquivo do código. */
+export interface ReceitaEmUso { origem: 'preparo' | 'arquivo'; comAjuste: boolean }
+
 export interface DadosDoProjeto extends Omit<Projeto, 'ativo' | 'dadosFicticios' | 'demonstracao' | 'tetoDoPreparoUsd'> {
   ativo?: boolean;                    // ao criar, verdadeiro
   dadosFicticios?: string | null;     // ao alterar, `null` ou vazio retira
@@ -268,6 +271,25 @@ export class Projetos {
     }
     const demonstracao = this.abrirDemonstracao(id, linha.demonstracaoAprendida);
     return { ...lerReceita({ dados: linha.aprendida }), ...(demonstracao && { demonstracao }) };
+  }
+
+  /** Por projeto; falta no que ainda não tem nenhuma. */
+  async receitasEmUso(): Promise<Map<string, ReceitaEmUso>> {
+    const linhas = await this.banco.consultar<{ id: string; receita: string | null; aprendida: boolean; comAjuste: boolean }>(
+      `SELECT id, receita, receita_aprendida IS NOT NULL AS aprendida, coalesce(receita_aprendida ->> 'ajuste', '') <> '' AS "comAjuste"
+       FROM projetos WHERE receita IS NOT NULL OR receita_aprendida IS NOT NULL`,
+    );
+    return new Map(linhas.map(({ id, receita, aprendida, comAjuste }) => [
+      id, aprendida ? { origem: 'preparo', comAjuste } : { origem: 'arquivo', comAjuste: this.temAjuste(receita!) },
+    ]));
+  }
+
+  private temAjuste(arquivo: string): boolean {
+    try {
+      return Boolean(this.lerReceita(arquivo).ajuste);
+    } catch {
+      return false; // quem abre a sala diz o que há de errado no arquivo
+    }
   }
 
   /** A versão da imagem base em uso: `null` na que é de antes de haver versões, e `undefined` se o projeto não existe. */

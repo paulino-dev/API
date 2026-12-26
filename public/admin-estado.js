@@ -1,7 +1,9 @@
+import { montarPreparo, preparando } from './admin-preparo.js';
 import { dataEHora, emDolares, ultimoUso } from './inicio-estado.js';
 
 // O que a administração mostra, sem tocar na página. Cada lista vira itens com a mesma forma:
-// { id, estado, titulo, situacao, textos, linhas, avisos, comando, motivo, acoes }, em que `acoes` são nomes que a tela conhece.
+// { id, estado, titulo, situacao, textos, linhas, avisos, comando, motivo, acoes }, em que `acoes` são nomes que a tela conhece. Os projetos têm também
+// `preparo`, de `admin-preparo.js`.
 
 export const ABAS = { projetos: 'Projetos', pessoas: 'Pessoas', salas: 'Salas', conhecimento: 'Conhecimento' };
 const NOMES = Object.keys(ABAS);
@@ -26,25 +28,32 @@ export function abaPelaTecla(atual, tecla) {
 export const ITEM = { textos: [], linhas: [], avisos: [], comando: '', motivo: '' };
 export const juntos = (partes) => partes.filter(Boolean).join(' · ');
 
-export function montarProjetos({ projetos }) {
+/** `cancelados`: os preparos cancelados por esta página. */
+export function montarProjetos({ projetos }, cancelados) {
   return projetos.map((projeto) => {
     const { id, nome, repositorio, branch, modelo, tetoPorSalaUsd, ativo, chaves, gastoUsd, permissaoDoGithub } = projeto;
     const semImagem = ativo && projeto.imagemBase === 'ausente';
+    const podeConstruir = semImagem && !preparando(projeto) && Boolean(projeto.receita || projeto.receitaEmUso);
+    const preparo = montarPreparo(projeto, cancelados);
     return {
       ...ITEM, id,
-      estado: ativo ? 'ativo' : 'inativo',
+      estado: ativo && !semImagem ? 'ativo' : 'inativo',
       titulo: nome,
-      situacao: ativo ? 'Ativo' : 'Desativado: ninguém abre sala nova',
+      situacao: semImagem ? 'Ainda não está pronto: ninguém abre sala nele' : ativo ? 'Ativo' : 'Desativado: ninguém abre sala nova',
+      preparo,
       linhas: [
         `Gasto de todas as salas: ${emDolares(gastoUsd)} · teto de ${emDolares(tetoPorSalaUsd)} por sala nova`,
+        gastoDosPreparos(projeto),
         juntos([repositorio, `branch ${branch}`, modelo, `id ${id}`]),
         [['do GitHub', chaves.github], ['da Anthropic', chaves.anthropic]]
           .flatMap(([qual, final]) => (final ? [`Chave ${qual} ${cadastrada(final).toLowerCase()}`] : [])).join(' '),
+        receitaEmUso(projeto),
+        projeto.receitaEmUso?.comAjuste && 'Para rodar na sala, foi preciso um ajuste no código. Ele entra em toda sala nova, antes das mudanças do cliente.',
         ENVIO_AO_GITHUB[permissaoDoGithub],
       ].filter(Boolean),
-      avisos: ativo ? [chavesQueFaltam(chaves), AVISOS_DO_GITHUB[permissaoDoGithub], AVISOS_DA_IMAGEM[projeto.imagemBase]].filter(Boolean) : [],
-      comando: semImagem ? `npm run imagem-base -- ${id}` : '',
-      acoes: ['editarProjeto', ativo ? 'desativarProjeto' : 'reativarProjeto'],
+      avisos: ativo ? [chavesQueFaltam(chaves), AVISOS_DO_GITHUB[permissaoDoGithub], podeConstruir && SEM_IMAGEM, projeto.imagemBase === 'desconhecida' && IMAGEM_DESCONHECIDA].filter(Boolean) : [],
+      comando: podeConstruir ? `npm run imagem-base -- ${id}` : '',
+      acoes: [...preparo.acoes, ...(projeto.receitaEmUso?.comAjuste ? ['verAjuste'] : []), 'editarProjeto', ativo ? 'desativarProjeto' : 'reativarProjeto'],
     };
   });
 }
@@ -57,10 +66,18 @@ const AVISOS_DO_GITHUB = {
   recusada: 'O GitHub recusou a chave: ela venceu, foi apagada ou não alcança este repositório.',
   desconhecida: 'Não foi possível conferir a chave do GitHub na última vez. Ela é conferida de novo ao salvar o projeto.',
 };
-const AVISOS_DA_IMAGEM = {
-  ausente: 'A imagem base não está pronta, e sem ela ninguém abre sala. Se ela não estiver sendo construída agora, rode na pasta da plataforma:',
-  desconhecida: 'Não foi possível conferir a imagem base agora.',
-};
+const SEM_IMAGEM = 'A imagem base não está pronta, e sem ela ninguém abre sala. Prepare o projeto ou, para usar a receita que ele já tem, sem gastar, rode na pasta da plataforma:';
+const IMAGEM_DESCONHECIDA = 'Não foi possível conferir a imagem base agora.';
+
+function gastoDosPreparos({ gastoUsd, gastoDoPreparoUsd }) {
+  return gastoDoPreparoUsd > 0 && `Gasto dos preparos: ${emDolares(gastoDoPreparoUsd)} · total do projeto: ${emDolares(gastoUsd + gastoDoPreparoUsd)}`;
+}
+
+/** Vazio se não há nenhuma, ou se a plataforma, por ser de antes, não diz. */
+function receitaEmUso({ receita, receitaEmUso: emUso }) {
+  if (emUso?.origem === 'arquivo') return `Receita em uso: o arquivo ${receita}.`;
+  return emUso && `Receita em uso: a que o agente escreveu no preparo.${receita ? ` O arquivo ${receita} não vale mais.` : ''}`;
+}
 
 function chavesQueFaltam({ github, anthropic }) {
   const faltam = [!github && 'a chave do GitHub', !anthropic && 'a chave da Anthropic'].filter(Boolean);

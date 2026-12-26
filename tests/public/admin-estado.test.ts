@@ -19,13 +19,13 @@ describe('abas', () => {
 describe('projetos', () => {
   const projeto = {
     id: 'loja', nome: 'Loja', repositorio: 'https://github.com/exemplo/loja.git', branch: 'main', receita: 'receitas/loja.json', modelo: 'claude-opus-5-6',
-    tetoPorSalaUsd: 2.5, ativo: true, chaves: { github: '…ab12', anthropic: '…' }, gastoUsd: 12.345, imagemBase: 'pronta',
+    tetoPorSalaUsd: 2.5, ativo: true, chaves: { github: '…ab12', anthropic: '…' }, gastoUsd: 12.345, imagemBase: 'pronta', comConhecimento: true,
   };
   const montar = (campos = {}) => montarProjetos({ projetos: [{ ...projeto, ...campos }] })[0]!;
 
   it('diz o gasto, o teto e as chaves cadastradas', () => {
     const item = montar();
-    expect(item).toMatchObject({ id: 'loja', titulo: 'Loja', situacao: 'Ativo', avisos: [], comando: '', acoes: ['editarProjeto', 'desativarProjeto'] });
+    expect(item).toMatchObject({ id: 'loja', titulo: 'Loja', situacao: 'Ativo', avisos: [], comando: '', acoes: ['prepararDeNovo', 'editarProjeto', 'desativarProjeto'] });
     expect(item.linhas.join('\n')).toContain('Gasto de todas as salas: US$ 12,35');
     expect(item.linhas.join('\n')).toContain('US$ 2,50 por sala nova');
     expect(item.linhas.join('\n')).toContain('Chave do GitHub cadastrada, termina em ab12. Chave da Anthropic cadastrada.');
@@ -36,6 +36,33 @@ describe('projetos', () => {
     const semSaber = montar({ imagemBase: 'desconhecida' });
     expect([semSaber.comando, semSaber.avisos]).toEqual(['', ['Não foi possível conferir a imagem base agora.']]);
     expect(montar({ imagemBase: 'ausente', ativo: false })).toMatchObject({ comando: '', avisos: [], situacao: 'Desativado: ninguém abre sala nova', acoes: ['editarProjeto', 'reativarProjeto'] });
+  });
+
+  it('sem a imagem, não diz que está ativo; o comando só aparece se já há receita e nenhum preparo em andamento', () => {
+    const preparo = { id: 'p', tipo: 'completo', estado: 'explorando', tetoUsd: 10, gastoUsd: 0, trabalhadoMs: 0, limiteMs: 1, provas: 0, tentativas: [] };
+    const semImagem = { imagemBase: 'ausente' };
+    expect(montar(semImagem)).toMatchObject({ estado: 'inativo', situacao: 'Ainda não está pronto: ninguém abre sala nele' });
+    expect(montar({ ...semImagem, preparo })).toMatchObject({ comando: '', avisos: [], acoes: ['cancelarPreparo', 'editarProjeto', 'desativarProjeto'] });
+    expect(montar({ ...semImagem, receita: undefined, receitaEmUso: null })).toMatchObject({ comando: '', avisos: [] });
+  });
+
+  it('o gasto dos preparos aparece separado do das salas, com o total', () => {
+    expect(montar({ gastoUsd: 12, gastoDoPreparoUsd: 1.2 }).linhas[1]).toBe('Gasto dos preparos: US$ 1,20 · total do projeto: US$ 13,20');
+    expect(montar({ gastoDoPreparoUsd: 0 }).linhas.join()).not.toContain('preparos');
+  });
+
+  it('diz que receita está em uso: a que o agente escreveu vale mais que a do arquivo', () => {
+    const receita = (campos: Record<string, unknown>) => montar(campos).linhas.find((linha: string) => linha.startsWith('Receita'));
+    expect(receita({ receitaEmUso: { origem: 'arquivo', comAjuste: false } })).toBe('Receita em uso: o arquivo receitas/loja.json.');
+    expect(receita({ receitaEmUso: { origem: 'preparo', comAjuste: false } })).toBe('Receita em uso: a que o agente escreveu no preparo. O arquivo receitas/loja.json não vale mais.');
+    expect(receita({ receitaEmUso: { origem: 'preparo', comAjuste: false }, receita: undefined })).toBe('Receita em uso: a que o agente escreveu no preparo.');
+    expect(receita({})).toBeUndefined(); // a plataforma de antes não diz
+  });
+
+  it('mostra o ajuste no código, quando há', () => {
+    const item = montar({ receitaEmUso: { origem: 'preparo', comAjuste: true } });
+    expect(item.linhas.join('\n')).toContain('foi preciso um ajuste no código');
+    expect(item.acoes).toEqual(['prepararDeNovo', 'verAjuste', 'editarProjeto', 'desativarProjeto']);
   });
 
   it('avisa da chave que falta', () => {

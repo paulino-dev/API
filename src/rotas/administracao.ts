@@ -22,10 +22,10 @@ import type { Acesso } from './sessao.js';
 
 export interface DependenciasDaAdministracao {
   salas: Salas;
-  projetos: Pick<Projetos, 'criar' | 'alterar' | 'aConferir' | 'listar' | 'receitas' | 'vincular' | 'desvincular' | 'porCliente'>;
+  projetos: Pick<Projetos, 'criar' | 'alterar' | 'aConferir' | 'listar' | 'receitas' | 'vincular' | 'desvincular' | 'porCliente' | 'receita' | 'receitasEmUso'>;
   usuarios: Usuarios;
   conhecimento: Conhecimento;
-  preparos: Pick<Preparos, 'pedir' | 'responder' | 'cancelar' | 'situacoes' | 'gastoPorProjeto'>;
+  preparos: Pick<Preparos, 'pedir' | 'responder' | 'cancelar' | 'situacoes' | 'gastoPorProjeto' | 'limites'>;
   chat: Pick<Chat, 'lerGuardada'>;
   limite: LimiteDeTentativas;
   acesso: Acesso;
@@ -53,9 +53,10 @@ export const ROTAS_DA_ADMINISTRACAO: Record<string, Record<string, Tratar>> = {
   ...ROTAS_DO_CONHECIMENTO,
   ...ROTAS_DO_PREPARO,
   projetos: {
-    async GET({ projetos, salas, preparos }) {
-      const [lista, gastos, imagens, situacoes, gastosDosPreparos] = await Promise.all([
+    async GET({ projetos, salas, preparos, conhecimento }) {
+      const [lista, gastos, imagens, situacoes, gastosDosPreparos, receitas, estudados] = await Promise.all([
         projetos.listar(), salas.gastoPorProjeto(), salas.imagensProntas(), preparos.situacoes(), preparos.gastoPorProjeto(),
+        projetos.receitasEmUso(), conhecimento.comProduto(),
       ]);
       return {
         dados: {
@@ -64,9 +65,11 @@ export const ROTAS_DA_ADMINISTRACAO: Record<string, Record<string, Tratar>> = {
             gastoUsd: gastos.get(projeto.id) ?? 0, // só o das salas
             gastoDoPreparoUsd: gastosDosPreparos.get(projeto.id) ?? 0,
             preparo: situacoes.get(projeto.id), // falta no que nunca foi preparado pelo agente
+            receitaEmUso: receitas.get(projeto.id) ?? null,
+            comConhecimento: estudados.has(projeto.id), // do produto
             imagemBase: !imagens ? 'desconhecida' : imagens.includes(projeto.id) ? 'pronta' : 'ausente',
           })),
-          opcoes: { receitas: projetos.receitas(), modelos: MODELOS },
+          opcoes: { receitas: projetos.receitas(), modelos: MODELOS, preparo: preparos.limites },
         },
       };
     },
@@ -89,6 +92,11 @@ export const ROTAS_DA_ADMINISTRACAO: Record<string, Record<string, Tratar>> = {
       const avisos = [...dosSegredos, ...daConferencia];
       await comLimite(LIMITE_DA_PERMISSAO_MS, () => d.conferirPermissao(id!, acesso), () => {});
       if (avisos.length > 0) return { dados: { avisos } };
+    },
+  },
+  'projetos/:projeto/ajuste': { // à parte: pode ter 200 KB, e a lista se atualiza a cada poucos segundos
+    async GET({ projetos }, { ids: [id] }) {
+      return { dados: { ajuste: (await projetos.receita(id!)).ajuste ?? '' } };
     },
   },
   'projetos/:projeto/clientes/:usuario': {
