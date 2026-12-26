@@ -51,7 +51,8 @@ interface Linha {
 interface Mudanca { numero: number; resumo: string; pedido: string; pedido_de: string | null; telas: TelaGuardada[]; desfeita: boolean }
 interface Sala { projetoId: string; donoId: string; ultima: number; revisao: number }
 
-export const VOLTAR_A_RASCUNHO = `estado = 'rascunho', enviado_por = NULL, enviado_em = NULL, atraso = NULL, tentativas = 0, desfeito_ao_criar = false`;
+export const VOLTAR_A_RASCUNHO = `estado = 'rascunho', enviado_por = NULL, enviado_em = NULL, atraso = NULL, tentativas = 0, tentado_em = NULL,
+  desfeito_no_envio = false`;
 // As que valem e nunca estiveram num ponto. As de um removido não entram: o cliente já decidiu sobre elas.
 const FORA_DA_LISTA = `NOT mudanca.desfeita AND NOT EXISTS (
   SELECT 1 FROM pontos WHERE pontos.sala_id = mudanca.sala_id AND mudanca.numero = ANY(pontos.mudancas))`;
@@ -180,11 +181,12 @@ export class Pontos {
     }, 'A lista mudou. Confira de novo antes de enviar.');
   }
 
-  /** Tira da fila, enquanto a issue não começou a ser criada. Para quem enviou e para a administração. */
+  /** Tira da fila, ou do que não pôde ser enviado, enquanto é certo que não há issue. Para quem enviou e para a administração. */
   async cancelar(salaId: string, numero: number): Promise<void> {
     await this.mexer(salaId, 'qualquer', async (banco) => {
       const [cancelado] = eNumeroDaSala(numero) ? await banco.consultar(
-        `UPDATE pontos SET ${VOLTAR_A_RASCUNHO} WHERE sala_id = $1 AND numero = $2 AND estado = 'na-fila' RETURNING numero`, [salaId, numero],
+        `UPDATE pontos SET ${VOLTAR_A_RASCUNHO} WHERE sala_id = $1 AND numero = $2
+         AND (estado = 'na-fila' OR (estado = 'impossivel' AND tentado_em IS NULL)) RETURNING numero`, [salaId, numero],
       ) : [];
       if (cancelado) return;
       await exigirPonto(banco, salaId, numero);
@@ -275,8 +277,8 @@ async function aplicar(banco: Banco, salaId: string, operacao: Exclude<OperacaoD
 }
 
 /**
- * O ponto que ficou sem nenhuma mudança por causa desta sai da fila. Se a issue dele já começou a ser criada, só fica marcado: a
- * fila o tira se ela acabar não existindo. A ordem importa: a fila pode passar um ponto a `criando` entre as duas instruções, mas,
+ * O ponto que ficou sem nenhuma mudança por causa desta sai da fila. Se a issue dele já começou a ser criada, ou se ele não
+ * pôde ser enviado, só fica marcado: a fila o tira se ela acabar não existindo. A ordem importa: a fila pode passar um ponto a `criando` entre as duas instruções, mas,
  * para o devolver, espera a trava da sala.
  */
 async function desfazer(banco: Banco, salaId: string, commit: string): Promise<string | undefined> {
@@ -284,11 +286,11 @@ async function desfazer(banco: Banco, salaId: string, commit: string): Promise<s
     'UPDATE mudancas SET desfeita = true WHERE sala_id = $1 AND commit = $2 AND NOT desfeita RETURNING numero', [salaId, commit],
   );
   if (desfeitas.length === 0) return 'A mudança desfeita não é conhecida, ou já estava desfeita.';
-  for (const [estado, mudar] of [['na-fila', VOLTAR_A_RASCUNHO], ['criando', 'desfeito_ao_criar = true']]) {
+  for (const [estados, mudar] of [[['na-fila'], VOLTAR_A_RASCUNHO], [['criando', 'impossivel'], 'desfeito_no_envio = true']]) {
     await banco.consultar(
-      `UPDATE pontos SET ${mudar} WHERE sala_id = $1 AND estado = $3 AND pontos.mudancas && $2::int[]
+      `UPDATE pontos SET ${mudar} WHERE sala_id = $1 AND estado = ANY($3) AND pontos.mudancas && $2::int[]
        AND pontos.mudancas <@ ARRAY(SELECT desfeita.numero FROM mudancas AS desfeita WHERE desfeita.sala_id = $1 AND desfeita.desfeita)`,
-      [salaId, desfeitas.map(({ numero }) => numero), estado],
+      [salaId, desfeitas.map(({ numero }) => numero), estados],
     );
   }
   return undefined;

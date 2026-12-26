@@ -1,11 +1,11 @@
 import { ErroDoBanco, type Banco } from '../banco/banco.js';
 import { ateDesistir } from '../com-limite.js';
 import type { Permissao } from '../github/acesso.js';
-import { ErroDeIssue, type conferirIssues, type criarIssue, type NomeDaImagem, type procurarIssue } from '../github/issues.js';
+import { ErroDeIssue, TENTA_DE_NOVO, type conferirIssues, type criarIssue, type NomeDaImagem, type procurarIssue } from '../github/issues.js';
 import { ErroDeProjeto, mesmoRepositorio, type Projeto, type Projetos } from '../projetos/projetos.js';
 import { resumirFalha } from '../salas/configuracao-da-sala.js';
 import type { Espelho } from '../salas/espelho.js';
-import type { TelaGuardada } from './filtro.js';
+import { problemaDosTextos, type TelaGuardada } from './filtro.js';
 import { arquivoDaImagem, type QualImagem } from './imagens.js';
 import { imagensDe, VOLTAR_A_RASCUNHO } from './pontos.js';
 import { marcaDoPonto, montarIssue, type PontoParaIssue } from './texto-da-issue.js';
@@ -30,12 +30,18 @@ const MAIOR_ESPERA_MS = 24 * 60 * MINUTO_MS;
 const ENTRE_ISSUES_MS = 1000; // o que o GitHub pede a quem cria várias
 const ATE_APARECER_MS = 60_000; // a lista do GitHub demora a mostrar uma issue nova: antes disso, não a achar não quer dizer nada
 const PRAZO_DA_BRANCH_MS = 15_000;
+const PARADO_MS = 60 * MINUTO_MS; // alguém pode ter agido no GitHub sem mexer no cadastro
 const TENTATIVAS_DAS_IMAGENS = 3;
 
 const PROBLEMA = 'A plataforma teve um problema ao preparar esta issue. Ela tenta de novo.';
 const CHAVE_ILEGIVEL = 'A chave do GitHub do projeto não pôde ser lida. Cadastre-a de novo no projeto.';
 const OUTRO_REPOSITORIO = 'O repositório do projeto mudou depois que a sala abriu, ou não se sabe de qual ela é. O ponto não é enviado a outro.';
 const TALVEZ_NO_ANTERIOR = `${OUTRO_REPOSITORIO} A issue pode ter sido criada no anterior: confira lá.`;
+const TIRE_O_SEGREDO = 'Tire o ponto da fila e peça que ele seja enviado de novo sem isso.';
+const PROBLEMA_NAS_IMAGENS = 'A plataforma teve um problema ao anexar as imagens.';
+const IMAGENS_INTERROMPIDAS = 'A plataforma foi interrompida enquanto anexava as imagens.';
+const IMAGENS_PERDIDAS = 'As imagens não estão mais na plataforma.';
+const IMAGENS_DE_OUTRO = 'O repositório do projeto mudou antes de as imagens serem anexadas.';
 
 interface Ponto {
   id: string;
@@ -43,16 +49,18 @@ interface Ponto {
   numero: number;
   projetoId: string;
   repositorio: string | null; // o da sala
-  estado: 'na-fila' | 'criando' | 'enviado';
+  estado: 'na-fila' | 'criando' | 'enviado' | 'impossivel';
   enviadoEm: Date;
   tentadoEm: Date | null;
   tentativas: number;
   atraso: string | null;
   issue: number | null;
   imagensDaIssue: ImagemDaIssue[] | null;
+  reve: number | null;
   esperaOutro: boolean; // o que ele revê ainda não tem issue
 }
 type ImagemDaIssue = Pick<QualImagem, 'mudanca' | 'tela'> & { nome: NomeDaImagem };
+interface Acesso { repositorio: string; chave: string; segredos: string[] }
 interface NaBranch { commit?: string; pendente: boolean }
 interface Conteudo extends Pick<PontoParaIssue, 'titulo' | 'descricao' | 'frase' | 'quemAbriu'> {
   fraseDe: string | null;
@@ -76,10 +84,14 @@ export class FilaDeIssues {
   private rodando?: Promise<void>;
   private relogio?: NodeJS.Timeout;
   private readonly desistencia = new AbortController();
-  /** Quando cada um pode ser tentado; `Infinity`, só depois de alguém agir. O do ponto só vale para aquele envio dele. */
-  private readonly projetos = new Map<string, { ate: number; motivo: string }>();
+  /**
+   * Quando cada um pode ser tentado; `Infinity`, só depois de alguém agir. `parado`: o projeto depende de alguém, e não de uma espera
+   * que o GitHub pediu. O do ponto só vale para aquele envio dele.
+   */
+  private readonly projetos = new Map<string, { ate: number; motivo: string; parado: boolean }>();
   private readonly pontos = new Map<string, { ate: number; projetoId: string; envio: number }>();
   private readonly criadas = new Map<string, number>(); // as issues cujo número ainda não foi gravado
+  private readonly aReviver = new Set<string>(); // os projetos em que alguém mexeu: o repositório pode ter voltado a ser o das salas
   private retomadas = 0;
 
   constructor(private readonly d: DependenciasDaFila) {}
@@ -104,19 +116,24 @@ export class FilaDeIssues {
   /** Alguém mexeu no projeto: o que dependia disso volta a andar. A espera que o GitHub pediu continua valendo. */
   retomar(projetoId: string): void {
     this.retomadas++;
-    if (this.projetos.get(projetoId)?.ate === Infinity) this.projetos.delete(projetoId);
+    this.aReviver.add(projetoId);
+    if (this.projetos.get(projetoId)?.parado) this.projetos.delete(projetoId);
     for (const [id, espera] of this.pontos) if (espera.projetoId === projetoId) this.pontos.delete(id);
     this.acordar();
   }
 
   /** Pergunta ao GitHub se a chave do projeto cria issues, e retoma os pontos dele. Nunca rejeita. */
   async conferirPermissao(projetoId: string): Promise<void> {
+    await this.conferir(projetoId);
+    this.retomar(projetoId);
+  }
+
+  private async conferir(projetoId: string): Promise<void> {
     try {
       await this.d.projetos.conferirIssues(projetoId, this.d.github.conferir);
     } catch (erro) {
       if (!this.parado) console.error('A permissão de criar issues no projeto %s não pôde ser conferida: %s', projetoId, resumirFalha(erro));
     }
-    this.retomar(projetoId);
   }
 
   /** Espera a chamada em andamento, e não começa outra. */
@@ -142,7 +159,8 @@ export class FilaDeIssues {
     do {
       this.deNovo = false;
       try {
-        const proximo = await this.escolher();
+        await this.reviver();
+        const proximo = await this.escolher(esperadas);
         if ('ponto' in proximo) {
           this.deNovo = true;
           if (this.parado) break;
@@ -160,11 +178,32 @@ export class FilaDeIssues {
     }
   }
 
+  /** Devolve ao envio o que não pôde ir, se o repositório do projeto voltou a ser o da sala. O que talvez tenha issue é procurado antes. */
+  private async reviver(): Promise<void> {
+    for (const projetoId of this.aReviver) {
+      this.aReviver.delete(projetoId); // antes: alguém pode mexer de novo enquanto isto anda
+      try {
+        const parados = await this.d.banco.consultar<Ponto & { atual: string }>(
+          `SELECT ponto.id, ponto.sala_id AS "salaId", ponto.estado, salas.repositorio, projetos.repositorio AS atual
+           FROM pontos AS ponto JOIN salas ON salas.id = ponto.sala_id JOIN projetos ON projetos.id = salas.projeto_id
+           WHERE ponto.estado = 'impossivel' AND salas.projeto_id = $1 AND salas.repositorio IS NOT NULL`, [projetoId],
+        );
+        for (const ponto of parados.filter(({ repositorio, atual }) => mesmoRepositorio(repositorio!, atual))) {
+          if (await this.mudar(ponto, VOLTAR_A_RASCUNHO, [], 'desfeito_no_envio AND tentado_em IS NULL')) continue;
+          await this.mudar(ponto, `estado = CASE WHEN tentado_em IS NULL THEN 'na-fila' ELSE 'criando' END, atraso = NULL`);
+        }
+      } catch (erro) {
+        this.aReviver.add(projetoId);
+        throw erro;
+      }
+    }
+  }
+
   /** O próximo que já pode ser tentado ou, sem nenhum, quanto falta para o primeiro. Os `criando` vêm antes, e as imagens, no fim. */
-  private async escolher(): Promise<{ ponto: Ponto } | { esperaMs: number }> {
+  private async escolher(esperadas: Set<string>): Promise<{ ponto: Ponto } | { esperaMs: number }> {
     const fila = await this.d.banco.consultar<Ponto>(
       `SELECT ponto.id, ponto.sala_id AS "salaId", ponto.numero, projeto_id AS "projetoId", repositorio, ponto.estado,
-         ponto.enviado_em AS "enviadoEm", ponto.tentado_em AS "tentadoEm", ponto.tentativas, ponto.atraso, ponto.issue,
+         ponto.enviado_em AS "enviadoEm", ponto.tentado_em AS "tentadoEm", ponto.tentativas, ponto.atraso, ponto.issue, ponto.reve,
          ponto.imagens_da_issue AS "imagensDaIssue", coalesce(revisto.estado IN ('na-fila', 'criando'), false) AS "esperaOutro"
        FROM pontos AS ponto JOIN salas ON salas.id = ponto.sala_id
          LEFT JOIN pontos AS revisto ON revisto.sala_id = ponto.sala_id AND revisto.numero = ponto.reve
@@ -173,6 +212,8 @@ export class FilaDeIssues {
     );
     const naFila = new Set(fila.map(({ id }) => id));
     for (const id of this.pontos.keys()) if (!naFila.has(id)) this.pontos.delete(id);
+    const comPontos = new Set(fila.flatMap(({ estado, salaId }) => (estado === 'enviado' ? [] : [salaId])));
+    for (const salaId of esperadas) if (!comPontos.has(salaId)) esperadas.delete(salaId);
     const agora = Date.now();
     let primeiro = Infinity;
     for (const ponto of fila) {
@@ -182,10 +223,15 @@ export class FilaDeIssues {
         await this.anotarAtraso(ponto, doProjeto.motivo);
         continue;
       }
+      if (ponto.estado === 'criando' && ponto.tentadoEm && ponto.tentadoEm.getTime() > agora) { // o relógio da máquina voltou
+        ponto.tentadoEm = new Date(agora);
+        await this.d.banco.consultar(`UPDATE pontos SET tentado_em = $2 WHERE id = $1 AND estado = 'criando'`, [ponto.id, ponto.tentadoEm]);
+      }
       const dele = this.pontos.get(ponto.id);
       const pode = Math.max(dele?.envio === Number(ponto.enviadoEm) ? dele.ate : 0, this.podeProcurar(ponto));
       if (pode > agora) primeiro = Math.min(primeiro, pode);
-      else if (ponto.estado !== 'na-fila' || !ponto.esperaOutro) return { ponto };
+      else if (ponto.estado === 'na-fila' && ponto.esperaOutro) await this.anotarAtraso(ponto, `Espera a issue do ponto ${ponto.reve}.`);
+      else return { ponto };
     }
     return { esperaMs: primeiro - agora };
   }
@@ -209,35 +255,47 @@ export class FilaDeIssues {
       const conhecida = this.criadas.get(ponto.id);
       if (conhecida !== undefined) return await this.concluir(ponto, conhecida);
       const acesso = await this.acessoDo(ponto);
+      // `tentado_em` fica: é o que diz que a issue pode existir.
       if (!acesso) return void await this.mudar(ponto, `estado = 'impossivel', atraso = $3`, [talvezExista ? TALVEZ_NO_ANTERIOR : OUTRO_REPOSITORIO]);
       const { repositorio, chave } = acesso;
       if (talvezExista) {
         const achada = await this.d.github.procurar(repositorio, chave, marcaDoPonto(ponto.id), ponto.enviadoEm);
         if (achada !== undefined) return await this.concluir(ponto, achada);
         talvezExista = false;
-        if (await this.mudar(ponto, VOLTAR_A_RASCUNHO, [], 'desfeito_ao_criar')) return;
+        if (await this.tirarDesfeito(ponto)) return;
       }
       const naBranch = await this.esperarBranch(ponto.salaId, esperadas);
       if (this.parado || !(await this.marcar(ponto))) return;
-      const { issue, imagens } = await this.montar(ponto, repositorio, naBranch);
+      const { issue, imagens } = await this.montar(ponto, acesso, naBranch);
       if (this.parado) return;
       // De novo, porque montar pode ter demorado: os 60 s contam de quando o pedido sai.
-      await this.d.banco.consultar(
-        `UPDATE pontos SET tentado_em = $2, imagens_da_issue = $3 WHERE id = $1 AND estado = 'criando'`, [ponto.id, new Date(), JSON.stringify(imagens)],
+      const [vai] = await this.d.banco.consultar(
+        `UPDATE pontos SET tentado_em = $2, imagens_da_issue = $3 WHERE id = $1 AND estado = 'criando' AND NOT desfeito_no_envio RETURNING id`,
+        [ponto.id, new Date(), JSON.stringify(imagens)],
       );
+      if (!vai) return void await this.tirarDesfeito(ponto);
       talvezExista = pedida = true;
       const numero = await this.d.github.criar(repositorio, chave, issue);
       this.criadas.set(ponto.id, numero);
       await this.concluir(ponto, numero);
+      if (this.projetos.get(ponto.projetoId)?.parado) { // alguém resolveu no GitHub: o cadastro ainda diz o contrário
+        this.projetos.delete(ponto.projetoId);
+        void this.conferir(ponto.projetoId);
+      }
     } catch (erro) {
       if (pedida && erro instanceof ErroDeIssue && erro.tipo !== 'incerto') talvezExista = false;
       await this.falhou(ponto, erro, talvezExista, pedida, this.retomadas !== retomadas);
     }
   }
 
+  /** O que o cliente desfez durante o envio não vira issue nem volta para a fila. Só com a certeza de que ela não existe. */
+  private tirarDesfeito(ponto: Ponto): Promise<boolean> {
+    return this.mudar(ponto, VOLTAR_A_RASCUNHO, [], 'desfeito_no_envio');
+  }
+
   /** A chave de agora. `undefined` se o repositório já não é o da sala. */
-  private async acessoDo({ projetoId, repositorio }: Ponto): Promise<{ repositorio: string; chave: string } | undefined> {
-    let acesso: { projeto: Projeto; chave: string };
+  private async acessoDo({ projetoId, repositorio }: Ponto): Promise<Acesso | undefined> {
+    let acesso: { projeto: Projeto; chave: string; segredos: string[] };
     try {
       acesso = await this.d.projetos.acessoAoGithub(projetoId);
     } catch (erro) {
@@ -245,7 +303,7 @@ export class FilaDeIssues {
       throw new ErroDeIssue(erro instanceof ErroDeProjeto ? erro.message : CHAVE_ILEGIVEL, 'depende-de-alguem');
     }
     const atual = acesso.projeto.repositorio;
-    return repositorio !== null && mesmoRepositorio(repositorio, atual) ? { repositorio: atual, chave: acesso.chave } : undefined;
+    return repositorio !== null && mesmoRepositorio(repositorio, atual) ? { ...acesso, repositorio: atual } : undefined;
   }
 
   /** Só na primeira vez da sala: os outros pontos dela não esperam de novo pelo mesmo. */
@@ -273,7 +331,7 @@ export class FilaDeIssues {
   }
 
   /** Lido só depois de marcado, quando ninguém mais muda o ponto. */
-  private async montar({ id, salaId, numero }: Ponto, repositorio: string, naBranch: NaBranch) {
+  private async montar({ id, salaId, numero }: Ponto, { repositorio, segredos }: Acesso, naBranch: NaBranch) {
     const [conteudo] = await this.d.banco.consultar<Conteudo>(
       `SELECT ponto.titulo, ponto.descricao, ponto.frase, ponto.frase_de AS "fraseDe", ponto.tela, ponto.simulado, ponto.mudancas,
          ponto.enviado_em AS "enviadoEm", usuarios.nome AS "quemAbriu", permissao_do_github AS permissao, revisto.issue AS "reveIssue"
@@ -286,6 +344,8 @@ export class FilaDeIssues {
       'SELECT numero, commit, telas, desfeita FROM mudancas WHERE sala_id = $1 ORDER BY numero', [salaId],
     );
     const { fraseDe, tela, simulado, reveIssue, enviadoEm: data, permissao, mudancas: ligadas, ...resto } = conteudo!;
+    const problema = problemaDosTextos([resto.titulo, resto.descricao, resto.frase, fraseDe, tela, simulado], segredos);
+    if (problema) throw new ErroDeIssue(`${problema} ${TIRE_O_SEGREDO}`, 'depende-de-alguem', undefined, true);
     const { antes, depois } = imagensDe(tela, mudancas.filter((mudanca) => ligadas.includes(mudanca.numero) && !mudanca.desfeita));
     const imagens: ImagemDaIssue[] = [...(antes ? [{ nome: 'Antes' as const, ...antes }] : []), ...(depois ? [{ nome: 'Depois' as const, ...depois }] : [])];
     const issue = montarIssue({
@@ -304,18 +364,21 @@ export class FilaDeIssues {
     this.criadas.delete(ponto.id);
   }
 
-  /** Muda a situação do ponto, se ela ainda for a que se conhece. Trava a sala antes dele, como quem muda a lista. */
-  private async mudar({ id, salaId, estado }: Ponto, colunas: string, valores: unknown[] = [], condicao = 'true'): Promise<boolean> {
+  /**
+   * Muda a situação do ponto, se ela ainda for a que se conhece. Trava a sala antes dele, como quem muda a lista. `visivel`: o
+   * cliente vê a diferença.
+   */
+  private async mudar({ id, salaId, estado }: Ponto, colunas: string, valores: unknown[] = [], condicao = 'true', visivel = true): Promise<boolean> {
     const mudou = await this.d.banco.transacao(async (banco) => {
       await banco.consultar('SELECT 1 FROM salas WHERE id = $1 FOR NO KEY UPDATE', [salaId]);
       const mudados = await banco.consultar(
         `UPDATE pontos SET ${colunas} WHERE id = $1 AND estado = $2 AND ${condicao} RETURNING id`, [id, estado, ...valores],
       );
       if (mudados.length === 0) return false;
-      await banco.consultar('UPDATE salas SET revisao_dos_pontos = revisao_dos_pontos + 1 WHERE id = $1', [salaId]);
+      if (visivel) await banco.consultar('UPDATE salas SET revisao_dos_pontos = revisao_dos_pontos + 1 WHERE id = $1', [salaId]);
       return true;
     });
-    if (mudou) this.d.avisar(salaId);
+    if (mudou && visivel) this.d.avisar(salaId);
     return mudou;
   }
 
@@ -329,14 +392,17 @@ export class FilaDeIssues {
     const atraso = conhecido?.message ?? PROBLEMA;
     console.error('O ponto %d da sala %s ainda não virou issue: %s', numero, salaId, resumirFalha(erro));
     if (conhecido?.tipo === 'depende-de-alguem' && !conhecido.doConteudo) {
-      if (!retomado) this.projetos.set(projetoId, { ate: Infinity, motivo: atraso });
+      if (!retomado) this.projetos.set(projetoId, { ate: Date.now() + PARADO_MS, motivo: atraso, parado: true });
+      void this.conferir(projetoId); // o que o cadastro diz pode ter deixado de valer
     } else if (conhecido?.tipo === 'depende-de-alguem') this.segurar(ponto, Infinity);
     else this.esperarDepoisDe(ponto, tentativas, conhecido);
     try {
       if (estado === 'criando' && !talvezExista) {
         // A issue não existe: o que o cliente desfez nesse meio-tempo não volta para a fila.
-        if (await this.mudar(ponto, VOLTAR_A_RASCUNHO, [], 'desfeito_ao_criar')) return;
-        await this.mudar(ponto, `estado = 'na-fila', tentativas = tentativas + 1, atraso = $3`, [atraso], 'NOT desfeito_ao_criar');
+        if (await this.tirarDesfeito(ponto)) return;
+        await this.mudar(
+          ponto, `estado = 'na-fila', tentativas = tentativas + 1, tentado_em = NULL, atraso = $3`, [atraso], 'NOT desfeito_no_envio', false,
+        );
       } else {
         await this.d.banco.consultar(
           'UPDATE pontos SET tentativas = tentativas + 1, atraso = $3, tentado_em = coalesce($4, tentado_em) WHERE id = $1 AND estado = $2',
@@ -356,30 +422,35 @@ export class FilaDeIssues {
   private esperarDepoisDe(ponto: Ponto, falhas: number, erro?: ErroDeIssue): void {
     const pedido = Math.min(erro?.esperarMs ?? 0, MAIOR_ESPERA_MS);
     this.segurar(ponto, Date.now() + Math.max(ESPERAS_MS[Math.min(falhas, ESPERAS_MS.length - 1)]!, pedido));
-    if (erro && pedido > 0) this.projetos.set(ponto.projetoId, { ate: Date.now() + pedido, motivo: erro.message });
+    if (erro && pedido > 0) this.projetos.set(ponto.projetoId, { ate: Date.now() + pedido, motivo: erro.message, parado: false });
   }
 
   /** Cada tentativa é contada antes de começar, para uma queda no meio dela também contar. Nunca rejeita. */
   private async tratarImagens(ponto: Ponto): Promise<void> {
     const { id, salaId, numero, issue } = ponto;
-    const gravar = (imagens: 'anexadas' | 'sem') => this.d.banco.consultar(`UPDATE pontos SET imagens = $2 WHERE id = $1 AND estado = 'enviado'`, [id, imagens]);
+    const gravar = (imagens: 'pendentes' | 'anexadas' | 'sem', motivo: string | null) => this.d.banco.consultar(
+      `UPDATE pontos SET imagens = $2, motivo_das_imagens = $3 WHERE id = $1 AND estado = 'enviado'`, [id, imagens, motivo],
+    );
     let { tentativas } = ponto;
     try {
-      const imagens = tentativas < TENTATIVAS_DAS_IMAGENS ? await this.arquivosDe(ponto) : [];
-      if (imagens.length === 0) return void await gravar('sem');
+      if (tentativas >= TENTATIVAS_DAS_IMAGENS) return void await gravar('sem', IMAGENS_INTERROMPIDAS);
       await this.d.banco.consultar(`UPDATE pontos SET tentativas = tentativas + 1 WHERE id = $1 AND estado = 'enviado'`, [id]);
       tentativas++;
+      const imagens = await this.arquivosDe(ponto);
+      if (imagens.length === 0) return void await gravar('sem', IMAGENS_PERDIDAS);
       const acesso = await this.acessoDo(ponto);
-      if (!acesso) return void await gravar('sem');
+      if (!acesso) return void await gravar('sem', IMAGENS_DE_OUTRO);
       if (this.parado) return;
       await this.d.github.anexar(acesso.repositorio, acesso.chave, issue!, imagens);
-      await gravar('anexadas');
+      await gravar('anexadas', null);
     } catch (erro) {
+      const conhecido = erro instanceof ErroDeIssue ? erro : undefined;
+      const motivo = conhecido?.message ?? PROBLEMA_NAS_IMAGENS;
       console.error('As imagens do ponto %d da sala %s não foram anexadas à issue: %s', numero, salaId, resumirFalha(erro));
-      this.esperarDepoisDe(ponto, Math.max(0, tentativas - 1), erro instanceof ErroDeIssue ? erro : undefined);
-      if (tentativas < TENTATIVAS_DAS_IMAGENS) return;
-      await gravar('sem').catch((falha: unknown) => {
-        console.error('A falta das imagens do ponto %d da sala %s não pôde ser gravada: %s', numero, salaId, resumirFalha(falha));
+      this.esperarDepoisDe(ponto, Math.max(0, tentativas - 1), conhecido);
+      const acabou = tentativas >= TENTATIVAS_DAS_IMAGENS;
+      await gravar(acabou ? 'sem' : 'pendentes', acabou ? motivo.replace(` ${TENTA_DE_NOVO}`, '') : motivo).catch((falha: unknown) => {
+        console.error('O motivo das imagens do ponto %d da sala %s não pôde ser gravado: %s', numero, salaId, resumirFalha(falha));
       });
     }
   }

@@ -54,7 +54,7 @@ export function montarProjetos({ projetos, opcoes }, cancelados) {
         CRIACAO_DE_ISSUES[permissaoDeIssues],
       ].filter(Boolean),
       avisos: ativo ? [
-        chavesQueFaltam(chaves), AVISOS_DO_GITHUB[permissaoDoGithub], permissaoDeIssues === 'nao-cria' && SEM_ISSUES, repositorioPublico && REPOSITORIO_PUBLICO,
+        chavesQueFaltam(chaves), AVISOS_DO_GITHUB[permissaoDeIssues === 'recusada' ? 'recusada' : permissaoDoGithub], SEM_ISSUES[permissaoDeIssues], repositorioPublico && REPOSITORIO_PUBLICO,
         podeConstruir && SEM_IMAGEM, projeto.imagemBase === 'desconhecida' && IMAGEM_DESCONHECIDA,
       ].filter(Boolean) : [],
       comando: podeConstruir ? `npm run imagem-base -- ${id}` : '',
@@ -68,7 +68,10 @@ const ENVIO_AO_GITHUB = {
   'so-le': 'A chave só lê: as alterações ficam na plataforma. Para enviá-las, dê a ela a permissão Contents: Read and write.',
 };
 const CRIACAO_DE_ISSUES = { cria: 'A chave pode criar issues.', desconhecida: 'Permissão para criar issues: Não confirmada.' };
-const SEM_ISSUES = 'A chave não pode criar issues: os pontos enviados esperam na fila. Dê a ela a permissão Issues: Read and write.';
+const SEM_ISSUES = {
+  'nao-cria': 'A chave não pode criar issues: os pontos enviados esperam na fila. Dê a ela a permissão Issues: Read and write. Depois, salve o projeto de novo.',
+  desligadas: 'As issues estão desligadas no repositório: os pontos enviados esperam na fila. Ligue-as nas configurações dele, no GitHub. Depois, salve o projeto de novo.',
+};
 const REPOSITORIO_PUBLICO = 'Este repositório é público: a frase e o nome do cliente ficam visíveis a qualquer pessoa.';
 const AVISOS_DO_GITHUB = {
   recusada: 'O GitHub recusou a chave: ela venceu, foi apagada ou não alcança este repositório.',

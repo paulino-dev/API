@@ -416,6 +416,13 @@ describe('projetos', () => {
     expect([status, dados]).toEqual([200, { avisos: [expect.stringContaining('O valor antigo de A')] }]);
   });
 
+  it('salvar sem mudar nada confere a chave de novo', async () => {
+    const conferirPermissao = vi.fn(async () => undefined);
+    const { pedir } = await subir(undefined, { conferirPermissao });
+    expect((await pedir('PATCH', 'projetos/demo', {})).status).toBe(204);
+    expect(conferirPermissao).toHaveBeenCalledTimes(1);
+  });
+
   it('o GitHub que demora não segura quem salvou', async () => {
     const { pedir } = await subir(undefined, { conferirPermissao: () => new Promise(() => {}) });
     const inicio = performance.now();

@@ -446,7 +446,8 @@ function abrirProjeto(projeto) {
   for (const teto of ['tetoPorSalaUsd', 'tetoDoPreparoUsd']) antes[teto] = String(antes[teto]).replace('.', ',');
   abrirFormulario('projeto', {
     titulo: `Editar ${projeto.nome}`, valores: antes, campos, feito: `Projeto atualizado: ${projeto.nome}.`,
-    enviar: (valores) => alterar(`admin/projetos/${projeto.id}`, comSegredos(mudancas(ler(antes), ler(valores)))),
+    // Mesmo sem mudanças: salvar faz a plataforma conferir a chave de novo.
+    enviar: (valores) => pedir('PATCH', `admin/projetos/${projeto.id}`, LIMITE_MS, comSegredos(mudancas(ler(antes), ler(valores)))),
   });
 }
 

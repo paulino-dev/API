@@ -36,6 +36,13 @@ export function motivoDaRecusa(operacao: unknown, segredos: string[]): Problema 
   return tipo === 'registrar' ? problemaDoPonto(conteudo, numero, segredos) : problemaDaAlteracao(conteudo, segredos);
 }
 
+const COM_SEGREDO = 'traz algo que parece uma chave de acesso ou uma senha.';
+
+/** De um ponto já guardado: um segredo pode ter sido cadastrado depois. */
+export function problemaDosTextos(textos: (string | null)[], segredos: string[]): Problema {
+  return textos.some((texto) => texto && trazChaveOuSegredo(texto, segredos)) ? `O texto deste ponto ${COM_SEGREDO}` : undefined;
+}
+
 /** Também para o que o cliente edita: por isso a mensagem serve para a tela. */
 export function problemaDoTitulo(titulo: unknown, segredos: string[]): Problema {
   return conferir('O título', titulo, LIMITES.titulo, segredos);
@@ -110,5 +117,5 @@ function problemaDaTela(caminho: unknown, segredos: string[]): Problema {
 
 function conferir(qual: string, valor: unknown, limite: number, segredos: string[], comLinhas = false): Problema {
   return problemaDoTexto(qual, valor, limite, comLinhas)
-    ?? (trazChaveOuSegredo(valor as string, segredos) ? `${qual} traz algo que parece uma chave de acesso ou uma senha.` : undefined);
+    ?? (trazChaveOuSegredo(valor as string, segredos) ? `${qual} ${COM_SEGREDO}` : undefined);
 }

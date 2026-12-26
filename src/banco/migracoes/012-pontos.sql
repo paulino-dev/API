@@ -16,7 +16,7 @@ CREATE TABLE mudancas (
 );
 
 ALTER TABLE projetos
-  ADD COLUMN permissao_de_issues text,          -- na última conferência: cria, nao-cria ou desconhecida
+  ADD COLUMN permissao_de_issues text,          -- na última conferência: cria, nao-cria, desligadas, recusada ou desconhecida
   ADD COLUMN repositorio_publico boolean;       -- falta se não se sabe
 
 CREATE TABLE pontos (
@@ -38,9 +38,10 @@ CREATE TABLE pontos (
   issue integer,
   atraso text,                                  -- por que a issue ainda não existe, para a administração
   tentativas integer NOT NULL DEFAULT 0,        -- de criar a issue; no ponto enviado, de anexar as imagens
-  tentado_em timestamptz,                       -- a última vez que a criação da issue foi pedida ao GitHub
-  desfeito_ao_criar boolean NOT NULL DEFAULT false, -- as mudanças foram desfeitas em `criando`: se a issue não existir, volta a rascunho
+  tentado_em timestamptz,                       -- quando a criação da issue foi pedida ao GitHub; falta se é certo que ela não existe
+  desfeito_no_envio boolean NOT NULL DEFAULT false, -- as mudanças foram desfeitas em `criando` ou `impossivel`: sem issue, volta a rascunho
   imagens_da_issue jsonb,                       -- [{ nome, mudanca, tela }]: as de quando ela foi escrita
   imagens text NOT NULL DEFAULT 'pendentes' CHECK (imagens IN ('pendentes', 'anexadas', 'sem')),
+  motivo_das_imagens text,                      -- por que elas não entraram na issue, para a administração
   PRIMARY KEY (sala_id, numero)
 );

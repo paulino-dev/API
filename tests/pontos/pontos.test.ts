@@ -345,18 +345,22 @@ describe('o que o cliente faz', () => {
     await expect(pontos.remover(SALA, 1, 2)).rejects.toEqual(erro(409));
   });
 
-  it('`cancelar` só vale na fila, e `criando` aparece como na fila', async () => {
+  it('`cancelar` só vale na fila e no que não pôde ser enviado, enquanto é certo que não há issue, e `criando` aparece como na fila', async () => {
     await receber(registrar(1, 1));
     await expect(pontos.cancelar(SALA, 1)).rejects.toEqual(erro(409));
     await enviar(1);
     await pontos.cancelar(SALA, 1);
     expect(await lista()).toMatchObject({ revisao: 3, pontos: [{ situacao: 'rascunho' }] });
     await enviar(1);
+    await banco.consultar('UPDATE pontos SET tentado_em = now()'); // a issue pode existir
     for (const estado of ['criando', 'enviado', 'impossivel']) {
       await mudarEstado(estado);
       await expect(pontos.cancelar(SALA, 1)).rejects.toEqual(erro(409));
       expect(await ponto()).toMatchObject({ situacao: estado === 'criando' ? 'na-fila' : estado });
     }
+    await banco.consultar('UPDATE pontos SET tentado_em = NULL'); // é certo que não existe
+    await pontos.cancelar(SALA, 1);
+    expect(await ponto()).toMatchObject({ situacao: 'rascunho' });
     await expect(pontos.cancelar(SALA, 9)).rejects.toEqual(erro(404));
   });
 

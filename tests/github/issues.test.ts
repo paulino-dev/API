@@ -72,6 +72,9 @@ describe('criarIssue', () => {
 
   it.each([
     [301, 'mudou de endereço'],
+    [301, 'salas abertas com o endereço antigo não irão ao endereço novo'],
+    [403, 'Depois, salve o projeto de novo.'],
+    [410, 'Depois, salve o projeto de novo.'],
     [401, 'não aceita a chave'],
     [403, 'Dê à chave a permissão Issues: Read and write.'],
     [403, 'arquivado'],
@@ -237,7 +240,7 @@ describe('conferirIssues', () => {
   };
   const conferir = () => conferirIssues(REPOSITORIO, CHAVE);
 
-  it.each([[422, 'cria'], [201, 'cria'], [403, 'nao-cria'], [404, 'nao-cria'], [401, 'desconhecida'], [429, 'desconhecida'], [500, 'desconhecida'], [301, 'desconhecida']])(
+  it.each([[422, 'cria'], [201, 'cria'], [403, 'nao-cria'], [404, 'nao-cria'], [401, 'recusada'], [410, 'desligadas'], [429, 'desconhecida'], [500, 'desconhecida'], [301, 'desconhecida']])(
     '%i: %s', async (status, permissao) => {
       responderCom({ status });
       expect(await conferir()).toEqual({ permissao, publico: false });
@@ -261,7 +264,7 @@ describe('conferirIssues', () => {
 
   it('issues desligadas, e repositório público', async () => {
     responderCom({ status: 422 }, { status: 200, corpo: { private: false, has_issues: false } });
-    expect(await conferir()).toEqual({ permissao: 'nao-cria', publico: true });
+    expect(await conferir()).toEqual({ permissao: 'desligadas', publico: true });
   });
 
   it('nunca lança, e não diz se é público quando não sabe', async () => {

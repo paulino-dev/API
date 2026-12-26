@@ -138,6 +138,9 @@ describe('projetos', () => {
     expect([elemento('projeto-repositorio-imagem').hidden, elemento('projeto-repositorio-imagem').textContent]).toEqual([false, expect.stringContaining('"Preparar de novo"')]);
     await enviar('projeto', { nome: 'Loja nova' });
     expect(mudancas()).toEqual([['PATCH admin/projetos/loja', { nome: 'Loja nova' }]]);
+    await clicar(botao('Editar'));
+    await enviar('projeto', { nome: 'Loja' }); // sem mudar nada, a chave é conferida de novo
+    expect(mudancas().at(-1)).toEqual(['PATCH admin/projetos/loja', {}]);
   });
 
   it('o erro fica junto do campo, com o foco nele, e some ao tentar de novo', async () => {
@@ -193,7 +196,7 @@ describe('projetos', () => {
       expect(linhasDos(elemento).map((linha) => campos(linha).map(({ type, value }) => [type, value]))).toEqual([[['password', '']], [['password', '']]]);
       expect(tudo(linhasDos(elemento)[0]!).some(({ textContent }) => textContent === 'CHAVE_A')).toBe(true);
       await enviar('projeto');
-      expect(mudancas()).toEqual([]);
+      expect(mudancas()).toEqual([['PATCH admin/projetos/loja', {}]]);
 
       await clicar(botao('Editar'));
       await clicar(elemento('projeto-novo-segredo'));
@@ -205,7 +208,7 @@ describe('projetos', () => {
       expect(linhasDos(elemento)).toHaveLength(2);
       expect(documento.activeElement).toBe(elemento('projeto-novo-segredo'));
       await enviar('projeto');
-      expect(mudancas()).toEqual([['PATCH admin/projetos/loja', { segredosDeTeste: { CHAVE_A: 'valor a', CHAVE_B: null, CHAVE_C: ' valor c ' } }]]);
+      expect(mudancas().slice(1)).toEqual([['PATCH admin/projetos/loja', { segredosDeTeste: { CHAVE_A: 'valor a', CHAVE_B: null, CHAVE_C: ' valor c ' } }]]);
       expect(linhasDos(elemento)).toEqual([]); // os valores saem da página
     });
 

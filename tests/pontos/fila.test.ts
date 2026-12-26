@@ -284,6 +284,18 @@ describe('cancelar e desfazer', () => {
     expect(github.titulos()).toEqual(['Outro título']);
   });
 
+  it('desfeito enquanto a branch é esperada, com o ponto já em `criando`: volta a rascunho, sem issue', async () => {
+    await receber(mudanca(1, 1), registrar(2, 1, { mudancas: [1] }));
+    await enviar([1]);
+    await banco.consultar(`UPDATE pontos SET estado = 'criando', tentado_em = now() - interval '2 minutes'`);
+    const { fila, github, esperarBranch } = montar();
+    esperarBranch.mockImplementationOnce(async () => { await receber(desfeita(3, 1)); return { pendente: false }; });
+    await fila.iniciar();
+    await passar(SEGUNDO);
+    expect((await situacao()).estado).toBe('rascunho');
+    expect(github.criar).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['o GitHub recusou', passageiro, false, 'rascunho'],
     ['não se sabe, e a issue não existe', incerto, false, 'rascunho'],
@@ -412,7 +424,7 @@ describe('falhas', () => {
     await fila.iniciar();
     await passar(SEGUNDO);
     await passar(SEGUNDO);
-    await passar(24 * 60 * MINUTO);
+    await passar(50 * MINUTO);
     expect(github.titulos()).toEqual(['Da horta']);
     for (const numero of [1, 2]) expect(await situacao(numero)).toMatchObject({ estado: 'na-fila', atraso: 'A chave não pode criar issues.' });
     await projetos.alterar('pomar', { github: 'ghp_nova' });
@@ -420,6 +432,68 @@ describe('falhas', () => {
     await passar(SEGUNDO);
     expect(github.titulos()).toEqual(['Da horta', 'Ponto 1', 'Ponto 2']);
     expect(github.criar.mock.calls.map(([, chave]) => chave)).toEqual([CHAVES.github, CHAVES.github, 'ghp_nova', 'ghp_nova']);
+  });
+
+  it('o projeto parado é tentado de novo de hora em hora, um ponto só, e o cadastro acompanha', async () => {
+    await naFila(1, 2);
+    const { fila, github } = montar();
+    const permissao = async () => (await projetos.listar()).find(({ id }) => id === 'pomar')!.permissaoDeIssues;
+    github.criar.mockRejectedValueOnce(semPermissao()).mockRejectedValueOnce(semPermissao());
+    github.conferir.mockResolvedValue({ permissao: 'nao-cria' });
+    await fila.iniciar();
+    await passar(SEGUNDO);
+    expect(await permissao()).toBe('nao-cria');
+    await passar(60 * MINUTO - SEGUNDO - 1);
+    expect(github.criar).toHaveBeenCalledTimes(1);
+    await passar(1);
+    await passar(SEGUNDO);
+    expect(github.criar).toHaveBeenCalledTimes(2);
+    github.conferir.mockResolvedValue({ permissao: 'cria' });
+    await passar(60 * MINUTO - SEGUNDO);
+    await passar(SEGUNDO);
+    expect([await situacao(1), await situacao(2)]).toMatchObject([{ estado: 'enviado' }, { estado: 'enviado' }]);
+    expect(await permissao()).toBe('cria');
+  });
+
+  it('o segredo cadastrado depois de o ponto ser escrito não sai, e só ele para', async () => {
+    const segredo = 'valor-secreto-da-horta';
+    await receber(registrar(1, 1, { titulo: `Senha ${segredo}` }), registrar(2, 2, { simulado: `usa ${segredo}` }), registrar(3, 3, { descricao: `é ${segredo}`, frase: segredo }), registrar(4, 4));
+    await enviar([1, 2, 3, 4]);
+    await projetos.alterar('pomar', { segredosDeTeste: { SENHA: segredo } });
+    const { fila, github } = montar();
+    await fila.iniciar();
+    for (let i = 0; i < 5; i++) await passar(SEGUNDO);
+    expect(github.titulos()).toEqual(['Ponto 4']);
+    for (const numero of [1, 2, 3]) {
+      const { estado, atraso } = await situacao(numero);
+      expect([estado, atraso]).toEqual(['na-fila', expect.stringMatching(/parece uma chave de acesso ou uma senha\. Tire o ponto da fila/)]);
+      await pontos.cancelar(SALA, numero);
+    }
+    expect(JSON.stringify(registro.mock.calls)).not.toContain(segredo);
+  });
+
+  it('a tentativa com data no futuro conta como agora', async () => {
+    await naFila(1);
+    await banco.consultar(`UPDATE pontos SET estado = 'criando', tentado_em = now() + interval '1 day'`);
+    const { fila, github } = montar();
+    await fila.iniciar();
+    await passar(30 * SEGUNDO);
+    fila.chegou(); // olhar de novo não recomeça a espera
+    await passar(29 * SEGUNDO);
+    expect(github.procurar).not.toHaveBeenCalled();
+    await passar(2 * SEGUNDO);
+    expect(github.issues).toHaveLength(1);
+  });
+
+  it('a volta à fila não muda a revisão, porque o cliente vê a mesma situação', async () => {
+    await naFila(1);
+    const { fila, github, avisar } = montar();
+    const antes = await revisao();
+    github.criar.mockRejectedValueOnce(passageiro());
+    await fila.iniciar();
+    await quieto();
+    expect(await situacao()).toMatchObject({ estado: 'na-fila', tentativas: 1 });
+    expect([await revisao(), avisar.mock.calls]).toEqual([antes, []]);
   });
 
   it('a chave trocada enquanto o GitHub recusava a anterior não deixa a fila parada', async () => {
@@ -593,6 +667,7 @@ describe('o ponto que revê outro', () => {
     await fila.iniciar();
     await passar(SEGUNDO);
     expect(github.issues).toHaveLength(0);
+    expect((await situacao(2)).atraso).toBe('Espera a issue do ponto 1.');
     await pontos.cancelar(SALA, 1);
     fila.chegou();
     await quieto();
@@ -625,6 +700,78 @@ describe('o repositório', () => {
     await quieto();
     expect(await situacao()).toMatchObject({ estado: 'impossivel', atraso: expect.stringContaining('pode ter sido criada no anterior') });
     expect([github.criar.mock.calls.length, github.procurar.mock.calls.length]).toEqual([0, 0]);
+  });
+});
+
+describe('o endereço trocado e destrocado', () => {
+  const NOVO = 'https://github.com/exemplo/outra.git';
+  const trocar = (repositorio: string) => projetos.alterar('pomar', { repositorio, github: 'ghp_nova' });
+
+  it.each<[string, boolean, string | null]>([
+    ['na fila', false, null],
+    ['talvez criada, e foi', true, 'criou'],
+    ['talvez criada, e não foi', true, null],
+  ])('%s: uma issue só, no repositório da sala', async (_caso, talvez, criou) => {
+    await naFila(1);
+    const antes = montar();
+    if (talvez) {
+      antes.github.criar.mockImplementationOnce(async (...a) => { antes.vida.acabou = true; if (criou) await antes.github.criarDeVerdade(...a); return nunca(); });
+      await antes.fila.iniciar();
+      await quieto();
+    }
+    await trocar(NOVO);
+    antes.vida.acabou = true;
+    const { fila, github } = montar(antes.github);
+    github.criar.mockClear();
+    await fila.iniciar();
+    await passar(MINUTO);
+    expect((await situacao()).estado).toBe('impossivel');
+    fila.retomar('pomar'); // salvo de novo, ainda com o outro endereço
+    await passar(MINUTO);
+    expect((await situacao()).estado).toBe('impossivel');
+    if (talvez) await expect(pontos.cancelar(SALA, 1)).rejects.toMatchObject({ status: 409 });
+    await trocar(DADOS.repositorio);
+    fila.retomar('pomar');
+    await quieto();
+    await passar(MINUTO);
+    expect(await situacao()).toMatchObject({ estado: 'enviado', issue: 1, atraso: null });
+    expect(github.issues).toHaveLength(1);
+    expect(github.criar.mock.calls.map(([repositorio]) => repositorio)).toEqual(criou ? [] : [DADOS.repositorio]);
+    expect(github.procurar).toHaveBeenCalledTimes(talvez ? 1 : 0);
+  });
+
+  it.each([false, true])('desfeito enquanto era impossível: volta a rascunho (talvez criada: %s)', async (talvez) => {
+    await receber(mudanca(1, 1), registrar(2, 1, { mudancas: [1] }));
+    await enviar([1]);
+    if (talvez) await banco.consultar(`UPDATE pontos SET estado = 'criando', tentado_em = now() - interval '2 minutes'`);
+    await trocar(NOVO);
+    const { fila, github } = montar();
+    await fila.iniciar();
+    await quieto();
+    await receber(desfeita(3, 1));
+    await trocar(DADOS.repositorio);
+    fila.retomar('pomar');
+    await passar(SEGUNDO);
+    await passar(SEGUNDO);
+    expect((await situacao()).estado).toBe('rascunho');
+    expect(github.criar).not.toHaveBeenCalled();
+  });
+
+  it('destrocado com a plataforma parada, volta na subida; e o cancelado não volta', async () => {
+    await naFila(1, 2);
+    await trocar(NOVO);
+    const { fila, github } = montar();
+    await fila.iniciar();
+    await passar(SEGUNDO);
+    await passar(SEGUNDO);
+    await fila.parar();
+    await pontos.cancelar(SALA, 2);
+    await trocar(DADOS.repositorio);
+    const outra = montar(github);
+    await outra.fila.iniciar();
+    await passar(SEGUNDO);
+    expect(github.titulos()).toEqual(['Ponto 1']);
+    expect((await situacao(2)).estado).toBe('rascunho');
   });
 });
 
@@ -668,6 +815,22 @@ describe('o código', () => {
     expect(await linhaDoCodigo([], { commit: commit(3), pendente: false })).toContain('nada foi alterado');
   });
 
+  it('a sala que volta a ter pontos, no mesmo trabalho contínuo, espera a branch de novo', async () => {
+    await receber(registrar(20, 1));
+    await enviar([1]);
+    await naFilaDaOutra();
+    const { fila, github, esperarBranch } = montar();
+    github.criar.mockImplementationOnce(github.criarDeVerdade).mockImplementationOnce(async (...a) => {
+      await receber(registrar(30, 5));
+      await enviar([5]);
+      return github.criarDeVerdade(...a);
+    });
+    await fila.iniciar();
+    await passar(SEGUNDO);
+    await passar(SEGUNDO);
+    expect(esperarBranch.mock.calls).toEqual([[SALA, 15_000], [OUTRA, 15_000], [SALA, 15_000]]);
+  });
+
   it('espera até 15 s pela branch, uma vez só por sala', async () => {
     await receber(registrar(20, 1, { mudancas: [1] }), registrar(21, 2, { mudancas: [2] }));
     await enviar([1, 2]);
@@ -686,6 +849,7 @@ describe('as imagens', () => {
     await receber(mudanca(1, 1, { telas: [tela('/a')] }), registrar(2, 1, { mudancas: [1] }), registrar(3, 2));
     await enviar([1, 2]);
   };
+  const motivo = async () => (await banco.consultar<{ motivo: string | null }>('SELECT motivo_das_imagens AS motivo FROM pontos WHERE numero = 1'))[0]!.motivo;
   const arquivo = (momento: string) => expect.stringMatching(new RegExp(`/salas/${SALA}/pontos/1-0-${momento}\\.png$`));
 
   it('são anexadas depois das issues, as de quando a issue foi escrita, mesmo que a mudança tenha sido desfeita', async () => {
@@ -723,6 +887,7 @@ describe('as imagens', () => {
     await passar(60 * MINUTO);
     expect(github.anexar).toHaveBeenCalledTimes(3);
     expect(await situacao()).toMatchObject({ estado: 'enviado', issue: 1, imagens: 'sem' });
+    expect(await motivo()).toBe(erro().message);
     expect(github.issues).toHaveLength(3);
   });
 
@@ -738,6 +903,7 @@ describe('as imagens', () => {
     }
     expect(github.anexar).toHaveBeenCalledTimes(3);
     expect(await situacao()).toMatchObject({ estado: 'enviado', imagens: 'sem' });
+    expect(await motivo()).toBe('A plataforma foi interrompida enquanto anexava as imagens.');
     expect(github.issues).toHaveLength(2);
   });
 
@@ -755,6 +921,36 @@ describe('as imagens', () => {
     await passar(MINUTO);
     expect(github.anexar).toHaveBeenCalledTimes(1);
     expect((await situacao()).imagens).toBe('sem');
+    expect(await motivo()).toBe('As imagens não estão mais na plataforma.');
+  });
+
+  it('a promessa de tentar de novo sai do motivo na última vez, e o motivo some quando elas entram', async () => {
+    await comImagens();
+    const { fila, github } = montar();
+    const falha = () => new ErroDeIssue('Não deu. A plataforma tenta de novo.', 'passageiro');
+    github.anexar.mockRejectedValueOnce(falha());
+    await fila.iniciar();
+    await passar(SEGUNDO);
+    await passar(SEGUNDO);
+    expect(await motivo()).toBe('Não deu. A plataforma tenta de novo.');
+    await passar(MINUTO);
+    expect([(await situacao()).imagens, await motivo()]).toEqual(['anexadas', null]);
+    await banco.consultar(`UPDATE pontos SET imagens = 'pendentes', tentativas = 2 WHERE numero = 1`);
+    github.anexar.mockRejectedValueOnce(falha());
+    fila.chegou();
+    await passar(SEGUNDO);
+    expect([(await situacao()).imagens, await motivo()]).toEqual(['sem', 'Não deu.']);
+  });
+
+  it('a leitura dos arquivos que falha também conta como tentativa', async () => {
+    await comImagens();
+    await banco.consultar(`UPDATE pontos SET imagens_da_issue = '[{"nome": "Antes", "mudanca": -1, "tela": 0}]', estado = 'enviado', issue = 1 WHERE numero = 1`);
+    const { fila, github } = montar();
+    await fila.iniciar();
+    for (const espera of [SEGUNDO, MINUTO, 5 * MINUTO, MINUTO]) await passar(espera);
+    expect(await situacao()).toMatchObject({ imagens: 'sem', tentativas: 3 });
+    expect(await motivo()).toBe('A plataforma teve um problema ao anexar as imagens.');
+    expect(github.anexar).not.toHaveBeenCalled();
   });
 });
 

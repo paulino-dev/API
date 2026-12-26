@@ -88,8 +88,16 @@ describe('projetos', () => {
   it('diz se a chave pode criar issues, e avisa do repositório público', () => {
     expect(montar({ permissaoDeIssues: 'cria', repositorioPublico: false })).toMatchObject({ linhas: expect.arrayContaining(['A chave pode criar issues.']), avisos: [] });
     expect(montar({ permissaoDeIssues: 'nao-cria' }).avisos).toEqual([
-      'A chave não pode criar issues: os pontos enviados esperam na fila. Dê a ela a permissão Issues: Read and write.',
+      'A chave não pode criar issues: os pontos enviados esperam na fila. Dê a ela a permissão Issues: Read and write. Depois, salve o projeto de novo.',
     ]);
+    expect(montar({ permissaoDeIssues: 'desligadas' }).avisos).toEqual([
+      'As issues estão desligadas no repositório: os pontos enviados esperam na fila. Ligue-as nas configurações dele, no GitHub. Depois, salve o projeto de novo.',
+    ]);
+    for (const permissaoDoGithub of ['grava', 'desconhecida', 'recusada']) {
+      const recusada = montar({ permissaoDeIssues: 'recusada', permissaoDoGithub });
+      expect(recusada.avisos).toEqual([expect.stringContaining('recusou a chave')]);
+      expect(recusada.linhas.join()).not.toContain('issues');
+    }
     expect(montar({ permissaoDeIssues: 'desconhecida' })).toMatchObject({ linhas: expect.arrayContaining(['Permissão para criar issues: Não confirmada.']), avisos: [] });
     expect(montar({ repositorioPublico: true }).avisos).toEqual(['Este repositório é público: a frase e o nome do cliente ficam visíveis a qualquer pessoa.']);
     expect(montar({ permissaoDeIssues: 'nao-cria', repositorioPublico: true, ativo: false }).avisos).toEqual([]);

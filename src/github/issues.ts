@@ -18,7 +18,8 @@ export class ErroDeIssue extends Error {
   }
 }
 
-export type PermissaoDeIssues = 'cria' | 'nao-cria' | 'desconhecida';
+/** `desligadas`: as issues, no repositório. `recusada`: a chave, para tudo. */
+export type PermissaoDeIssues = 'cria' | 'nao-cria' | 'desligadas' | 'recusada' | 'desconhecida';
 /** O texto alternativo de uma imagem anexada. */
 export type NomeDaImagem = 'Antes' | 'Depois';
 
@@ -35,17 +36,18 @@ const FOLGA_DO_RELOGIO_MS = 10 * 60_000; // entre o da plataforma e o do GitHub
 const POR_PAGINA = 100;
 const MAXIMO_DE_PAGINAS = 50;
 const REPOSITORIO = /^https:\/\/github\.com\/([A-Za-z0-9][\w-]*)\/([\w.-]+?)(?:\.git)?$/i;
-const TENTA_DE_NOVO = 'A plataforma tenta de novo.';
+export const TENTA_DE_NOVO = 'A plataforma tenta de novo.';
 
 const dependeDeAlguem = (mensagem: string) => new ErroDeIssue(mensagem, 'depende-de-alguem');
-const REPOSITORIO_MUDOU = 'O repositório mudou de endereço no GitHub. Atualize o endereço no cadastro do projeto.';
+const REPOSITORIO_MUDOU = 'O repositório mudou de endereço no GitHub. Atualize o endereço no cadastro do projeto. '
+  + 'Os pontos já enviados das salas abertas com o endereço antigo não irão ao endereço novo.';
 const MOTIVOS: Record<number, string> = {
   301: REPOSITORIO_MUDOU, 302: REPOSITORIO_MUDOU, 307: REPOSITORIO_MUDOU, 308: REPOSITORIO_MUDOU,
   401: 'O GitHub não aceita a chave do projeto: ela venceu ou foi revogada. Cadastre outra no projeto.',
   403: 'A chave do projeto não pode criar issues. Dê à chave a permissão Issues: Read and write. '
-    + 'Se ela já tem, o repositório pode estar arquivado: desarquive-o no GitHub.',
+    + 'Se ela já tem, o repositório pode estar arquivado: desarquive-o no GitHub. Depois, salve o projeto de novo.',
   404: 'O GitHub não encontrou o repositório, ou a chave não tem acesso a ele. Confira o endereço e a chave no cadastro do projeto.',
-  410: 'As issues estão desligadas no repositório. Ligue-as nas configurações dele, no GitHub.',
+  410: 'As issues estão desligadas no repositório. Ligue-as nas configurações dele, no GitHub. Depois, salve o projeto de novo.',
   422: 'O GitHub recusou o conteúdo da issue. Tire o ponto da fila e peça que ele seja enviado de novo com outro texto.',
 };
 const ISSUE_SUMIU = 'A issue mudou de lugar ou foi apagada, ou a chave não tem mais acesso a ela. Confira o endereço e a chave no cadastro do projeto.';
@@ -67,10 +69,12 @@ export async function conferirIssues(repositorio: string, chave: string): Promis
     lerRepositorio(repositorio, chave).catch(() => ({} as Record<string, unknown>)),
   ]);
   return {
-    permissao: dados.has_issues === false ? 'nao-cria' : permissao,
+    permissao: dados.has_issues === false ? 'desligadas' : permissao,
     ...(typeof dados.private === 'boolean' && { publico: !dados.private }),
   };
 }
+
+const SEM_CRIAR: Record<number, PermissaoDeIssues> = { 401: 'recusada', 403: 'nao-cria', 404: 'nao-cria', 410: 'desligadas' };
 
 async function conferirPermissao(repositorio: string, chave: string): Promise<PermissaoDeIssues> {
   // Sem título, o GitHub recusa a issue, mas antes confere a permissão.
@@ -79,7 +83,7 @@ async function conferirPermissao(repositorio: string, chave: string): Promise<Pe
   await descartar(resposta);
   if (espera !== undefined) return 'desconhecida';
   if ([201, 422].includes(resposta.status)) return 'cria';
-  return [403, 404].includes(resposta.status) ? 'nao-cria' : 'desconhecida';
+  return SEM_CRIAR[resposta.status] ?? 'desconhecida';
 }
 
 async function lerRepositorio(repositorio: string, chave: string): Promise<Record<string, unknown>> {
