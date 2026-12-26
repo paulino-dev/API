@@ -9,7 +9,7 @@ import { montarAmbienteDoAgente } from '../salas/agente.js';
 import type { CodigoObtido } from '../salas/codigo.js';
 import { MARCA_DA_PROVA, nomeDaProva, resumirFalha } from '../salas/configuracao-da-sala.js';
 import { GerenteIncus, type DependenciasDoGerente } from '../salas/gerente-incus.js';
-import { CHAVE_DA_IMAGEM, construirImagemBase, nomeDaImagem } from '../salas/imagem-base.js';
+import { CHAVE_DA_IMAGEM, construirImagemBase, nomeDaImagem, novaVersao } from '../salas/imagem-base.js';
 import type { ClienteIncus } from '../salas/incus.js';
 import { ocultarSegredos } from '../seguranca/ocultar.js';
 import type { Pagina, ServicoDaProva } from './cliente-da-prova.js';
@@ -41,8 +41,8 @@ const PRAZO_DAS_PAGINAS_MS = 5 * 60_000; // de cada página
 const PRAZO_DO_TEXTO_MS = 3 * 60_000; // da mudança publicada até ela aparecer, ou sumir
 const LEITURAS_INCOMPLETAS = 3; // depois, a página é das que nunca param de buscar
 const GIB = 2 ** 30;
-const TAMANHO_DA_COPIA = 10 * GIB; // com folga: o disco da sala tem 20 GiB, e a maior parte fica vazia
-const COPIAS_DA_PROVA = 3; // a candidata, o snapshot dela e a VM de prova
+const ESPACO_DA_PROVA = 10 * GIB; // com folga: o disco da sala tem 20 GiB, e a maior parte fica vazia
+const COPIAS_INTEIRAS = 3; // a candidata, o snapshot dela e a VM de prova. No ZFS, só a primeira ocupa de verdade
 const LIMITE_DO_TEXTO = 500;
 const LIMITE_DO_ARQUIVO = 500;
 const LIMITE_DA_PAGINA = 2000;
@@ -58,6 +58,7 @@ export async function provar(
 ): Promise<ResultadoDaProva> {
   const { aoAvancar = () => {}, prazos = {} } = d;
   const id = randomBytes(4).toString('hex');
+  const versao = novaVersao();
   const temposMs: Record<string, number> = {};
   let etapa = 'receita';
   let senhas: string[] = [];
@@ -74,8 +75,8 @@ export async function provar(
     return feito;
   }
 
-  const apagar = (nome: string, marca: string) =>
-    removerInsistindo(d.incus, nome, marca, { prazoMs: prazos.remocaoMs, intervaloMs: prazos.intervaloMs }).catch((erro: unknown) => {
+  const apagar = (nome: string, marca: string, valor?: string) =>
+    removerInsistindo(d.incus, nome, marca, { valor, prazoMs: prazos.remocaoMs, intervaloMs: prazos.intervaloMs }).catch((erro: unknown) => {
       console.error('A VM %s não pôde ser apagada, e sai no próximo preparo ou na próxima subida: %s', nome, resumirFalha(erro));
     });
 
@@ -86,10 +87,10 @@ export async function provar(
     segredos = await d.segredosDeTeste(projeto.id);
     await d.conferirReceita?.(projeto.id, receita);
 
-    const versao = await medir('imagem', async () => {
+    await medir('imagem', async () => {
       await conferirEspaco(d.incus);
       criou = true;
-      return construirImagemBase(d.incus, projeto.id, receita, () => d.obterCodigo(projeto), d.empacotarAgente, aoAvancar, segredos, senhas, desistir);
+      return construirImagemBase(d.incus, projeto.id, receita, () => d.obterCodigo(projeto), d.empacotarAgente, aoAvancar, segredos, senhas, desistir, versao);
     });
 
     const token = randomBytes(32).toString('hex');
@@ -102,7 +103,8 @@ export async function provar(
     return { passou: true, versao, temposMs };
   } catch (erro) {
     await removerProva();
-    if (criou) await apagar(nomeDaImagem('nova', projeto.id), CHAVE_DA_IMAGEM);
+    // Só a desta prova: se a reserva do projeto se perdeu, a que está lá pode ser de outra preparação.
+    if (criou) await apagar(nomeDaImagem('nova', projeto.id), CHAVE_DA_IMAGEM, versao);
     if (desistir.aborted) return { passou: false, etapa, motivo: INTERROMPIDA };
     const mensagem = erro instanceof Error ? erro.message : String(erro);
     return { passou: false, etapa, motivo: resumirFalha(ocultarSegredos(mensagem, protegidos(segredos), senhas)) };
@@ -122,11 +124,15 @@ export async function provar(
 }
 
 async function conferirEspaco(incus: ClienteIncus): Promise<void> {
-  const espaco = await incus.espaco().catch((erro: unknown) => {
-    console.warn('Aviso: não foi possível conferir o espaço em disco das salas. %s', resumirFalha(erro));
-  });
-  if (!espaco) return;
-  const preciso = TAMANHO_DA_COPIA * (espaco.copiaInteira ? COPIAS_DA_PROVA : 1);
+  const avisar = (motivo: string) => console.warn('Aviso: não foi possível conferir o espaço em disco das salas. %s', motivo);
+  let espaco: Awaited<ReturnType<ClienteIncus['espaco']>>;
+  try {
+    espaco = await incus.espaco();
+  } catch (erro) {
+    return avisar(resumirFalha(erro));
+  }
+  if (!espaco) return avisar('O Incus não disse qual é o armazenamento, ou o tamanho dele.');
+  const preciso = ESPACO_DA_PROVA * (espaco.copiaInteira ? COPIAS_INTEIRAS : 1);
   if (espaco.livreEmBytes >= preciso) return;
   throw new Error(
     `Falta espaço em disco para preparar o projeto: são precisos ${preciso / GIB} GiB livres no armazenamento das salas, ` +
@@ -236,7 +242,7 @@ async function conferirAplicacao(
     aoAvancar('desfazendo a mudança de teste');
     const { situacao } = await servico.desfazer();
     if (situacao !== 'desfeita') throw new Error(`A mudança de teste não pôde ser desfeita (${situacao}).`);
-    const voltou = reconhecerAnterior(antes, publicada, troca.de);
+    const voltou = reconhecerAnterior(antes, publicada, mudanca);
     await insistir(textoMs, async () => {
       const { texto } = await ler();
       if (contem(texto, para)) throw new Error(`O texto novo "${para}" continua em ${pagina} depois de desfeito.`);
@@ -252,8 +258,9 @@ async function conferirAplicacao(
  * Sem o texto novo, a página pode ser só "Carregando…" ou a tela de login. Vale como a de antes a que mostra de novo `de` ou,
  * se ele não é visível, alguma linha que a publicação tirou. Se ela só acrescentou, todas as de antes.
  */
-function reconhecerAnterior(antes: string, publicada: string, de: string): (texto: string) => boolean {
-  if (contem(antes, de) && !contem(publicada, de)) return (texto) => contem(texto, de);
+function reconhecerAnterior(antes: string, publicada: string, { de, para }: MudancaDeTeste): (texto: string) => boolean {
+  // Se `para` contém `de`, ele continua à vista na publicada; quem chama já conferiu que `para` sumiu.
+  if (contem(antes, de) && (!contem(publicada, de) || contem(para, de))) return (texto) => contem(texto, de);
   const linhasDe = (texto: string) => new Set(texto.split('\n').map(comparavel).filter(Boolean));
   const ficaram = linhasDe(publicada);
   const tiradas = [...linhasDe(antes)].filter((linha) => !ficaram.has(linha));

@@ -176,6 +176,8 @@ export function projetoDaImagemPronta({ nome, status, config }: InstanciaIncus):
   return papel && papel !== 'nova' && status === 'Stopped' && config ? projetoId : undefined;
 }
 
+export const novaVersao = () => randomBytes(8).toString('hex');
+
 /** Constrói a candidata, que não muda nada para as salas até a troca. Devolve a versão dela. Quem desiste a remove. */
 export async function construirImagemBase(
   cliente: ClienteIncus,
@@ -187,10 +189,10 @@ export async function construirImagemBase(
   segredos: Record<string, string> = {}, // os de teste, para o aquecimento
   senhas: string[] = [], // as de demonstração, também para ele
   desistir: AbortSignal = new AbortController().signal,
+  versao = novaVersao(),
 ): Promise<string> {
   const incus = cliente.ateDesistir(desistir);
   const nome = nomeDaImagem('nova', projetoId);
-  const versao = randomBytes(8).toString('hex');
 
   const sobra = (await incus.listar()).find((instancia) => instancia.nome === nome);
   if (sobra) {

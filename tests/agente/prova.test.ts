@@ -89,11 +89,11 @@ it('recusa pedidos fora do formato', async () => {
 });
 
 it('o resultado da publicação que não deu certo vai sem segredos e limitado', async () => {
-  publicador.publicar.mockResolvedValue({ situacao: 'nao-subiu', registro: `segredo-x ${'l'.repeat(20_000)}`, voltou: true });
+  publicador.publicar.mockResolvedValue({ situacao: 'nao-subiu', registro: `segredo-x ${'l'.repeat(20_000)}\n${'l'.repeat(7500)}`, voltou: true });
   const { dados } = await pedir('publicar', mudanca);
   expect(dados).toMatchObject({ situacao: 'nao-subiu', voltou: true });
   expect(dados.registro.length).toBeLessThanOrEqual(8000);
-  expect(dados.registro).toContain('l'.repeat(7000));
+  expect(dados.registro).toBe('l'.repeat(7500));
   publicador.publicar.mockRejectedValue(new Error('git com segredo-x'));
   writeFileSync(join(rascunho, 'tela.txt'), 'Bem-vindo');
   expect(await pedir('publicar', mudanca)).toEqual({ status: 422, dados: { erro: 'git com ***' } });
@@ -101,13 +101,21 @@ it('o resultado da publicação que não deu certo vai sem segredos e limitado',
 
 it('o corte não deixa o fim de uma senha de demonstração, que a plataforma não reconheceria', async () => {
   const senha = 'senha com espaço-de-mentira';
-  for (const [antes, depois] of [['', `\n${'l'.repeat(7990)}`], ['', 'l'.repeat(7990)], ['a\n', ` x\n${'l\n'.repeat(3990)}`]] as const) {
+  const casos = [['', `\n${'l'.repeat(7990)}`], ['a\n', ` x\n${'l\n'.repeat(3990)}`],
+    // Em qualquer ponto da linha cortada, também a 500 caracteres do corte.
+    ...Array.from({ length: 40 }, (_, i) => ['x'.repeat(9000), `${'x'.repeat(480 + i)}\n${'l'.repeat(7480 - i)}`])] as const;
+  for (const [antes, depois] of casos) {
     publicador.publicar.mockResolvedValue({ situacao: 'nao-compila', erros: antes + senha + depois });
     writeFileSync(join(rascunho, 'tela.txt'), 'Bem-vindo');
     const { erros } = (await pedir('publicar', mudanca)).dados;
     expect(erros).toMatch(/^l+/);
     expect(erros).not.toContain('mentira');
   }
+});
+
+it('uma linha só, maior que o limite, não é mostrada pela metade', async () => {
+  publicador.publicar.mockResolvedValue({ situacao: 'nao-compila', erros: `${'x'.repeat(600)}senha-inventada-9${'l'.repeat(7490)}` });
+  expect((await pedir('publicar', mudanca)).dados.erros).toBe('(A saída é uma linha só, grande demais para mostrar.)');
 });
 
 it('desfaz', async () => {

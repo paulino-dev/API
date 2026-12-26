@@ -113,7 +113,7 @@ A palavra do agente não basta. **[proposta]** A plataforma, sem agente:
 
 Uma página que falha é lida de novo, por até 5 minutos, e por até 3 depois de publicar ou desfazer: o servidor de desenvolvimento compila cada uma no primeiro acesso, e o disco da máquina pode estar ocupado. Quando o prazo acaba, vale o último problema visto.
 
-Se passar, a imagem e a receita novas substituem as antigas de uma vez: a imagem em uso sai do nome dela, o banco recebe a receita e a versão da imagem nova numa transação só, e a nova entra no nome. Nessa ordem, a imagem que as salas copiam é sempre a da receita do banco e, se a plataforma cair no meio, o banco diz qual das duas vale. Só entra em uso a imagem com a versão que passou na prova, e a que sai precisa ser reconhecida como da plataforma. Se falhar, o motivo volta ao agente, que corrige a receita. São no máximo 3 provas por preparo.
+Se passar, a imagem e a receita novas substituem as antigas de uma vez: a imagem em uso sai do nome dela, o banco recebe a receita e a versão da imagem nova numa transação só, e a nova entra no nome. Nessa ordem, a imagem que as salas copiam é sempre a da receita do banco e, se a plataforma cair no meio, o banco diz qual das duas vale. Só entra em uso a imagem com a versão que passou na prova, e a que sai precisa ser reconhecida como da plataforma. As salas que vieram da antiga continuam funcionando: no ZFS elas são clones, e o disco de que dependem fica guardado até a última ser encerrada. Se falhar, o motivo volta ao agente, que corrige a receita. São no máximo 3 provas por preparo.
 
 ### 5.5 Quando ele não consegue sozinho
 

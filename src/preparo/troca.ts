@@ -32,6 +32,9 @@ const travaDoPreparo = (projetoId: string) => `preparo:${projetoId}`; // de quem
  * Quem diz qual imagem vale é a versão gravada no banco, na mesma transação da receita. A ordem é: a em uso sai do nome dela,
  * o banco muda, e a candidata entra no nome. Assim, a imagem que está no nome é sempre a da receita do banco e, se tudo parar
  * no meio, ela falta, e `acertar` sabe qual das duas pôr lá.
+ *
+ * No ZFS, as salas são clones do snapshot da imagem. Apagar a que saiu do uso não as afeta: o Incus só a tira da lista, e guarda o
+ * disco dela enquanto houver sala que dependa dele.
  */
 export class Trocas {
   private readonly vezes = new Map<string, () => Promise<void>>(); // lança se a reserva do projeto se perdeu

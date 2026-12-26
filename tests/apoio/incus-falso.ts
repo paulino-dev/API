@@ -97,6 +97,6 @@ export function incusFalso(interceptar: (argumentos: string[]) => Resposta | Pro
     return resultado;
   };
   const falso = { cliente: new ClienteIncus(executor, gravador), instancias, chamadas, enviados, patch: 'diff --git a/x b/x\n',
-    armazenamento: { driver: 'dir', total: 1000 * 2 ** 30, usado: 0 } };
+    armazenamento: { driver: 'zfs', total: 1000 * 2 ** 30, usado: 0 } };
   return falso;
 }

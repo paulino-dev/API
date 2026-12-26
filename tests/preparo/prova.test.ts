@@ -199,6 +199,18 @@ describe('o desfazer precisa mostrar a página de antes', () => {
     await reprovar('desfazer', /não voltou a mostrar/, { mudanca: semTexto });
   });
 
+  it('quando o texto novo contém "de", basta "de" à vista, mesmo com um relógio na mesma linha', async () => {
+    const maior = { ...mudanca, de: 'Bem-vindo', para: 'Bem-vindo à prova' };
+    servico.texto = 'Bem-vindo 12:01';
+    servico.aoPublicar = () => (servico.publicado = 'Bem-vindo à prova 12:02', { situacao: 'publicada' });
+    servico.aoDesfazer = () => { servico.publicado = undefined; servico.texto = 'Bem-vindo 12:03'; return { situacao: 'desfeita' }; };
+    expect(await fazer({ mudanca: maior })).toMatchObject({ passou: true });
+    incus.instancias.delete('api-nova-x');
+    servico.texto = 'Bem-vindo 12:01';
+    desfazerPara(...outras({ texto: 'Carregando…' }));
+    await reprovar('desfazer', /não voltou a mostrar/, { mudanca: maior });
+  });
+
   it('quando a mudança só acrescentou, a página inteira de antes precisa estar lá', async () => {
     servico.texto = 'Menu\nTabela';
     servico.aoPublicar = () => (servico.publicado = 'Menu\nOlá, mundo\nTabela', { situacao: 'publicada' });
@@ -214,19 +226,24 @@ describe('o desfazer precisa mostrar a página de antes', () => {
 describe('o espaço em disco', () => {
   const GIB = 2 ** 30;
   it('sem o das cópias que a prova faz, para antes de criar qualquer VM', async () => {
-    incus.armazenamento.usado = 971 * GIB;
-    await reprovar('imagem', /são precisos 30 GiB livres.*há 29 GiB/);
+    incus.armazenamento.usado = 991 * GIB;
+    await reprovar('imagem', /são precisos 10 GiB livres.*há 9 GiB/);
     expect(incus.chamadas.every(([operacao]) => operacao === 'query')).toBe(true);
   });
 
-  it('pede menos quando as cópias dividem o que têm em comum', async () => {
-    incus.armazenamento = { driver: 'zfs', total: 150 * GIB, usado: 135 * GIB };
-    expect(await fazer()).toMatchObject({ passou: true });
+  it('pede o de cada cópia quando o armazenamento as faz inteiras', async () => {
+    incus.armazenamento = { driver: 'dir', total: 1000 * GIB, usado: 971 * GIB };
+    await reprovar('imagem', /são precisos 30 GiB livres.*há 29 GiB/);
   });
 
-  it('se o Incus não disser quanto há, segue', async () => {
-    interceptar = (argumentos) => (argumentos[1]?.endsWith('/resources') ? falha('não autorizado') : undefined);
+  it.each<[string, string, Resultado]>([
+    ['falha', '/resources', falha('não autorizado')], ['sem o total', '/resources', { codigo: 0, saida: '{}', erro: '' }],
+    ['perfil sem armazenamento', '/profiles/api-sala', { codigo: 0, saida: '{}', erro: '' }],
+  ])('se o Incus não disser quanto há, avisa e segue: %s', async (_qual, caminho, resposta) => {
+    const avisos = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    interceptar = (argumentos) => (argumentos[1]?.endsWith(caminho) ? resposta : undefined);
     expect(await fazer()).toMatchObject({ passou: true });
+    expect(avisos).toHaveBeenCalledWith(expect.stringContaining('não foi possível conferir o espaço'), expect.any(String));
   });
 });
 
@@ -338,6 +355,24 @@ it('não apaga uma VM com o nome da candidata que não seja da plataforma', asyn
   incus.instancias.set('api-nova-x', { status: 'Running', config: {} });
   expect(await fazer()).toMatchObject({ passou: false, etapa: 'imagem', motivo: expect.stringContaining('não foi criada pela plataforma') });
   expect(incus.instancias.has('api-nova-x')).toBe(true);
+});
+
+it('não apaga a candidata que outra preparação construiu depois de esta perder a reserva', async () => {
+  servico.logins[0] = { status: 500 };
+  const entrar = servico.entrar.bind(servico);
+  servico.entrar = async (usuario) => {
+    incus.instancias.set('api-nova-x', { status: 'Running', config: { 'user.api.imagem': 'de-outra' } });
+    return entrar(usuario);
+  };
+  expect(await fazer()).toMatchObject({ passou: false, etapa: 'paginas' });
+  expect(incus.instancias.get('api-nova-x')?.config).toEqual({ 'user.api.imagem': 'de-outra' });
+  expect(provas()).toEqual([]);
+});
+
+it('a candidata que sobrou de uma prova anterior sai antes de construir a nova', async () => {
+  incus.instancias.set('api-nova-x', { status: 'Stopped', config: { 'user.api.imagem': 'antiga' } });
+  servico.logins[0] = { status: 500 };
+  await reprovar('paginas', /respondeu 500/);
 });
 
 it('insiste na remoção que o Incus recusa', async () => {

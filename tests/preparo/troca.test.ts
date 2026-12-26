@@ -166,8 +166,11 @@ describe('trocar', () => {
     incus = incusFalso(([operacao]) => (operacao === 'delete' ? { codigo: 1, saida: '', erro: 'ocupada' } : undefined));
     por('api-base-x', { 'user.api.imagem': 'v1' });
     por('api-nova-x', { 'user.api.imagem': 'v2' });
+    por('sala-x-0a1b2c3d', { 'user.api.projeto': 'x', 'user.api.imagem': 'v1' }, 'Frozen');
+    const sala = structuredClone(incus.instancias.get('sala-x-0a1b2c3d'));
     await processo().trocas.trocar('x', NOVA, 'v2');
-    expect([versaoDe('api-base-x'), nomes()]).toEqual(['v2', ['api-base-x', 'api-velha-x']]);
+    expect([versaoDe('api-base-x'), nomes(), banco]).toEqual(['v2', ['api-base-x', 'api-velha-x'], { receita: NOVA, imagem: 'v2' }]);
+    expect(incus.instancias.get('sala-x-0a1b2c3d')).toEqual(sala);
     const instancias = [...incus.instancias];
     incus = incusFalso();
     for (const [nome, instancia] of instancias) incus.instancias.set(nome, instancia);
