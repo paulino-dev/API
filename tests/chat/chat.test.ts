@@ -125,26 +125,28 @@ describe('Chat', () => {
     const lista = { lista: [], proximo: 3 };
     const passos: string[] = [];
     const pontos = {
-      buscarAgora: vi.fn(async (id: string, prazoMs: number) => void passos.push(`buscou ${id} ${prazoMs}`)),
+      buscarAgora: vi.fn(async (id: string, prazoMs: number) => (passos.push(`buscou ${id} ${prazoMs}`), true)),
       paraAgente: async (id: string) => (passos.push(`leu ${id}`), lista),
     };
     const { chat } = novoChat(undefined, 0, undefined, undefined, undefined, { pontos });
     expect(await chat.pedir(sala, servico.endereco, 'oi', 'Bia')).toBe('aceito');
     expect(passos).toEqual([`buscou ${sala.id} 5000`, `leu ${sala.id}`]);
     expect(conversa.extras).toEqual([{ pontos: lista, autor: 'Bia' }]);
-    pontos.buscarAgora.mockRejectedValueOnce(new Error('caiu'));
+    // Sem saber o que falta, a lista faria o agente esquecer o que registrou: ele fica com a que tem.
+    pontos.buscarAgora.mockRejectedValueOnce(new Error('caiu')).mockResolvedValueOnce(false);
+    expect(await chat.pedir(sala, servico.endereco, 'e mais', 'Bia')).toBe('aceito');
     expect(await chat.pedir(sala, servico.endereco, 'e mais')).toBe('aceito');
-    expect(conversa.extras[1]).toEqual({ pontos: lista });
+    expect(conversa.extras.slice(1)).toEqual([{ autor: 'Bia' }, {}]);
   });
 
   it('a sala pausada ou encerrada enquanto os pontos vinham não recebe o pedido', async () => {
-    const porta = Promise.withResolvers<void>();
+    const porta = Promise.withResolvers<boolean>();
     const buscarAgora = vi.fn(() => porta.promise);
     const { chat } = novoChat(undefined, 0, undefined, undefined, undefined, { pontos: { buscarAgora, paraAgente: async () => ({ lista: [], proximo: 1 }) } });
     const resposta = chat.pedir(sala, servico.endereco, 'oi');
     await vi.waitFor(() => expect(buscarAgora).toHaveBeenCalled());
     chat.pausar(sala.id);
-    porta.resolve();
+    porta.resolve(true);
     expect(await resposta).toBe('indisponivel');
     expect(conversa.pedidos).toEqual([]);
   });

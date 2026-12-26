@@ -1,10 +1,10 @@
 import { LIMITES_DOS_PONTOS as LIMITES } from '../../agente/src/pontos.ts';
-import type { OperacaoDePonto, PontoParaAgente, PontosDoPedido, SituacaoDoPonto, TelaDaMudanca } from '../../agente/src/protocolo.ts';
+import type { OperacaoDePonto, PontoParaAgente, PontosDoPedido, SituacaoDoPonto } from '../../agente/src/protocolo.ts';
 import type { Banco } from '../banco/banco.js';
 import { emLinhas, emUmaLinha, eNumero } from '../conhecimento/filtro.js';
 import { eObjeto } from '../json.js';
 import type { Projetos } from '../projetos/projetos.js';
-import { eNumeroDaSala, motivoDaRecusa, problemaDaDescricao, problemaDoTitulo } from './filtro.js';
+import { eNumeroDaSala, limparMudanca, motivoDaRecusa, problemaDaDescricao, problemaDoTitulo, type MudancaLimpa, type TelaGuardada } from './filtro.js';
 
 export interface PontoNaTela {
   numero: number;
@@ -20,7 +20,7 @@ export interface PontoNaTela {
   antes?: ImagemDaTela;
   depois?: ImagemDaTela;
 }
-export interface ImagemDaTela { mudanca: number; tela: number } // `tela`: a posição dela na mudança
+export interface ImagemDaTela { mudanca: number; tela: number } // `tela`: a posição dela na mudança, como na VM
 export interface ListaDePontos { revisao: number; pontos: PontoNaTela[]; foraDaLista: { mudanca: number; resumo: string }[] }
 
 /** A mensagem pode ir para a tela. */
@@ -30,6 +30,7 @@ export class ErroDePonto extends Error {
   }
 }
 
+interface Motivo { n: number; motivo: string } // sem o conteúdo
 type EstadoDoPonto = SituacaoDoPonto | 'criando' | 'removido';
 interface Linha {
   numero: number;
@@ -44,7 +45,7 @@ interface Linha {
   estado: Exclude<EstadoDoPonto, 'removido'>;
   enviado_em: Date | null;
 }
-interface Mudanca { numero: number; resumo: string; pedido: string; pedido_de: string | null; telas: TelaDaMudanca[]; desfeita: boolean }
+interface Mudanca { numero: number; resumo: string; pedido: string; pedido_de: string | null; telas: TelaGuardada[]; desfeita: boolean }
 interface Sala { projetoId: string; donoId: string; ultima: number; revisao: number }
 
 const VOLTAR_A_RASCUNHO = `estado = 'rascunho', enviado_por = NULL, enviado_em = NULL, atraso = NULL, tentativas = 0`;
@@ -62,9 +63,10 @@ export class Pontos {
 
   /**
    * Aplica as que ainda não chegaram desta sala. A que não serve não impede as outras, e também não volta. Só lança se a sala não
-   * existir ou o banco falhar: nesse caso, nada mudou, e a entrega pode ser repetida.
+   * existir ou o banco falhar: nesse caso, nada mudou, e a entrega pode ser repetida. `incompletas`: as mudanças que entraram sem
+   * uma parte.
    */
-  async receber(salaId: string, operacoes: OperacaoDePonto[]): Promise<{ recusadas: { n: number; motivo: string }[] }> {
+  async receber(salaId: string, operacoes: OperacaoDePonto[]): Promise<{ recusadas: Motivo[]; incompletas: Motivo[] }> {
     const numeroDe = (operacao: unknown) => (eObjeto(operacao) && eNumero(operacao.n) ? operacao.n : 0);
     const naOrdem = [...operacoes].sort((a, b) => numeroDe(a) - numeroDe(b));
     return this.banco.transacao(async (banco) => {
@@ -72,11 +74,17 @@ export class Pontos {
       const { segredos } = await this.projetos.comSegredos(sala.projetoId, banco);
       let { ultima } = sala;
       let mudou = false;
-      const recusadas: { n: number; motivo: string }[] = [];
+      const recusadas: Motivo[] = [];
+      const incompletas: Motivo[] = [];
       for (const operacao of naOrdem) {
         const n = numeroDe(operacao);
         if (n > 0 && n <= ultima) continue;
-        const motivo = motivoDaRecusa(operacao, segredos) ?? (await aplicar(banco, salaId, operacao));
+        let motivo = motivoDaRecusa(operacao, segredos);
+        if (!motivo && operacao.tipo === 'mudanca') {
+          const limpa = limparMudanca(operacao, segredos);
+          motivo = await gravarMudanca(banco, salaId, operacao, limpa);
+          if (!motivo) incompletas.push(...limpa.motivos.map((parte) => ({ n, motivo: parte })));
+        } else if (!motivo) motivo = await aplicar(banco, salaId, operacao as Exclude<OperacaoDePonto, { tipo: 'mudanca' }>);
         if (motivo) recusadas.push({ n, motivo });
         else mudou = true;
         ultima = Math.max(ultima, n);
@@ -86,7 +94,7 @@ export class Pontos {
           'UPDATE salas SET ultima_operacao = $2, revisao_dos_pontos = revisao_dos_pontos + $3::int WHERE id = $1', [salaId, ultima, mudou ? 1 : 0],
         );
       }
-      return { recusadas };
+      return { recusadas, incompletas };
     });
   }
 
@@ -118,9 +126,11 @@ export class Pontos {
       ) : [];
       if (!achada) throw new ErroDePonto('Esta mudança não está mais fora da lista.', 404);
       if (await estaCheia(banco, salaId)) throw new ErroDePonto(LISTA_CHEIA, 409);
-      await inserir(banco, salaId, await proximoNumero(banco, salaId), {
+      const numero = await proximoNumero(banco, salaId);
+      if (!eNumeroDaSala(numero)) throw new ErroDePonto('Não cabem mais pontos nesta sala. Fale com a equipe.', 409);
+      await inserir(banco, salaId, numero, {
         titulo: cortar(achada.resumo, LIMITES.titulo), descricao: achada.resumo, frase: cortar(achada.pedido, LIMITES.frase),
-        frase_de: achada.pedido_de, mudancas: [mudanca], tela: achada.telas[0]?.caminho ?? null,
+        frase_de: achada.pedido ? achada.pedido_de : null, mudancas: [mudanca], tela: achada.telas[0]?.caminho ?? null,
       });
     });
   }
@@ -181,14 +191,20 @@ export class Pontos {
     return new Map(linhas.map(({ salaId, total }) => [salaId, total]));
   }
 
-  /** De onde a busca continua, e o que já se tem das mudanças; `undefined` se a sala não existe. */
-  async recebidas(salaId: string): Promise<{ ultima: number; mudancas: number[]; comImagem: number } | undefined> {
-    const [sala] = await this.banco.consultar<{ ultima: number; mudancas: number[]; comImagem: number }>(
-      `SELECT ultima_operacao AS ultima, ARRAY(SELECT numero FROM mudancas WHERE sala_id = salas.id) AS mudancas,
-         (SELECT count(*)::int FROM mudancas WHERE sala_id = salas.id AND telas @? '$[*] ? (@.antes == true || @.depois == true)') AS "comImagem"
+  /** De onde a busca continua, e as mudanças que já se tem; `undefined` se a sala não existe. */
+  async recebidas(salaId: string): Promise<{ ultima: number; mudancas: number[] } | undefined> {
+    const [sala] = await this.banco.consultar<{ ultima: number; mudancas: number[] }>(
+      `SELECT ultima_operacao AS ultima, ARRAY(SELECT numero FROM mudancas WHERE sala_id = salas.id) AS mudancas
        FROM salas WHERE id = $1`, [salaId],
     );
     return sala;
+  }
+
+  /** O que não pode aparecer no que vem da sala. Nunca em resposta ou log. */
+  async segredosDa(salaId: string): Promise<string[]> {
+    const [sala] = await this.banco.consultar<{ projetoId: string }>('SELECT projeto_id AS "projetoId" FROM salas WHERE id = $1', [salaId]);
+    if (!sala) throw salaNaoEncontrada();
+    return (await this.projetos.comSegredos(sala.projetoId)).segredos;
   }
 
   private ler(salaId: string): Promise<Linha[]> {
@@ -216,19 +232,22 @@ async function travar(banco: Banco, salaId: string): Promise<Sala> {
   return sala;
 }
 
+/** Devolve o motivo se o número já for de outra. */
+async function gravarMudanca(
+  banco: Banco, salaId: string, { numero, commit }: { numero: number; commit: string }, { resumo, pedido, pedidoDe, telas }: MudancaLimpa,
+): Promise<string | undefined> {
+  const gravadas = await banco.consultar(
+    `INSERT INTO mudancas (sala_id, numero, commit, resumo, pedido, pedido_de, telas) VALUES ($1, $2, $3, $4, $5, $6, $7)
+     ON CONFLICT (sala_id, numero) DO NOTHING RETURNING numero`,
+    [salaId, numero, commit, emUmaLinha(resumo), emLinhas(pedido), pedidoDe === undefined ? null : emUmaLinha(pedidoDe),
+      JSON.stringify(telas.map((tela) => ({ ...tela, caminho: emUmaLinha(tela.caminho) })))],
+  );
+  return gravadas.length > 0 ? undefined : 'O número da mudança já foi usado.';
+}
+
 /** A operação já foi conferida. Devolve o motivo se ela não couber na lista como está. */
-async function aplicar(banco: Banco, salaId: string, operacao: OperacaoDePonto): Promise<string | undefined> {
+async function aplicar(banco: Banco, salaId: string, operacao: Exclude<OperacaoDePonto, { tipo: 'mudanca' }>): Promise<string | undefined> {
   switch (operacao.tipo) {
-    case 'mudanca': {
-      const { numero, commit, resumo, pedido, pedidoDe, telas } = operacao;
-      const limpas = telas.map(({ caminho, largura, antes, depois }) => ({ caminho: emUmaLinha(caminho), largura, antes, depois }));
-      const gravadas = await banco.consultar(
-        `INSERT INTO mudancas (sala_id, numero, commit, resumo, pedido, pedido_de, telas) VALUES ($1, $2, $3, $4, $5, $6, $7)
-         ON CONFLICT (sala_id, numero) DO NOTHING RETURNING numero`,
-        [salaId, numero, commit, emUmaLinha(resumo), emLinhas(pedido), pedidoDe === undefined ? null : emUmaLinha(pedidoDe), JSON.stringify(limpas)],
-      );
-      return gravadas.length > 0 ? undefined : 'O número da mudança já foi usado.';
-    }
     case 'desfeita': return desfazer(banco, salaId, operacao.commit);
     case 'registrar': {
       if (await estaCheia(banco, salaId)) return LISTA_CHEIA;
@@ -344,7 +363,7 @@ function paraTela(linha: Linha, mudancas: Mudanca[]): PontoNaTela {
  * captura falhou: o "antes" de outra já mostraria parte do que mudou.
  */
 function imagensDe(tela: string | null, mudancas: Mudanca[]): Pick<PontoNaTela, 'antes' | 'depois'> {
-  const todas = mudancas.flatMap(({ numero, telas }) => telas.map((item, i) => ({ ...item, onde: { mudanca: numero, tela: i } })))
+  const todas = mudancas.flatMap(({ numero, telas }) => telas.map((item) => ({ ...item, onde: { mudanca: numero, tela: item.posicao } })))
     .filter(({ caminho, antes, depois }) => (tela === null || caminho === tela) && (antes || depois));
   const primeira = todas[0];
   if (!primeira) return {};

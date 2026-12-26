@@ -96,11 +96,14 @@ export class Chat {
     return resposta;
   }
 
-  /** A lista toma o lugar da que o agente tem: sem trazer antes o que falta, ele esqueceria o ponto que acabou de registrar. */
+  /**
+   * A lista toma o lugar da que o agente tem. Sem ter trazido o que faltava, ela o faria esquecer o ponto que acabou de registrar,
+   * e registrá-lo de novo: nesse caso não vai nenhuma, e ele fica com a dele.
+   */
   private async pontosParaPedido(salaId: string): Promise<PontosDoPedido | undefined> {
     const { pontos } = this.d;
-    await pontos?.buscarAgora(salaId, PRAZO_DOS_PONTOS_MS).catch(() => {}); // já está no log, e o pedido vale mais
-    return pontos?.paraAgente(salaId);
+    const emDia = await pontos?.buscarAgora(salaId, PRAZO_DOS_PONTOS_MS).catch(() => false); // a falha já está no log
+    return emDia ? pontos!.paraAgente(salaId) : undefined;
   }
 
   /** Lança se o serviço não confirmar. */

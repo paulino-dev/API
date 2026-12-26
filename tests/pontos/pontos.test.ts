@@ -52,20 +52,20 @@ describe('receber', () => {
       mudanca(1, 1), mudanca(2, 2, { pedidoDe: 'Bia' }), registrar(3, 1, { mudancas: [1], tela: '/clientes', simulado: 'o envio', fraseDe: 'Bia' }),
       registrar(4, 2), { n: 5, tipo: 'alterar', numero: 1, conteudo: { titulo: 'Outro título' } }, { n: 6, tipo: 'remover', numero: 2 },
     ];
-    expect(await receber(...operacoes)).toEqual({ recusadas: [] });
+    expect(await receber(...operacoes)).toMatchObject({ recusadas: [] });
     const depois = await lista();
     expect(depois).toEqual({
       revisao: 1, foraDaLista: [{ mudanca: 2, resumo: 'Resumo 2' }],
       pontos: [{ numero: 1, titulo: 'Outro título', descricao: 'O que muda.', frase: 'preciso disso', fraseDe: 'Bia', tela: '/clientes', simulado: 'o envio', situacao: 'rascunho' }],
     });
     expect(await cursor()).toBe(6);
-    expect(await receber(...operacoes)).toEqual({ recusadas: [] });
+    expect(await receber(...operacoes)).toMatchObject({ recusadas: [] });
     expect(await lista()).toEqual(depois);
   });
 
   it('a mesma entrega, ao mesmo tempo, vale uma vez só', async () => {
     const operacoes = [mudanca(1, 1), registrar(2, 1, { mudancas: [1] })];
-    expect(await Promise.all([receber(...operacoes), receber(...operacoes)])).toEqual([{ recusadas: [] }, { recusadas: [] }]);
+    expect(await Promise.all([receber(...operacoes), receber(...operacoes)])).toMatchObject([{ recusadas: [] }, { recusadas: [] }]);
     expect(await lista()).toMatchObject({ revisao: 1, pontos: [{ numero: 1 }] });
   });
 
@@ -100,11 +100,7 @@ describe('receber', () => {
     ['com espaço na tela', registrar(1, 1, { tela: '/proi bido' })],
     ['com a tela longa demais', registrar(1, 1, { tela: `/${'x'.repeat(300)}` })],
     ['de mudança com commit que não é um', mudanca(1, 1, { commit: 'proibido; rm' })],
-    ['de mudança com uma chave no resumo', mudanca(1, 1, { resumo: `proibido ${CHAVE}` })],
-    ['de mudança com um segredo no pedido', mudanca(1, 1, { pedido: `proibido ${SEGREDO}` })],
-    ['de mudança com telas demais', mudanca(1, 1, { telas: Array(4).fill(tela('/a')) })],
-    ['de mudança com largura desconhecida', mudanca(1, 1, { telas: [tela('/a', true, true, 'proibido' as never)] })],
-    ['de mudança com a tela de outro site', mudanca(1, 1, { telas: [tela('//proibido')] })],
+    ['de mudança com número inválido', mudanca(1, 0)],
   ])('a operação %s é recusada sem travar as seguintes, e o motivo não repete o conteúdo', async (_caso, operacao) => {
     const n = operacao === null ? 0 : 1;
     const { recusadas } = await receber(operacao && { ...operacao as object, n: 1 }, registrar(2, 5));
@@ -112,6 +108,32 @@ describe('receber', () => {
     expect(recusadas[0]!.motivo).not.toMatch(/proi|secreto|sk-/);
     expect(await lista()).toMatchObject({ pontos: [{ numero: 5 }], foraDaLista: [] });
     expect(await cursor()).toBe(2);
+  });
+
+  it('a mudança com número e commit válidos sempre entra, sem a parte que não serve, e o motivo não repete o conteúdo', async () => {
+    const { recusadas, incompletas } = await receber(
+      mudanca(1, 1, { resumo: `proibido ${CHAVE}` }), mudanca(2, 2, { pedido: `proibido ${SEGREDO}`, pedidoDe: 'Bia' }),
+      mudanca(3, 3, { pedido: 'hí\u00adfen', pedidoDe: 'Bi\u200ba' }), mudanca(4, 4, { pedidoDe: 'Bi\u200ba' }),
+      { n: 5, tipo: 'mudanca', numero: 5, commit: mudanca(5, 5).commit, telas: 'proibido' }, mudanca(6, 6),
+    );
+    expect(recusadas).toEqual([]);
+    expect(incompletas.map(({ n }) => n)).toEqual([1, 2, 3, 3, 4, 5, 5, 5]);
+    expect(JSON.stringify(incompletas)).not.toMatch(/proi|secreto|sk-|Bi/);
+    expect(await banco.consultar('SELECT numero, resumo, pedido, pedido_de, telas FROM mudancas ORDER BY numero')).toEqual([
+      [1, 'Mudança 1', 'pedido 1', null], [2, 'Resumo 2', '', 'Bia'], [3, 'Resumo 3', '', null], [4, 'Resumo 4', 'pedido 4', null],
+      [5, 'Mudança 5', '', null], [6, 'Resumo 6', 'pedido 6', null],
+    ].map(([numero, resumo, pedido, pedido_de]) => ({ numero, resumo, pedido, pedido_de, telas: [] })));
+    await pontos.incluir(SALA, 2, await revisao());
+    expect(await ponto()).toEqual({ numero: 1, titulo: 'Resumo 2', descricao: 'Resumo 2', frase: '', situacao: 'rascunho' });
+  });
+
+  it('a tela que não serve sai da mudança, e as outras continuam na posição que têm na VM', async () => {
+    await receber(
+      mudanca(1, 1, { telas: [tela('//proibido.exemplo'), tela('/a', true, true, 'proibido' as never), tela('/b'), tela('/quarta')] }),
+      registrar(2, 1, { mudancas: [1] }), registrar(3, 2, { mudancas: [1], tela: '/quarta' }),
+    );
+    expect(await ponto()).toMatchObject({ antes: { mudanca: 1, tela: 2 }, depois: { mudanca: 1, tela: 2 } });
+    expect(await ponto(2)).not.toHaveProperty('depois');
   });
 
   it('só com recusadas, a lista continua na mesma revisão', async () => {
@@ -164,6 +186,13 @@ describe('mudanças desfeitas', () => {
     await receber(desfeita(5, 1));
     expect(await ponto()).toMatchObject({ situacao: 'rascunho', desfeito: 'tudo' });
     expect(await ponto()).not.toHaveProperty('enviadoEm');
+  });
+
+  it('o ponto na fila volta a rascunho mesmo que a mudança dele tenha chegado com um pedido que não serve', async () => {
+    await receber(mudanca(4, 3, { pedido: CHAVE, resumo: SEGREDO }), registrar(5, 2, { mudancas: [3] }));
+    await enviar(2);
+    expect((await receber(desfeita(6, 3))).recusadas).toEqual([]);
+    expect(await ponto(2)).toMatchObject({ situacao: 'rascunho', desfeito: 'tudo' });
   });
 
   it.each(['criando', 'enviado', 'impossivel'])('`tudo` não mexe no ponto %s', async (estado) => {
@@ -257,6 +286,12 @@ describe('o que o cliente faz', () => {
     for (const numero of [1, 2, 9, '3' as never]) await expect(pontos.incluir(SALA, numero, 1)).rejects.toEqual(erro(404));
     await receber(...Array.from({ length: 49 }, (_, i) => registrar(i + 6, i + 2)));
     await expect(pontos.incluir(SALA, 3, 2)).rejects.toEqual(erro(409, /50/));
+  });
+
+  it('`incluir` recusa quando os números da sala acabaram, em vez de criar um ponto que não se edita', async () => {
+    await receber(mudanca(1, 1), registrar(2, 10_000));
+    await expect(pontos.incluir(SALA, 1, 1)).rejects.toEqual(erro(409, /equipe/));
+    expect((await lista()).pontos).toHaveLength(1);
   });
 
   it('`editar` muda título e descrição, com as mesmas conferências', async () => {

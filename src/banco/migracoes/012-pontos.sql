@@ -8,9 +8,9 @@ CREATE TABLE mudancas (
   numero integer NOT NULL,
   commit text NOT NULL,
   resumo text NOT NULL,
-  pedido text NOT NULL,                         -- o que a originou; vazio se não se sabe
+  pedido text NOT NULL,                         -- o que a originou; vazio se não se sabe ou não podia ser guardado
   pedido_de text,                               -- quem o escreveu, se não foi quem abriu a sala
-  telas jsonb NOT NULL,                         -- [{ caminho, largura, antes, depois }]; os dois últimos, se a imagem está guardada
+  telas jsonb NOT NULL,                         -- [{ posicao, caminho, largura, antes, depois }]: a posição na VM e, nos dois últimos, se a imagem está guardada
   desfeita boolean NOT NULL DEFAULT false,
   PRIMARY KEY (sala_id, numero)
 );
@@ -21,9 +21,9 @@ CREATE TABLE pontos (
   numero integer NOT NULL,                      -- não se repete na sala, nem depois de removido
   titulo text NOT NULL,
   descricao text NOT NULL,
-  frase text NOT NULL,
+  frase text NOT NULL,                          -- vazia se veio de uma mudança sem pedido
   frase_de text,
-  mudancas integer[] NOT NULL,                  -- pode citar uma que foi recusada, e que por isso não está na tabela
+  mudancas integer[] NOT NULL,                  -- pode citar uma que não está na tabela, se o que a VM mandou não servia
   tela text,
   simulado text,
   reve integer,                                 -- sempre menor que o próprio número

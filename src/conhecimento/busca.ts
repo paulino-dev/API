@@ -1,6 +1,6 @@
 import type { Banco } from '../banco/banco.js';
 import type { ClienteDoAgente } from '../chat/cliente-do-agente.js';
-import { BuscaNaSala, registrarRecusadas, type OpcoesDaBusca } from '../salas/busca-na-sala.js';
+import { BuscaNaSala, registrarMotivos, type OpcoesDaBusca } from '../salas/busca-na-sala.js';
 import type { Conhecimento } from './conhecimento.js';
 
 type Cliente = Pick<ClienteDoAgente, 'anotacoes'>;
@@ -30,7 +30,7 @@ export class BuscaDeAnotacoes extends BuscaNaSala<Cliente> {
     if (anotacoes.length === 0) return false;
     desistir.throwIfAborted();
     const { recusadas } = await this.d.conhecimento.receber({ ...origem, salaId }, anotacoes);
-    registrarRecusadas(salaId, 'anotações', recusadas);
+    registrarMotivos(salaId, 'anotações recusadas', recusadas);
     return true;
   }
 }
