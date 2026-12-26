@@ -39,6 +39,19 @@ it('a técnica de outro projeto só vem se for de uma tecnologia que este usa; a
   expect(anotacoes.map(({ assunto }) => assunto)).toEqual(['Própria']);
 });
 
+it('para o preparo, as de outras tecnologias também vêm, só pelo assunto, sem tomar o lugar das próximas', async () => {
+  const outra = (assunto: string) => tecnica(assunto, { deOutroProjeto: true, proximidade: 'outra-tecnologia' });
+  const proximas = Array.from({ length: 9 }, (_, i) => tecnica(`Próxima ${i}`, { deOutroProjeto: true, funcionou: 'y'.repeat(3000) }));
+  const { anotacoes } = await montarEntrega(
+    { conhecimento: { doProduto: async () => [], tecnicoPara: async () => [...proximas, outra('De outra')] }, alterados: async () => undefined },
+    { projetoId: 'pomar', tecnologias: [], commit: AGORA, comOutrasTecnologias: true },
+  );
+  expect(anotacoes.map(({ assunto, detalhe }) => [assunto, detalhe])).toEqual([
+    ...proximas.map(({ assunto }, i) => [assunto, i < 7 ? 'inteira' : 'assunto']), ['De outra', 'assunto'],
+  ]);
+  expect(anotacoes.at(-1)).toMatchObject({ funcionou: 'passos' }); // para a consulta
+});
+
 it('até 24.000 caracteres vão inteiras; as outras, só pelo assunto, com o texto para consulta', async () => {
   const doProduto = Array.from({ length: 20 }, (_, i) => produto(`Tela ${i}`, 'x'.repeat(3000)));
   const tecnicas = Array.from({ length: 20 }, (_, i) => tecnica(`Dica ${i}`, { funcionou: 'y'.repeat(3000) }));

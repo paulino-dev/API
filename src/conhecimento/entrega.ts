@@ -22,22 +22,25 @@ const COMMITS_COMPARADOS = 30; // das anotações mais recentes
 
 /**
  * O que o agente recebe ao começar: o que se sabe do produto e o técnico das tecnologias dele. Nada diz que uma anotação é de
- * outro projeto.
+ * outro projeto. `comOutrasTecnologias`: vêm também, só pelo assunto, as de tecnologias que não se sabe se o projeto usa; é para
+ * o preparo, que ainda vai descobrir quais são.
  */
 export async function montarEntrega(
-  d: DependenciasDaEntrega, projeto: { projetoId: string; tecnologias: Tecnologia[]; commit: string },
+  d: DependenciasDaEntrega, projeto: { projetoId: string; tecnologias: Tecnologia[]; commit: string; comOutrasTecnologias?: boolean },
 ): Promise<EntregaDeConhecimento> {
-  const { projetoId, tecnologias, commit } = projeto;
+  const { projetoId, tecnologias, commit, comOutrasTecnologias = false } = projeto;
   const [doProduto, tecnicas] = await Promise.all([d.conhecimento.doProduto(projetoId), d.conhecimento.tecnicoPara(projetoId, tecnologias)]);
   const mudancas = await compararCommits(d, doProduto.map((guardada) => guardada.commit), commit);
   const produto = doProduto.map((guardada) => deProduto(guardada, mudancas.get(guardada.commit)));
-  const tecnico = tecnicas.filter(({ deOutroProjeto, proximidade }) => !deOutroProjeto || proximidade !== 'outra-tecnologia').map(tecnica);
+  const deOutra = ({ deOutroProjeto, proximidade }: GuardadaTecnica) => deOutroProjeto && proximidade === 'outra-tecnologia';
+  const tecnico = tecnicas.filter((guardada) => !deOutra(guardada)).map(tecnica);
+  const outras = comOutrasTecnologias ? tecnicas.filter(deOutra).map(tecnica) : [];
 
   let livre = LIMITE_DAS_INTEIRAS;
   livre -= mostrar(produto, 'inteira', PARTE_DO_PRODUTO);
   livre -= mostrar(tecnico, 'inteira', livre);
   mostrar(produto, 'inteira', livre);
-  const todas = [...produto, ...tecnico];
+  const todas = [...produto, ...tecnico, ...outras];
   mostrar(todas, 'assunto', LIMITE_DOS_ASSUNTOS);
 
   const noArquivo = (conhecida: Conhecida) => JSON.stringify(conhecida).length;

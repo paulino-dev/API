@@ -48,12 +48,14 @@ export function atividadeDaFerramenta(nome: string): Atividade | undefined {
   return undefined;
 }
 
+const PARTE_QUE_BASTA = 0.8; // escrita de novo, a resposta sai com outras palavras, e um pouco menor
+
 /**
  * O SDK só devolve o último texto. Se o agente responde, anota e termina, a resposta ficou para trás; e não há como saber se o
  * texto de antes era ela ou só um comentário.
  */
 export class AcompanhamentoDaResposta {
-  private escritos = 0; // caracteres desde a última ferramenta que não é de anotar
+  private escritos = 0; // caracteres desde a última ferramenta que não é de anotar nem de consultar o que se anotou
   private antesDeAnotar?: number;
 
   ver(blocos: { type: string; text?: string; name?: string }[]): void {
@@ -61,6 +63,7 @@ export class AcompanhamentoDaResposta {
       if (type === 'text') this.escritos += text.trim().length;
       else if (type !== 'tool_use') continue;
       else if (/^mcp__\w+?__anotar_/.test(name)) this.antesDeAnotar = this.escritos;
+      else if (/^mcp__\w+?__consultar_conhecimento$/.test(name)) continue;
       else {
         this.escritos = 0;
         this.antesDeAnotar = undefined;
@@ -70,7 +73,7 @@ export class AcompanhamentoDaResposta {
 
   perdida(final: string): boolean {
     const { length } = final.trim();
-    return this.antesDeAnotar !== undefined && (length === 0 || length < this.antesDeAnotar);
+    return this.antesDeAnotar !== undefined && (length === 0 || length < this.antesDeAnotar * PARTE_QUE_BASTA);
   }
 }
 
