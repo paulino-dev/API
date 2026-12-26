@@ -7,7 +7,7 @@ import { lerCorpo } from '../corpo-do-pedido.js';
 import type { AcessoConferido } from '../github/acesso.js';
 import { eObjeto } from '../json.js';
 import { conferirComLimite, type LimiteDeTentativas } from '../limite-de-tentativas.js';
-import type { Pontos } from '../pontos/pontos.js';
+import { ErroDePonto, type Pontos } from '../pontos/pontos.js';
 import { MODELOS } from '../portao/precos.js';
 import { ErroDePreparo, type Preparos } from '../preparo/preparos.js';
 import type { conferirCadastro } from '../projetos/conferencia.js';
@@ -28,8 +28,8 @@ export interface DependenciasDaAdministracao {
   usuarios: Usuarios;
   conhecimento: Conhecimento;
   preparos: Pick<Preparos, 'pedir' | 'responder' | 'cancelar' | 'situacoes' | 'gastoPorProjeto' | 'limites'>;
-  pontos: Pick<Pontos, 'pendentes'>;
-  chat: Pick<Chat, 'lerGuardada'>;
+  pontos: Pick<Pontos, 'pendentes' | 'paraAdministracao' | 'cancelar'>;
+  chat: Pick<Chat, 'lerGuardada' | 'avisarPontos'>;
   limite: LimiteDeTentativas;
   acesso: Acesso;
   porQueNaoGuardou: (salaId: string) => string | undefined; // da sala vencida que por isso não foi encerrada
@@ -171,6 +171,19 @@ export const ROTAS_DA_ADMINISTRACAO: Record<string, Record<string, Tratar>> = {
       return { dados: await chat.lerGuardada(id!, Number(desde)) };
     },
   },
+  'salas/:sala/pontos': {
+    async GET({ salas, pontos }, { ids: [id] }) {
+      if (!(await salas.existe(id!))) throw new ErroDeAcesso(SALA_NAO_ENCONTRADA);
+      return { dados: await pontos.paraAdministracao(id!) };
+    },
+  },
+  'salas/:sala/pontos/:numero/retirada': { // o ponto volta para quem abriu a sala, também na encerrada
+    async POST({ salas, pontos, chat }, { ids: [id, numero] }) {
+      if (!(await salas.existe(id!))) throw new ErroDeAcesso(SALA_NAO_ENCONTRADA);
+      await pontos.cancelar(id!, /^\d+$/.test(numero!) ? Number(numero) : NaN);
+      chat.avisarPontos(id!);
+    },
+  },
 };
 
 const MOLDES = Object.entries(ROTAS_DA_ADMINISTRACAO).map(([padrao, metodos]) => (
@@ -248,6 +261,7 @@ function recusaDoErro(erro: unknown): Resposta {
   if (erro instanceof ErroDeUsuarioInexistente) return recusa(404, erro.message);
   if (erro instanceof ErroDeProtecao) return recusa(409, erro.message, erro.campo);
   if (erro instanceof ErroDeUsuario) return recusa(400, erro.message, erro.campo);
+  if (erro instanceof ErroDePonto) return recusa(erro.status, erro.message);
   if (erro instanceof ErroDeConhecimento) return recusa(erro.status, erro.message);
   if (erro instanceof ErroDePreparo) return recusa(erro.status, erro.message, erro.campo);
   if (erro instanceof ErroDeTeto) return recusa(400, erro.message, 'tetoUsd');
@@ -274,11 +288,11 @@ async function conferirSenhaAtual({ usuarios, limite, acesso }: DependenciasDaAd
 /** Campo a campo, como na lista do cliente. O que for `undefined` não vai na resposta. */
 function paraTela(sala: SalaAberta, usuario: Usuario, naoGuardou: string | undefined) {
   const { id, projetoId, projetoNome, donoId, donoNome, estado, branch, commit, motivoDaFalha, criadaEm, usadaEm, tetoUsd, gastoUsd } = sala;
-  const { branchNoGithub, atrasoDaBranch } = sala;
+  const { branchNoGithub, atrasoDaBranch, pontos } = sala;
   return {
     id, projetoId, projetoNome, donoNome, minha: donoId === usuario.id, estado, branch, commit, motivoDaFalha, criadaEm, usadaEm, tetoUsd, gastoUsd,
     ...(donoId === undefined && { semDono: true }),
-    naoGuardou, branchNoGithub, atrasoDaBranch,
+    naoGuardou, branchNoGithub, atrasoDaBranch, pontos,
   };
 }
 

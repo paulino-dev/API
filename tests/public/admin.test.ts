@@ -674,6 +674,130 @@ describe('salas', () => {
   });
 });
 
+describe('os pontos de uma sala', () => {
+  const LISTA = 'GET admin/salas/aaaaaaa1/pontos';
+  const RETIRADA = 'POST admin/salas/aaaaaaa1/pontos/2/retirada';
+  const GITHUB = 'https://github.com/exemplo/loja';
+  const [C1, C2, C3] = ['1', '2', '3'].map((numero) => numero.repeat(40)) as [string, string, string];
+  const ponto = (numero: number, campos: Record<string, unknown> = {}) => (
+    { numero, titulo: `Ponto ${numero}`, descricao: 'O que muda.', frase: 'preciso disso', situacao: 'rascunho', commits: [], ...campos });
+  const naFila = ponto(2, { situacao: 'na-fila', enviadoPor: 'Bia', enviadoEm: '2026-12-26T12:00:00Z', atraso: 'A chave não pode criar issues.', podeDevolver: true });
+  const comPontos = { ...SALA, pontos: { total: 2, pendentes: 1, atrasados: 1 } };
+
+  async function abrirPontos(pontos: unknown[], { encerrada = false, foraDaLista = [] as unknown[] } = {}) {
+    const lista = { encerrada, pontos, foraDaLista };
+    const salas = encerrada ? { abertas: [], encerradas: [{ ...comPontos, encerradaEm: '2026-12-26T13:00:00Z' }] } : { abertas: [comPontos] };
+    const pagina = await abrir('salas', salas, { [LISTA]: { dados: lista } });
+    const todos = (no: NoFalso): NoFalso[] => [no, ...no.children.flatMap(todos)];
+    const itens = () => pagina.elemento('pontos-lista').children;
+    const visivel = (no: NoFalso): boolean => !no.hidden && (!no.pai || visivel(no.pai));
+    const textos = (i: number) => todos(itens()[i]!).filter((no) => visivel(no) && no.textContent && no.className !== 'so-leitor').map(({ textContent }) => textContent);
+    const links = (i: number) => todos(itens()[i]!).filter(({ nome }) => nome === 'a');
+    const devolver = (i: number) => todos(itens()[i]!).find((no) => no.nome === 'button' && no.textContent === 'Devolver ao cliente')!;
+    await pagina.clicar(pagina.botao('Pontos (2)', 0, encerrada ? 'encerradas' : 'salas'));
+    return { ...pagina, lista, itens, visivel, textos, links, devolver };
+  }
+
+  it('sem pontos, não há o que abrir, e o número do botão acompanha a lista', async () => {
+    const { botao, dados } = await abrir('salas');
+    expect(botao('Pontos (2)')).toBeUndefined();
+    dados.abertas = [comPontos];
+    await passar(ATUALIZACAO);
+    const este = botao('Pontos (2)');
+    expect(este.nome).toBe('button');
+    dados.abertas = [{ ...comPontos, pontos: { ...comPontos.pontos, total: 3 } }];
+    await passar(ATUALIZACAO);
+    expect(botao('Pontos (3)')).toBe(este);
+  });
+
+  it('mostra a situação, a issue e os commits, com links seguros, e o texto de fora entra como texto', async () => {
+    const { elemento, textos, links, itens, visivel, devolver } = await abrirPontos([
+      ponto(1, {
+        situacao: 'enviado', titulo: '<img src=x>', enviadoPor: 'Bia', enviadoEm: '2026-12-26T12:00:00Z', tela: '/clientes', simulado: 'o envio', desfeito: 'parte',
+        issue: { numero: 12, endereco: `${GITHUB}/issues/12` }, motivoDasImagens: 'O GitHub não aceitou.', depois: { mudanca: 1, tela: 0 },
+        commits: [{ commit: C1, endereco: `${GITHUB}/commit/${C1}` }, { commit: C2, desfeito: true }, { commit: C3 }],
+      }),
+      naFila, ponto(3, { situacao: 'criando' }), ponto(4, { situacao: 'impossivel', atraso: 'O repositório mudou.' }), ponto(5, { fraseDe: 'Ana', desfeito: 'tudo' }),
+    ], { foraDaLista: [{ mudanca: 9, resumo: 'Menu azul' }] });
+    expect([elemento('pontos-da-sala').open, elemento('pontos-titulo').textContent]).toEqual([true, 'Pontos: Loja, de Bia']);
+    expect(textos(0)).toEqual(expect.arrayContaining([
+      '1. <img src=x>', 'Enviado', expect.stringMatching(/^Bia enviou em 26\/12\/2026 às /), 'Issue #12', 'As imagens não estão na issue: O GitHub não aceitou.',
+      'Parte das mudanças foi desfeita na sala.', 'Tela: /clientes', 'Bia disse: “preciso disso”', 'O que muda.', 'Simulado na sala, sem efeito real: o envio',
+      '1111111', '2222222 (desfeito)', '3333333 (fora do GitHub)',
+    ]));
+    expect(links(0).map(({ href, target, rel }) => [href, target, rel])).toEqual([
+      [`${GITHUB}/issues/12`, '_blank', 'noopener noreferrer'], [`${GITHUB}/commit/${C1}`, '_blank', 'noopener noreferrer'],
+    ]);
+    expect([1, 2, 3, 4].map((i) => textos(i)[1])).toEqual(['Na fila', 'Criando a issue', 'Não foi possível enviar', 'Ainda não enviado']);
+    expect(textos(1)).toContain('Atraso: A chave não pode criar issues.');
+    expect(textos(3)).toContain('Motivo: O repositório mudou.');
+    expect(textos(4)).toEqual(expect.arrayContaining(['Todas as mudanças foram desfeitas na sala.', 'Ana disse: “preciso disso”']));
+    expect(itens().map((_, i) => visivel(devolver(i)))).toEqual([false, true, false, false, false]);
+    expect([elemento('pontos-fora').hidden, elemento('pontos-lista-de-fora').children.map(({ textContent }) => textContent)]).toEqual([false, ['Menu azul']]);
+  });
+
+  it('um endereço que não é do GitHub não vira link', async () => {
+    const { links, textos } = await abrirPontos([ponto(1, { situacao: 'enviado', issue: { numero: 12, endereco: 'javascript:alert(1)' }, commits: [{ commit: C1, endereco: 'https://github.com.exemplo.invalid/x' }] })]);
+    expect(links(0)).toEqual([]);
+    expect(textos(0)).toEqual(expect.arrayContaining(['Issue #12', '1111111']));
+  });
+
+  it('devolver diz o efeito, confirma, atualiza a lista e deixa o foco no ponto', async () => {
+    const { elemento, clicar, devolver, confirmar, textos, lista, mudancas, documento, itens, pedidos } = await abrirPontos([ponto(1), naFila]);
+    expect(textos(1)).toContain('O ponto volta para a lista de quem abriu a sala, sem ser enviado.');
+    await clicar(devolver(1));
+    expect([elemento('confirmacao-titulo').textContent, elemento('confirmacao-texto').textContent, elemento('confirmacao-confirmar').textContent])
+      .toEqual(['Devolver “Ponto 2” ao cliente?', 'O ponto volta para a lista de quem abriu a sala, sem ser enviado.', 'Devolver']);
+    await confirmar('cancelar');
+    expect(mudancas()).toEqual([]);
+    await clicar(devolver(1));
+    lista.pontos = [ponto(1), ponto(2)];
+    documento.activeElement = documento.body; // o botão se desligou
+    await confirmar();
+    expect(mudancas()).toEqual([[RETIRADA, {}]]);
+    expect([textos(1)[1], elemento('pontos-recado').textContent, elemento('pontos-erro').textContent]).toEqual(['Ainda não enviado', 'Devolvido: Ponto 2.', '']);
+    expect(itens()[1]!.contains(documento.activeElement as unknown as NoFalso)).toBe(true);
+    expect(pedidos.at(-1)).toBe('GET admin/salas'); // a contagem mudou
+  });
+
+  it('na sala encerrada, diz antes que ninguém poderá enviar de novo', async () => {
+    const { elemento, clicar, devolver } = await abrirPontos([naFila], { encerrada: true });
+    await clicar(devolver(0));
+    expect(elemento('confirmacao-texto').textContent).toBe(
+      'O ponto volta para a lista de quem abriu a sala, sem ser enviado. Como a sala foi encerrada, ninguém poderá enviá-lo de novo.');
+  });
+
+  it('a recusa aparece no diálogo, com a lista de agora', async () => {
+    const { elemento, clicar, devolver, confirmar, respostas, lista, textos } = await abrirPontos([ponto(1), naFila]);
+    respostas[RETIRADA] = { status: 409, dados: { erro: 'Este ponto não está mais na fila.' } };
+    lista.pontos = [ponto(1), ponto(2, { situacao: 'criando' })];
+    await clicar(devolver(1));
+    await confirmar();
+    expect([elemento('pontos-erro').textContent, elemento('pontos-recado').textContent, textos(1)[1]]).toEqual(['Este ponto não está mais na fila.', '', 'Criando a issue']);
+  });
+
+  it('sem conseguir atualizar depois de devolver, diz as duas coisas e mantém a lista', async () => {
+    const { elemento, clicar, devolver, confirmar, respostas, itens } = await abrirPontos([ponto(1), naFila]);
+    await clicar(devolver(1));
+    respostas[LISTA] = { status: 503, dados: { erro: 'Sem banco.' } };
+    await confirmar();
+    expect([elemento('pontos-recado').textContent, elemento('pontos-erro').textContent, itens().length])
+      .toEqual(['Devolvido: Ponto 2.', 'Não foi possível atualizar a lista: Sem banco.', 2]);
+  });
+
+  it('se a lista não abre, diz o motivo; e a de uma sala não aparece na de outra', async () => {
+    const outra = { ...comPontos, id: 'bbbbbbb2', donoNome: 'Caio' };
+    const { elemento, botao, clicar } = await abrir('salas', { abertas: [comPontos, outra] }, {
+      [LISTA]: { dados: { encerrada: false, pontos: [naFila], foraDaLista: [] } }, 'GET admin/salas/bbbbbbb2/pontos': { status: 503, dados: { erro: 'Sem banco.' } },
+    });
+    await clicar(botao('Pontos (2)'));
+    expect(elemento('pontos-lista').children).toHaveLength(1);
+    elemento('pontos-da-sala').close();
+    await clicar(botao('Pontos (2)', 1));
+    expect([elemento('pontos-lista').children.length, elemento('pontos-erro').textContent, elemento('pontos-recado').textContent]).toEqual([0, 'Sem banco.', '']);
+  });
+});
+
 describe('conhecimento', () => {
   it('mostra as duas listas, com a origem, e o texto de fora entra como texto', async () => {
     const { linhas, texto, botao } = await abrir('conhecimento', { produto: [{ ...ANOTACAO, texto: '<img src=x>\nlinha 2' }] });
@@ -683,7 +807,7 @@ describe('conhecimento', () => {
     expect(produto).toContain('Loja · sala aaaaaaa1 · branch main · abcdef0');
     for (const trecho of ['Problema e solução', '.NET 10, Nginx', 'O que funcionou:\nReiniciar.', 'O que não funcionou:\nEsperar.', 'Só este projeto usa']) expect(tecnica).toContain(trecho);
     expect([botao('Usar em outros projetos', 0, 'tecnico') !== undefined, botao('Usar em outros projetos') === undefined]).toEqual([true, true]);
-    expect(lerPublico('admin-conhecimento.js') + lerPublico('admin-lista.js') + lerPublico('admin-preparo.js') + lerPublico('admin-segredos.js')).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML/);
+    expect(lerPublico('admin-conhecimento.js') + lerPublico('admin-lista.js') + lerPublico('admin-pontos.js') + lerPublico('partes.js') + lerPublico('pontos-imagens.js') + lerPublico('admin-preparo.js') + lerPublico('admin-segredos.js')).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML/);
   });
 
   it('os filtros consultam de novo, e a atualização os mantém', async () => {

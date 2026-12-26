@@ -126,17 +126,27 @@ export function aConferir(antes, depois, { acao, dados = {} } = {}) {
   return marcas.size > 0 || saiu || fora(antes) !== fora(depois) ? marcas : undefined;
 }
 
-/** O que dizer a quem usa leitor de tela quando a lista muda. */
+/** O que dizer no aviso de conferir, se as marcas nos pontos não mostram tudo: algum saiu, ou só mudou o que está fora da lista. */
+export function semMarca(antes, depois, marcas) {
+  const atuais = new Set(depois.pontos.filter(eRascunho).map(({ numero }) => numero));
+  const saiu = antes.pontos.some((ponto) => eRascunho(ponto) && !atuais.has(ponto.numero));
+  return marcas.size === 0 || saiu ? novidades(antes, depois) : '';
+}
+
+/** O que mudou na lista, em palavras. */
 export function novidades(antes, depois) {
   if (!antes) return '';
   const anteriores = new Map(antes.pontos.map((ponto) => [ponto.numero, ponto]));
   const atuais = new Set(depois.pontos.map(({ numero }) => numero));
   const foraAntes = new Set(antes.foraDaLista.map(({ mudanca }) => mudanca));
-  return [
+  const frases = [
     ...depois.pontos.map((ponto) => novidadeDoPonto(anteriores.get(ponto.numero), ponto)),
     ...antes.pontos.filter(({ numero }) => !atuais.has(numero)).map(({ titulo }) => `Saiu da lista: ${titulo}.`),
     ...depois.foraDaLista.filter(({ mudanca }) => !foraAntes.has(mudanca)).map(({ resumo }) => `Fora da lista: ${resumo}.`),
-  ].filter(Boolean).join(' ');
+  ].filter(Boolean);
+  if (frases.length > 0) return frases.join(' ');
+  const foraDepois = new Set(depois.foraDaLista.map(({ mudanca }) => mudanca)); // só sem mais nada: em geral, ela entrou num ponto novo
+  return antes.foraDaLista.filter(({ mudanca }) => !foraDepois.has(mudanca)).map(({ resumo }) => `Saiu das mudanças fora da lista: ${resumo}.`).join(' ');
 }
 
 function novidadeDoPonto(antes, ponto) {

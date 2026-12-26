@@ -129,6 +129,25 @@ it('a lista que muda com a revisão aberta só pode ser enviada depois de a pess
   expect(enviados()).toEqual([['enviar', { numeros: [1, 2, 4, 5], revisao: 8 }]]);
 });
 
+it('o que mudou sem deixar marca na lista é dito no próprio aviso, e se acumula até a pessoa conferir', async () => {
+  const fora = (mudanca: number) => ({ mudanca, resumo: `Mudança ${mudanca}` });
+  const { elemento, mudar } = await abrir([ponto(1), ponto(2), ponto(3)], { foraDaLista: [fora(7)] });
+  const aviso = () => elemento('texto-de-conferir').textContent;
+  const PEDIDO = 'A lista mudou. Confira de novo antes de enviar.';
+  elemento('revisar').emitir('click');
+  await passar();
+  await mudar({ pontos: [ponto(1, { descricao: 'Outra.' }), ponto(2), ponto(3)] });
+  expect(aviso()).toBe(PEDIDO); // a marca no ponto já diz
+  await mudar({ pontos: [ponto(1, { descricao: 'Outra.' }), ponto(3)] });
+  expect(aviso()).toBe(`${PEDIDO} Saiu da lista: Ponto 2.`);
+  await mudar({ foraDaLista: [fora(7), fora(8)] });
+  expect(aviso()).toBe(`${PEDIDO} Saiu da lista: Ponto 2. Fora da lista: Mudança 8.`);
+  elemento('ja-conferi').emitir('click');
+  await mudar({ foraDaLista: [fora(8)] });
+  expect(aviso()).toBe(`${PEDIDO} Saiu das mudanças fora da lista: Mudança 7.`);
+  expect(elemento('novidades-da-revisao').textContent).toBe(aviso());
+});
+
 it('o que a própria pessoa fez não pede conferência, mesmo que o aviso chegue antes da resposta', async () => {
   const { elemento, linhas, lista } = await abrir([ponto(1), ponto(2)]);
   elemento('revisar').emitir('click');
@@ -213,7 +232,7 @@ it('salvar por cima do que outra pessoa mudou pede confirmação, mostra o texto
   expect([enviados(), conflito().hidden, descricao.value]).toEqual([[], false, 'A minha']);
   expect(titulo.value).toBe('Título de outra aba'); // nele, a pessoa não tinha mexido
   expect(conflito().children.map(({ textContent }) => textContent)).toEqual([
-    'Este ponto mudou enquanto você editava. Agora ele diz:', 'Título de outra aba', 'De outra aba', 'Se você salvar, o seu texto fica no lugar deste.',
+    'Este ponto mudou enquanto você editava. Agora ele diz:', 'Título de outra aba', 'De outra aba', 'Se você salvar, vale o que está nos campos acima.',
   ]);
   botao(linha, 'Salvar o meu texto').emitir('click');
   await passar();
@@ -330,6 +349,6 @@ it('a sessão que entrou em outra sala fecha a revisão, e o que foi digitado co
 
 it('nenhum texto da revisão fala em termos técnicos', () => {
   const html = lerPublico('sala.html').split('<dialog class="revisao"')[1]!;
-  const textos = [html.replace(/<[^>]*>/g, ' '), ...['pontos.js', 'pontos-estado.js'].flatMap((nome) => lerPublico(nome).replace(/\/\*[^]*?\*\/|\/\/.*/g, '').match(/'[^'\n]*'|`[^`]*`/g) ?? [])];
+  const textos = [html.replace(/<[^>]*>/g, ' '), ...['pontos.js', 'pontos-estado.js', 'pontos-imagens.js', 'partes.js'].flatMap((nome) => lerPublico(nome).replace(/\/\*[^]*?\*\/|\/\/.*/g, '').match(/'[^'\n]*'|`[^`]*`/g) ?? [])];
   expect(textos.filter((texto) => /\b(issues?|commits?|branch|github)\b/i.test(texto))).toEqual([]);
 });

@@ -2,6 +2,7 @@ import { LIMITES_DOS_PONTOS as LIMITES } from '../../agente/src/pontos.ts';
 import type { OperacaoDePonto, PontoParaAgente, PontosDoPedido, SituacaoDoPonto } from '../../agente/src/protocolo.ts';
 import type { Banco } from '../banco/banco.js';
 import { emLinhas, emUmaLinha, eNumero } from '../conhecimento/filtro.js';
+import { enderecoDoRepositorio } from '../github/issues.js';
 import { eObjeto } from '../json.js';
 import type { Projetos } from '../projetos/projetos.js';
 import { eNumeroDaSala, limparMudanca, motivoDaRecusa, problemaDaDescricao, problemaDoTitulo, type MudancaLimpa, type TelaGuardada } from './filtro.js';
@@ -22,6 +23,18 @@ export interface PontoNaTela {
 }
 export interface ImagemDaTela { mudanca: number; tela: number } // `tela`: a posição dela na mudança, como na VM
 export interface ListaDePontos { revisao: number; pontos: PontoNaTela[]; foraDaLista: { mudanca: number; resumo: string }[] }
+
+/** Para a administração. Os endereços são os do repositório da sala; faltam se ele não é conhecido. */
+export interface PontoNaAdministracao extends Omit<PontoNaTela, 'situacao'> {
+  situacao: SituacaoDoPonto | 'criando'; // criando: a issue já pode existir
+  enviadoPor?: string;
+  issue?: { numero: number; endereco?: string };
+  atraso?: string;                       // por que a issue ainda não existe
+  motivoDasImagens?: string;             // por que elas não estão na issue
+  commits: { commit: string; endereco?: string; desfeito?: true }[]; // sem endereço, o commit não está na branch do GitHub
+  podeDevolver?: true;                   // é certo que não há issue
+}
+export interface ListaNaAdministracao extends Pick<ListaDePontos, 'foraDaLista'> { encerrada: boolean; pontos: PontoNaAdministracao[] }
 
 /** O que não foi enviado: rascunhos e mudanças fora da lista. */
 export interface Pendentes { pontos: number; mudancas: number }
@@ -48,11 +61,19 @@ interface Linha {
   estado: Exclude<EstadoDoPonto, 'removido'>;
   enviado_em: Date | null;
 }
-interface Mudanca { numero: number; resumo: string; pedido: string; pedido_de: string | null; telas: TelaGuardada[]; desfeita: boolean }
+interface LinhaNaAdministracao extends Linha {
+  enviadoPor: string | null;
+  issue: number | null;
+  atraso: string | null;
+  motivo_das_imagens: string | null;
+  podeDevolver: boolean;
+}
+interface Mudanca { numero: number; commit: string; resumo: string; pedido: string; pedido_de: string | null; telas: TelaGuardada[]; desfeita: boolean }
 interface Sala { projetoId: string; donoId: string; ultima: number; revisao: number }
 
 export const VOLTAR_A_RASCUNHO = `estado = 'rascunho', enviado_por = NULL, enviado_em = NULL, atraso = NULL, tentativas = 0, tentado_em = NULL,
   desfeito_no_envio = false`;
+const PODE_CANCELAR = `(estado = 'na-fila' OR (estado = 'impossivel' AND tentado_em IS NULL))`; // é certo que não há issue
 // As que valem e nunca estiveram num ponto. As de um removido não entram: o cliente já decidiu sobre elas.
 const FORA_DA_LISTA = `NOT mudanca.desfeita AND NOT EXISTS (
   SELECT 1 FROM pontos WHERE pontos.sala_id = mudanca.sala_id AND mudanca.numero = ANY(pontos.mudancas))`;
@@ -113,13 +134,26 @@ export class Pontos {
     const [sala] = await this.banco.consultar<{ revisao: number }>('SELECT revisao_dos_pontos AS revisao FROM salas WHERE id = $1', [salaId]);
     if (!sala) throw salaNaoEncontrada();
     const pontos = await this.ler(salaId);
-    const mudancas = await this.banco.consultar<Mudanca>(
-      `SELECT numero, resumo, telas, desfeita FROM mudancas WHERE sala_id = $1 ORDER BY numero`, [salaId],
+    const mudancas = await this.lerMudancas(salaId);
+    return { revisao: sala.revisao, pontos: pontos.map((linha) => paraTela(linha, mudancas)), foraDaLista: await this.lerForaDaLista(salaId) };
+  }
+
+  /** De sala aberta ou encerrada, com o andamento de cada issue. */
+  async paraAdministracao(salaId: string): Promise<ListaNaAdministracao> {
+    const [sala] = await this.banco.consultar<{ encerrada: boolean; repositorio: string | null; ponta: string | null; pendente: boolean }>(
+      `SELECT encerrada_em IS NOT NULL AS encerrada, repositorio, branch_commit AS ponta, branch_pendente AS pendente FROM salas WHERE id = $1`, [salaId],
     );
-    const fora = await this.banco.consultar<{ mudanca: number; resumo: string }>(
-      `SELECT numero AS mudanca, resumo FROM mudancas AS mudanca WHERE sala_id = $1 AND ${FORA_DA_LISTA} ORDER BY numero`, [salaId],
+    if (!sala) throw salaNaoEncontrada();
+    const pontos = await this.banco.consultar<LinhaNaAdministracao>(
+      `SELECT pontos.*, usuarios.nome AS "enviadoPor", ${PODE_CANCELAR} AS "podeDevolver" FROM pontos LEFT JOIN usuarios ON usuarios.id = enviado_por
+       WHERE sala_id = $1 AND estado <> 'removido' ORDER BY numero`, [salaId],
     );
-    return { revisao: sala.revisao, pontos: pontos.map((linha) => paraTela(linha, mudancas)), foraDaLista: fora };
+    const mudancas = await this.lerMudancas(salaId);
+    const endereco = sala.repositorio === null ? undefined : enderecoSePuder(sala.repositorio);
+    const ate = ultimaNaBranch(mudancas, sala);
+    return {
+      encerrada: sala.encerrada, pontos: pontos.map((linha) => paraAdministracao(linha, mudancas, ate, endereco)), foraDaLista: await this.lerForaDaLista(salaId),
+    };
   }
 
   /** Vai com cada pedido. O que é opcional falta, em vez de ir vazio: a VM recusaria a lista. */
@@ -186,7 +220,7 @@ export class Pontos {
     await this.mexer(salaId, 'qualquer', async (banco) => {
       const [cancelado] = eNumeroDaSala(numero) ? await banco.consultar(
         `UPDATE pontos SET ${VOLTAR_A_RASCUNHO} WHERE sala_id = $1 AND numero = $2
-         AND (estado = 'na-fila' OR (estado = 'impossivel' AND tentado_em IS NULL)) RETURNING numero`, [salaId, numero],
+         AND ${PODE_CANCELAR} RETURNING numero`, [salaId, numero],
       ) : [];
       if (cancelado) return;
       await exigirPonto(banco, salaId, numero);
@@ -224,6 +258,16 @@ export class Pontos {
 
   private ler(salaId: string): Promise<Linha[]> {
     return this.banco.consultar<Linha>(`SELECT * FROM pontos WHERE sala_id = $1 AND estado <> 'removido' ORDER BY numero`, [salaId]);
+  }
+
+  private lerMudancas(salaId: string): Promise<Mudanca[]> {
+    return this.banco.consultar<Mudanca>('SELECT numero, commit, resumo, telas, desfeita FROM mudancas WHERE sala_id = $1 ORDER BY numero', [salaId]);
+  }
+
+  private lerForaDaLista(salaId: string): Promise<ListaDePontos['foraDaLista']> {
+    return this.banco.consultar(
+      `SELECT numero AS mudanca, resumo FROM mudancas AS mudanca WHERE sala_id = $1 AND ${FORA_DA_LISTA} ORDER BY numero`, [salaId],
+    );
   }
 
   /** Com `revisao`, só se a lista ainda for a que a pessoa viu. */
@@ -380,6 +424,33 @@ function paraTela(linha: Linha, mudancas: Mudanca[]): PontoNaTela {
     ...(desfeitas > 0 && { desfeito: desfeitas === linha.mudancas.length ? 'tudo' : 'parte' }),
     ...(enviadoEm && { enviadoEm: enviadoEm.toISOString() }), ...imagensDe(linha.tela, valem),
   };
+}
+
+function paraAdministracao(linha: LinhaNaAdministracao, mudancas: Mudanca[], ate: number, repositorio?: string): PontoNaAdministracao {
+  const { estado, enviadoPor, issue, atraso, motivo_das_imagens: motivoDasImagens, podeDevolver } = linha;
+  const commits = mudancas.filter(({ numero }) => linha.mudancas.includes(numero)).map(({ numero, commit, desfeita }) => ({
+    commit, ...(desfeita ? { desfeito: true as const } : repositorio && numero <= ate && { endereco: `${repositorio}/commit/${commit}` }),
+  }));
+  return {
+    ...paraTela(linha, mudancas), situacao: estado, commits,
+    ...(enviadoPor !== null && { enviadoPor }), ...(atraso !== null && { atraso }), ...(motivoDasImagens !== null && { motivoDasImagens }),
+    ...(issue !== null && { issue: { numero: issue, ...(repositorio && { endereco: `${repositorio}/issues/${issue}` }) } }),
+    ...(podeDevolver && { podeDevolver }),
+  };
+}
+
+/** O histórico da sala é uma linha só: até esta mudança, todas as que valem estão na branch do GitHub, como no texto da issue. */
+function ultimaNaBranch(mudancas: Mudanca[], { ponta, pendente }: { ponta: string | null; pendente: boolean }): number {
+  if (ponta === null) return 0;
+  return mudancas.find(({ commit }) => commit === ponta)?.numero ?? (pendente ? 0 : Infinity);
+}
+
+function enderecoSePuder(repositorio: string): string | undefined {
+  try {
+    return enderecoDoRepositorio(repositorio);
+  } catch {
+    return undefined; // não é do GitHub
+  }
 }
 
 /**

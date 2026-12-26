@@ -27,6 +27,7 @@ import { GerenteFalso, novaSala } from '../apoio/gerente-falso.js';
 import { preparosParados } from '../apoio/preparos-parados.js';
 import { CHAVES, criarRaizDeTeste, DADOS } from '../apoio/projeto-de-teste.js';
 import { AJUSTE, TELA_E_API } from '../apoio/receitas-de-exemplo.js';
+import { commit, desfeita, mudanca, registrar, tela } from '../apoio/sala-com-pontos.js';
 import { ContasFalsas, ConversaFalsa, pedido, subirServico, TOKEN } from '../apoio/servico-falso.js';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 }); // conferir uma senha custa caro de propósito
@@ -51,7 +52,7 @@ let cookieDaBia: string;
 beforeAll(async () => {
   raiz = criarRaizDeTeste();
   mkdirSync(join(raiz, 'public'));
-  for (const nome of ['inicio.html', 'admin.html', 'admin.js', 'admin-estado.js', 'admin-conhecimento.js', 'admin-preparo.js', 'admin-segredos.js', 'cabecalho.js']) writeFileSync(join(raiz, 'public', nome), nome);
+  for (const nome of ['inicio.html', 'admin.html', 'admin.js', 'admin-estado.js', 'admin-conhecimento.js', 'admin-pontos.js', 'admin-preparo.js', 'admin-segredos.js', 'cabecalho.js']) writeFileSync(join(raiz, 'public', nome), nome);
   esquema = await criarEsquemaDeTeste();
   banco = await abrirBanco(esquema.url);
   sessoes = new Sessoes(banco);
@@ -134,14 +135,14 @@ describe('acesso', () => {
   const rotas = Object.entries(ROTAS_DA_ADMINISTRACAO).flatMap(([padrao, metodos]) => (
     Object.keys(metodos).map((metodo) => [metodo, padrao] as const)
   ));
-  const preencher = (padrao: string) => padrao.replace(':projeto', 'demo').replace(':usuario', bia.id).replace(':sala', A).replace(':anotacao', ANOTACAO);
+  const preencher = (padrao: string) => padrao.replace(':projeto', 'demo').replace(':usuario', bia.id).replace(':sala', A).replace(':anotacao', ANOTACAO).replace(':numero', '1');
 
   it('a lista tem as rotas do plano', () => {
     expect(rotas.map((rota) => rota.join(' ')).sort()).toEqual([
-      'DELETE conhecimento/:anotacao', 'DELETE projetos/:projeto/clientes/:usuario', 'GET conhecimento', 'GET projetos', 'GET projetos/:projeto/ajuste', 'GET salas', 'GET salas/:sala/conversa', 'GET usuarios',
+      'DELETE conhecimento/:anotacao', 'DELETE projetos/:projeto/clientes/:usuario', 'GET conhecimento', 'GET projetos', 'GET projetos/:projeto/ajuste', 'GET salas', 'GET salas/:sala/conversa', 'GET salas/:sala/pontos', 'GET usuarios',
       'PATCH conhecimento/:anotacao', 'PATCH projetos/:projeto', 'PATCH salas/:sala', 'PATCH usuarios/:usuario',
       'POST conhecimento/:anotacao/liberar', 'POST conhecimento/:anotacao/proposta', 'POST projetos',
-      'POST projetos/:projeto/preparo', 'POST projetos/:projeto/preparo/cancelar', 'POST projetos/:projeto/preparo/resposta', 'POST usuarios',
+      'POST projetos/:projeto/preparo', 'POST projetos/:projeto/preparo/cancelar', 'POST projetos/:projeto/preparo/resposta', 'POST salas/:sala/pontos/:numero/retirada', 'POST usuarios',
       'PUT projetos/:projeto/clientes/:usuario',
     ]);
   });
@@ -151,7 +152,10 @@ describe('acesso', () => {
     await banco.consultar(
       `INSERT INTO conhecimento_tecnico (id, projeto_id, tipo, assunto, tecnologias, funcionou, sala_id, branch, commit, proposta)
        VALUES ($1, 'demo', 'dica', 'a', '[{"nome":"Node"}]', 'x', $2, 'main', 'c', '{}')`, [ANOTACAO, A]);
+    await new Pontos(banco, projetos).receber(A, [registrar(1, 1)]);
+    await banco.consultar(`UPDATE pontos SET estado = 'na-fila'`);
     const tudo = async () => JSON.stringify([
+      await banco.consultar('SELECT * FROM pontos'),
       await banco.consultar('SELECT * FROM conhecimento_tecnico'),
       await banco.consultar('SELECT * FROM usuarios ORDER BY id'), await banco.consultar('SELECT * FROM projetos'),
       await banco.consultar('SELECT * FROM clientes_do_projeto'), await banco.consultar('SELECT * FROM preparos'), await banco.consultar('SELECT id, teto_usd FROM salas'),
@@ -175,7 +179,7 @@ describe('acesso', () => {
 
   it('a página e o que ela carrega: o cliente recebe o mesmo 404, também com o endereço disfarçado, e o visitante vai à entrada', async () => {
     const { pedir } = await subir();
-    for (const nome of ['admin.html', 'admin.js', 'admin-estado.js', 'admin-conhecimento.js', 'admin-preparo.js', 'admin-segredos.js', '%61dmin.html', 'admin%2ehtml']) {
+    for (const nome of ['admin.html', 'admin.js', 'admin-estado.js', 'admin-conhecimento.js', 'admin-pontos.js', 'admin-preparo.js', 'admin-segredos.js', '%61dmin.html', 'admin%2ehtml']) {
       expect(semCabecalhos(await pedir('GET', `/_plataforma/${nome}`, undefined, { cookie: cookieDaBia })), nome).toEqual(NAO_ENCONTRADO);
       expect((await pedir('GET', `/_plataforma/${nome}`)).status, nome).toBe(200);
     }
@@ -817,6 +821,117 @@ describe('conversa', () => {
     for (const desde of ['-1', 'x', '1.5', '1e3', '99999999999999999999']) {
       expect((await pedir('GET', `salas/${A}/conversa?desde=${desde}`)).status, desde).toBe(400);
     }
+  });
+});
+
+describe('pontos', () => {
+  const GITHUB = 'https://github.com/exemplo/loja';
+  const mudar = (numero: number, colunas: string) => banco.consultar(`UPDATE pontos SET ${colunas} WHERE numero = ${numero}`);
+  async function comPontos() {
+    const avisarPontos = vi.fn();
+    const chat = { avisarPontos } as unknown as Chat;
+    const servidor = await subir(new GerenteFalso([novaSala({ id: A }), novaSala({ id: B })]), { chat });
+    const pontos = new Pontos(banco, projetos);
+    await banco.consultar('UPDATE salas SET repositorio = $1', [`${GITHUB}.git`]);
+    await pontos.receber(A, [
+      mudanca(1, 1, { telas: [tela('/clientes')] }), mudanca(2, 2), mudanca(3, 3), mudanca(4, 4), desfeita(5, 2),
+      registrar(6, 1, { mudancas: [1, 2, 3], tela: '/clientes', simulado: 'o envio' }), registrar(7, 2), registrar(8, 3), registrar(9, 4), registrar(10, 5),
+    ]);
+    await pontos.enviar(A, [1, 2, 3, 4], (await pontos.daSala(A)).revisao);
+    const listar = async () => (await servidor.pedir('GET', `salas/${A}/pontos`)).dados;
+    const retirar = (numero: number | string, sala = A) => servidor.pedir('POST', `salas/${sala}/pontos/${numero}/retirada`, {});
+    return { ...servidor, pontos, listar, retirar, avisarPontos };
+  }
+
+  it('mostra tudo de cada um, também na sala encerrada, com os endereços do repositório da sala, e não do projeto', async () => {
+    const { listar } = await comPontos();
+    await mudar(1, `estado = 'enviado', issue = 12, motivo_das_imagens = 'O GitHub não aceitou.', imagens = 'sem', enviado_em = '2026-12-26T12:00:00Z'`);
+    await mudar(2, `atraso = 'A chave não pode criar issues.'`);
+    await mudar(3, `estado = 'criando', tentado_em = now()`);
+    await mudar(4, `estado = 'impossivel', atraso = 'O repositório mudou.', tentado_em = now()`);
+    await banco.consultar('UPDATE salas SET branch_commit = $1, branch_pendente = true', [commit(1)]);
+    await banco.consultar(`UPDATE projetos SET repositorio = 'https://github.com/exemplo/outro.git'`);
+    const lista = await listar();
+    expect(lista).toMatchObject({ encerrada: false, foraDaLista: [{ mudanca: 4, resumo: 'Resumo 4' }] });
+    expect(lista.pontos[0]).toEqual({
+      numero: 1, titulo: 'Ponto 1', descricao: 'O que muda.', frase: 'preciso disso', tela: '/clientes', simulado: 'o envio',
+      situacao: 'enviado', desfeito: 'parte', enviadoEm: '2026-12-26T12:00:00.000Z', enviadoPor: 'Bia',
+      antes: { mudanca: 1, tela: 0 }, depois: { mudanca: 1, tela: 0 }, issue: { numero: 12, endereco: `${GITHUB}/issues/12` }, motivoDasImagens: 'O GitHub não aceitou.',
+      commits: [{ commit: commit(1), endereco: `${GITHUB}/commit/${commit(1)}` }, { commit: commit(2), desfeito: true }, { commit: commit(3) }],
+    });
+    const resumo = lista.pontos.slice(1).map(({ situacao, atraso, podeDevolver }: Record<string, unknown>) => [situacao, atraso, podeDevolver]);
+    expect(resumo).toEqual([
+      ['na-fila', 'A chave não pode criar issues.', true], ['criando', undefined, undefined], ['impossivel', 'O repositório mudou.', undefined], ['rascunho', undefined, undefined],
+    ]);
+    expect(lista.pontos[4]).not.toHaveProperty('enviadoPor');
+    await banco.consultar('UPDATE salas SET encerrada_em = now()');
+    expect(await listar()).toEqual({ ...lista, encerrada: true });
+  });
+
+  it('sem saber o repositório da sala, vai sem endereço nenhum', async () => {
+    const { listar } = await comPontos();
+    await mudar(1, `estado = 'enviado', issue = 12`);
+    for (const repositorio of [null, 'https://exemplo.invalid/a/b.git']) {
+      await banco.consultar('UPDATE salas SET repositorio = $1, branch_commit = $2', [repositorio, commit(3)]);
+      const { pontos: [primeiro] } = await listar();
+      expect([primeiro.issue, primeiro.commits[0]]).toEqual([{ numero: 12 }, { commit: commit(1) }]);
+    }
+  });
+
+  it('retirar devolve a rascunho e avisa quem está na sala, também o que é certo que não tem issue e na encerrada', async () => {
+    const { retirar, listar, avisarPontos } = await comPontos();
+    await mudar(3, `estado = 'impossivel', atraso = 'O repositório mudou.', tentado_em = NULL`);
+    expect((await listar()).pontos[2].podeDevolver).toBe(true);
+    expect((await retirar(2)).status).toBe(204);
+    expect(avisarPontos.mock.calls).toEqual([[A]]);
+    await banco.consultar('UPDATE salas SET encerrada_em = now()');
+    expect((await retirar(3)).status).toBe(204);
+    const { pontos } = await listar();
+    expect([pontos[1], pontos[2]]).toEqual([expect.objectContaining({ situacao: 'rascunho' }), expect.objectContaining({ situacao: 'rascunho' })]);
+    expect(pontos[2]).not.toHaveProperty('atraso');
+  });
+
+  it('se a issue já pode existir, 409, com o motivo, e nada muda; o que não existe, 404', async () => {
+    const { retirar, listar, avisarPontos } = await comPontos();
+    await mudar(1, `estado = 'criando', tentado_em = now()`);
+    await mudar(2, `estado = 'enviado', issue = 3`);
+    await mudar(3, `estado = 'impossivel', tentado_em = now()`);
+    const antes = await listar();
+    for (const numero of [1, 2, 3, 5]) {
+      expect(semCabecalhos(await retirar(numero)), String(numero)).toEqual(comErro(409, 'Este ponto não está mais na fila, e o envio não pode ser cancelado.'));
+    }
+    for (const numero of ['99', '0', '-1', '1e0', 'x', '%00', '99999999999']) expect((await retirar(numero)).status, numero).toBe(404);
+    for (const sala of ['ffffffff', '%2e%2e']) expect((await retirar(1, sala)).status, sala).toBe(404);
+    expect([await listar(), avisarPontos.mock.calls]).toEqual([antes, []]);
+  });
+
+  it('a sala que não existe é 404, e a que não tem pontos vem vazia', async () => {
+    const { pedir } = await comPontos();
+    for (const id of ['ffffffff', '%2e%2e']) expect(semCabecalhos(await pedir('GET', `salas/${id}/pontos`)), id).toEqual(comErro(404, 'Sala não encontrada.'));
+    expect((await pedir('GET', `salas/${B}/pontos`)).dados).toEqual({ encerrada: false, pontos: [], foraDaLista: [] });
+  });
+
+  it('a lista de salas diz quantos pontos há em cada uma, aberta ou encerrada, e nada na que não tem', async () => {
+    const { pedir, pontos } = await comPontos();
+    await pontos.remover(A, 5, (await pontos.daSala(A)).revisao);
+    await mudar(1, `estado = 'rascunho'`);
+    await mudar(2, `atraso = 'A chave não pode criar issues.'`);
+    const contagem = { total: 4, pendentes: 1, atrasados: 1 };
+    const { abertas } = (await pedir('GET', 'salas')).dados;
+    const de = (salas: { id: string }[], id: string) => salas.find((sala) => sala.id === id);
+    expect(de(abertas, A)).toMatchObject({ pontos: contagem });
+    expect(de(abertas, B)).not.toHaveProperty('pontos');
+    await banco.consultar('UPDATE salas SET encerrada_em = now()');
+    const { encerradas } = (await pedir('GET', 'salas')).dados;
+    expect(de(encerradas, A)).toMatchObject({ pontos: contagem });
+    expect(de(encerradas, B)).not.toHaveProperty('pontos');
+  });
+
+  it('o cliente não recebe a contagem na lista dele', async () => {
+    const { pedir } = await comPontos();
+    const { salas } = (await pedir('GET', '/_plataforma/api/salas', undefined, { cookie: cookieDaBia })).dados;
+    expect(salas).toHaveLength(2);
+    for (const sala of salas) expect(sala).not.toHaveProperty('pontos');
   });
 });
 

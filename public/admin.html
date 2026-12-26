@@ -86,6 +86,32 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .conversa p { margin: 0; }
 #recado-conversa { margin: 1rem 0 0; }
 
+/* Só a lista rola: o erro e o botão de fechar ficam à vista. */
+#pontos-da-sala { width: min(46rem, calc(100vw - 2rem)); padding: 0; overflow: hidden; }
+#pontos-da-sala[open] { display: flex; flex-direction: column; }
+#pontos-da-sala h2 { padding: 1rem 1.25rem 0.75rem; }
+#pontos-da-sala p { margin: 0; }
+#pontos-conteudo { position: relative; flex: 1; min-height: 0; padding: 0 1.25rem 1rem; overflow-y: auto; overscroll-behavior: contain; border-block: 1px solid var(--linha); }
+#pontos-conteudo:focus-visible { outline-offset: -3px; }
+#pontos-da-sala ul { padding: 0; list-style: none; }
+#pontos-lista > li { display: grid; gap: 0.5rem; padding: 1rem 0; }
+#pontos-lista > li + li, #pontos-lista:not([hidden]) + #pontos-fora { border-top: 1px solid var(--linha); }
+#pontos-lista h3 { scroll-margin: 0.5rem; }
+#pontos-lista .situacao { font-weight: 600; }
+#pontos-lista :is([data-situacao='na-fila'], [data-situacao='criando']) .situacao::before { background: var(--destaque); }
+#pontos-lista [data-situacao='enviado'] .situacao::before { background: var(--bom); }
+#pontos-lista [data-situacao='impossivel'] .situacao::before { background: var(--ruim); }
+#pontos-da-sala :is(.frase, .descricao, .linha) { white-space: pre-line; overflow-wrap: anywhere; }
+#pontos-da-sala a { color: var(--destaque); }
+.commits { display: flex; flex-wrap: wrap; gap: 0 0.75rem; }
+.devolucao { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+.devolucao p { flex: 1 1 14rem; }
+#pontos-fora { padding-top: 1rem; }
+#pontos-lista-de-fora li { padding: 0.25rem 0; overflow-wrap: anywhere; }
+.rodape-dos-pontos { padding: 0.75rem 1.25rem 1rem; }
+.rodape-dos-pontos p:not(:empty) { padding-bottom: 0.5rem; }
+.rodape-dos-pontos .botoes { margin-top: 0; }
+
 @media (max-width: 760px) {
   .lista li { grid-template-columns: minmax(0, 1fr); }
   .acoes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -427,6 +453,28 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
     <button type="button" id="conversa-mais" hidden>Mostrar a continuação</button>
     <button type="button" class="principal" id="conversa-fechar">Fechar</button>
   </div>
+</dialog>
+<dialog id="pontos-da-sala" aria-labelledby="pontos-titulo">
+  <h2 id="pontos-titulo"></h2>
+  <div id="pontos-conteudo" role="region" aria-labelledby="pontos-titulo" tabindex="0" hidden>
+    <ul id="pontos-lista" role="list" aria-labelledby="pontos-titulo" hidden></ul>
+    <section id="pontos-fora" hidden>
+      <h3 id="pontos-titulo-de-fora">Mudanças fora da lista</h3>
+      <ul id="pontos-lista-de-fora" role="list" aria-labelledby="pontos-titulo-de-fora"></ul>
+    </section>
+  </div>
+  <div class="rodape-dos-pontos">
+    <p class="erro" id="pontos-erro" role="alert"></p>
+    <p id="pontos-recado" role="status"></p>
+    <div class="botoes"><button type="button" class="principal" id="pontos-fechar">Fechar</button></div>
+  </div>
+</dialog>
+<dialog class="ampliada" id="ampliada" aria-labelledby="titulo-da-ampliada">
+  <div class="topo-da-ampliada">
+    <h2 id="titulo-da-ampliada"></h2>
+    <button type="button" id="fechar-ampliada" autofocus>Fechar</button>
+  </div>
+  <div class="imagem-inteira" tabindex="0" role="region" aria-label="Imagem em tamanho real"><img id="imagem-ampliada" alt=""></div>
 </dialog>
 <script type="module" src="/_plataforma/admin.js"></script>
 </body>

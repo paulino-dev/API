@@ -4,6 +4,7 @@ import {
   montarProjetos, montarSalas, mudancas, nomeDaSala, perguntaDoEncerramento, vinculosAMudar,
 } from './admin-estado.js';
 import { criarLista } from './admin-lista.js';
+import { criarPontosDaSala } from './admin-pontos.js';
 import {
   avisoDeDesativar, avisoDoCadastro, criarPreparo, dicaDoRepositorio, limitesDoPreparo, novidadesDoPreparo, preparando,
 } from './admin-preparo.js';
@@ -30,6 +31,9 @@ const preparo = criarPreparo({
   elementos, agir, confirmar, abrirFormulario, fecharFormulario, abrirProjeto, consultar, aoAcabarASessao, pedir: (metodo, caminho, dados) => pedir(metodo, caminho, LIMITE_MS, dados),
   projetoAtual: (id) => dados.projetos?.projetos.find((projeto) => projeto.id === id), opcoes: () => dados.projetos?.opcoes,
 });
+const pontosDaSala = criarPontosDaSala({
+  elementos, confirmar, consultar, pedir: (metodo, caminho, dados) => pedir(metodo, caminho, LIMITE_MS, dados),
+});
 const ACOES = {
   ...conhecimento.acoes,
   ...preparo.acoes,
@@ -45,6 +49,7 @@ const ACOES = {
   entrar: { rotulo: 'Entrar', endereco: ({ id }) => enderecoDaSala(id) },
   aumentarTeto: { rotulo: 'Aumentar teto', agir: abrirTeto },
   conversa: { rotulo: 'Conversa', agir: abrirConversa },
+  pontos: { rotulo: ({ pontos }) => `Pontos (${pontos.total})`, agir: pontosDaSala.abrir },
   verBranch: { rotulo: 'Branch no GitHub', endereco: ({ branchNoGithub }) => branchNoGithub, outraAba: true },
   encerrar: { rotulo: 'Encerrar', agir: confirmarEncerramento },
 };

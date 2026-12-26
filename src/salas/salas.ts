@@ -21,11 +21,14 @@ export interface SalaDoUsuario extends Sala {
   comDemonstracao: boolean;           // os usuários vêm do arquivo do projeto, ou do preparo dele
   branchNoGithub?: string;            // o endereço da branch da sala; falta se ela não foi criada
   atrasoDaBranch?: string;            // por que ela não tem o que está na sala
+  pontos?: ContagemDePontos;          // falta se não há nenhum
 }
+/** `pendentes`: não enviados. `atrasados`: enviados, e ainda sem issue por algum motivo. */
+export interface ContagemDePontos { total: number; pendentes: number; atrasados: number }
 
 /** Para o administrador. Sem `estado`, o Incus não pôde ser consultado, ou está criando ou removendo a instância. */
 export type SalaAberta = Omit<SalaDoUsuario, 'estado'> & { estado?: Sala['estado'] };
-export type SalaEncerrada = Pick<SalaDoUsuario, 'id' | 'projetoNome' | 'donoNome' | 'branch' | 'commit' | 'criadaEm' | 'tetoUsd' | 'gastoUsd' | 'branchNoGithub' | 'atrasoDaBranch'> &
+export type SalaEncerrada = Pick<SalaDoUsuario, 'id' | 'projetoNome' | 'donoNome' | 'branch' | 'commit' | 'criadaEm' | 'tetoUsd' | 'gastoUsd' | 'branchNoGithub' | 'atrasoDaBranch' | 'pontos'> &
   { encerradaEm: string; semCopia?: boolean }; // sem cópia: as alterações do código não puderam ser guardadas
 
 /** O que foi feito das alterações do código da sala encerrada. */
@@ -125,6 +128,7 @@ interface Linha {
   repositorio: string | null;
   branchCommit: string | null;
   branchErro: string | null;
+  pontos: ContagemDePontos;
   tetoUsd: string;                    // o `pg` devolve numeric como texto
   gastoUsd: string;
 }
@@ -252,7 +256,7 @@ export class Salas {
       const { id, projetoNome, donoNome, branch, commit, criadaEm, encerradaEm, guardou, tetoUsd, gastoUsd } = linha;
       return {
         id, projetoNome, donoNome, branch, commit, criadaEm: criadaEm.toISOString(), encerradaEm: encerradaEm!.toISOString(),
-        tetoUsd: Number(tetoUsd), gastoUsd: Number(gastoUsd), ...(guardou === false && { semCopia: true }), ...daBranch(linha),
+        tetoUsd: Number(tetoUsd), gastoUsd: Number(gastoUsd), ...(guardou === false && { semCopia: true }), ...daBranch(linha), ...dosPontos(linha),
       };
     });
     return { salas, haMais: linhas.length > ENCERRADAS_POR_VEZ };
@@ -766,7 +770,10 @@ export class Salas {
          projetos.dados_ficticios IS NOT NULL AS "comDadosFicticios", usuario_id AS "donoId", usuarios.nome AS "donoNome",
          salas.branch, salas.commit, criada_em AS "criadaEm", usada_em AS "usadaEm", encerrada_em AS "encerradaEm",
          teto_usd AS "tetoUsd", gasto_usd AS "gastoUsd", alteracoes_guardadas AS guardou,
-         salas.repositorio, branch_commit AS "branchCommit", branch_erro AS "branchErro"
+         salas.repositorio, branch_commit AS "branchCommit", branch_erro AS "branchErro",
+         (SELECT json_build_object('total', count(*), 'pendentes', count(*) FILTER (WHERE estado = 'rascunho'),
+            'atrasados', count(*) FILTER (WHERE estado IN ('na-fila', 'criando', 'impossivel') AND atraso IS NOT NULL))
+          FROM pontos WHERE sala_id = salas.id AND estado <> 'removido') AS pontos
        FROM salas JOIN projetos ON projetos.id = projeto_id JOIN usuarios ON usuarios.id = usuario_id
        WHERE ${condicaoEOrdem}`,
       parametros,
@@ -805,8 +812,11 @@ function juntar<T extends Pick<Sala, 'id' | 'commit' | 'criadaEm' | 'temposMs'>>
     tetoUsd: Number(linha.tetoUsd),
     gastoUsd: Number(linha.gastoUsd),
     ...daBranch(linha),
+    ...dosPontos(linha),
   };
 }
+
+const dosPontos = ({ pontos }: Linha) => (pontos.total > 0 ? { pontos } : {});
 
 function daBranch({ id, repositorio, branchCommit, branchErro }: Linha) {
   return {

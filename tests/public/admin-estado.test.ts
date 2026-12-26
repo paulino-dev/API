@@ -201,6 +201,19 @@ describe('salas', () => {
     }
   });
 
+  it('os pontos têm a lista deles, e a sala diz o que falta enviar e o que ainda não virou issue', () => {
+    const encerrada = (campos: object) => montarEncerradas([{ ...sala, encerradaEm: '2026-12-25T11:30:00Z', ...campos }])[0]!;
+    for (const montarUma of [montar, encerrada]) {
+      expect(montarUma({}).acoes).not.toContain('pontos');
+      const emDia = montarUma({ pontos: { total: 3, pendentes: 0, atrasados: 0 } });
+      expect([emDia.acoes.includes('pontos'), emDia.avisos, emDia.linhas.length]).toEqual([true, [], montarUma({}).linhas.length]);
+      const item = montarUma({ pontos: { total: 3, pendentes: 1, atrasados: 2 } });
+      expect(item.linhas).toContain('Há 1 ponto não enviado.');
+      expect(item.avisos).toEqual(['2 pontos enviados ainda não viraram issue. O motivo está em "Pontos".']);
+      expect(montarUma({ pontos: { total: 3, pendentes: 0, atrasados: 1 } }).avisos).toEqual(['1 ponto enviado ainda não virou issue. O motivo está em "Pontos".']);
+    }
+  });
+
   it('a pergunta do encerramento diz de quem é a sala', () => {
     expect(perguntaDoEncerramento(sala).titulo).toBe('Encerrar a sala de Bia?');
     expect(perguntaDoEncerramento(sala).texto).toContain('Loja');

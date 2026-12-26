@@ -1,10 +1,11 @@
 import { escrever } from './escrever.js';
+import { criar, criarBotao, rotular } from './partes.js';
 
 /**
  * Desenha os itens de `admin-estado.js` numa lista. Cada um mantém o elemento dele: recriá-lo tiraria o foco de quem usa o
  * teclado. `acoes`: pelo nome, `{ rotulo, agir }` ou, se for um link, `{ rotulo, endereco, outraAba }`; recebem o dado que gerou o item.
  * `oQue` completa o rótulo para o leitor de tela. `titulo`: recebe o foco se o item que o tinha sair da lista. `criarQuadro`: a parte que só
- * alguns itens têm, abaixo da situação, `{ elemento, desenhar(descricao) }`.
+ * alguns itens têm, abaixo da situação, `{ elemento, desenhar(descricao) }`. O rótulo de um botão pode ser uma função do dado.
  */
 export function criarLista({ lista, titulo, acoes, copiar, distinguir = () => '', criarQuadro }) {
   const itens = new Map(); // o que está na tela, pelo id
@@ -82,7 +83,7 @@ export function criarLista({ lista, titulo, acoes, copiar, distinguir = () => ''
       for (const nome of nomes) {
         if (item.botoes.has(nome)) continue;
         const { rotulo, agir, endereco, outraAba, principal } = acoes[nome];
-        const botao = endereco ? criarLink(rotulo, endereco(item.dado), outraAba) : criarBotao(rotulo, () => agir(item.dado));
+        const botao = endereco ? criarLink(rotulo, endereco(item.dado), outraAba) : criarBotao(rotuloDe(rotulo, item.dado), () => agir(item.dado));
         if (principal) botao.className = 'principal';
         item.botoes.set(nome, botao);
       }
@@ -91,6 +92,7 @@ export function criarLista({ lista, titulo, acoes, copiar, distinguir = () => ''
       if (comFoco?.isConnected && comFoco !== document.activeElement) comFoco.focus({ preventScroll: true });
     }
     for (const [nome, botao] of item.botoes) {
+      if (!acoes[nome].endereco) rotular(botao, rotuloDe(acoes[nome].rotulo, item.dado));
       escrever(botao.querySelector('span'), `${acoes[nome].oQue ?? ''}${deQual}`);
       botao.disabled = ocupado; // no link, não tem efeito
     }
@@ -99,18 +101,7 @@ export function criarLista({ lista, titulo, acoes, copiar, distinguir = () => ''
   return { desenhar, tituloDe: (id) => itens.get(id)?.titulo, primeiroBotao: (id) => itens.get(id)?.botoes.values().next().value };
 }
 
-function criar(nome, classe = '') {
-  return Object.assign(document.createElement(nome), { className: classe });
-}
-
-/** O `span` diz ao leitor de tela de que item é o botão. */
-function criarBotao(rotulo, aoClicar) {
-  const botao = criar('button');
-  botao.type = 'button';
-  botao.append(rotulo, criar('span', 'so-leitor'));
-  botao.addEventListener('click', aoClicar);
-  return botao;
-}
+const rotuloDe = (rotulo, dado) => (typeof rotulo === 'function' ? rotulo(dado) : rotulo);
 
 function criarLink(rotulo, endereco, outraAba) {
   const link = criar('a', 'botao');

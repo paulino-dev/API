@@ -153,4 +153,6 @@ it('o leitor de tela sabe o que mudou na lista, e nada na primeira vez', () => {
   expect(novidades(antes, depois)).toBe(
     'Mudou: Ponto 1. Ponto 3: enviado. Ponto 4: a mudança foi desfeita. Novo na lista: Ponto 5. Saiu da lista: Ponto 2. Fora da lista: Mudança 8.');
   expect(novidades(lista([ponto(3, { situacao: 'na-fila' })]), lista([ponto(3)]))).toBe('Voltou à lista: Ponto 3.');
+  expect(novidades(lista([], 7), lista())).toBe('Saiu das mudanças fora da lista: Mudança 7.');
+  expect(novidades(lista([], 7), lista([ponto(1)]))).toBe('Novo na lista: Ponto 1.'); // a mudança entrou nele
 });

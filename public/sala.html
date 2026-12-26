@@ -232,11 +232,6 @@ iframe { width: 100%; height: 100%; border: 0; color-scheme: light; background: 
 .pontos :is(.frase, .descricao, .simulado) { white-space: pre-line; overflow-wrap: anywhere; }
 .pontos :is(.tela, .simulado, .situacao) { font-size: 0.875rem; color: var(--texto-suave); overflow-wrap: anywhere; }
 .pontos .situacao { font-weight: 600; }
-.pontos .imagens { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
-.pontos figure { margin: 0; }
-.pontos figcaption { margin-bottom: 0.25rem; font-size: 0.875rem; font-weight: 600; }
-.pontos figure button { display: block; width: 100%; min-height: 0; padding: 0; overflow: hidden; border-color: var(--linha); cursor: zoom-in; }
-.pontos img { display: block; width: 100%; height: 12rem; object-fit: contain; background: var(--fundo-do-preview); }
 .pontos .acoes, .botoes { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .pontos form { display: grid; justify-content: stretch; gap: 0.25rem; }
 .pontos form label { font-size: 0.875rem; font-weight: 600; }
@@ -258,7 +253,7 @@ iframe { width: 100%; height: 100%; border: 0; color-scheme: light; background: 
 .pontos .conflito .atual { max-height: 12rem; overflow-y: auto; white-space: pre-line; overflow-wrap: anywhere; }
 .pontos .conflito p:is(:nth-child(2), :last-child) { font-weight: 600; }
 .conferir { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.75rem; padding: 0.5rem 0.75rem; background: var(--fundo-do-bloco); border: 1px solid var(--destaque); border-radius: 4px; }
-.rodape .conferir p { padding: 0; font-weight: 600; }
+.rodape .conferir p { min-width: 0; max-height: 30vh; padding: 0; overflow-y: auto; font-weight: 600; overflow-wrap: anywhere; }
 .conferir button { flex: none; }
 .itens-da-pergunta { max-height: min(14.5rem, 40vh); /* corta uma linha ao meio: há mais abaixo */ margin: 0.5rem 0 0; padding: 0; overflow-y: auto; list-style: none; overflow-wrap: anywhere; }
 .itens-da-pergunta li + li { margin-top: 0.25rem; }
@@ -266,13 +261,6 @@ iframe { width: 100%; height: 100%; border: 0; color-scheme: light; background: 
 .rodape p { font-size: 0.875rem; }
 .rodape p:not(:empty) { padding-bottom: 0.5rem; }
 .botoes { justify-content: flex-end; }
-.ampliada { width: fit-content; max-width: calc(100vw - 1rem); max-height: calc(100vh - 1rem); max-height: calc(100dvh - 1rem); padding: 0; }
-.ampliada[open] { display: flex; flex-direction: column; }
-.topo-da-ampliada { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.5rem 0.5rem 0.5rem 1rem; }
-.topo-da-ampliada h2 { min-width: 0; font-size: 1rem; overflow-wrap: anywhere; }
-.imagem-inteira { min-height: 0; overflow: auto; overscroll-behavior: contain; }
-.imagem-inteira:focus-visible { outline-offset: -3px; }
-.imagem-inteira img { display: block; }
 
 [data-estado='pronta'] h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
@@ -300,7 +288,6 @@ iframe { width: 100%; height: 100%; border: 0; color-scheme: light; background: 
   [data-estado='pronta'][data-vista='aplicacao'] .chat { display: none; }
   .revisao { width: 100%; max-width: none; height: 100vh; height: 100dvh; max-height: none; border: 0; border-radius: 0; }
   .revisao :is(h2, .conteudo, .rodape) { padding-inline: 1rem; }
-  .pontos .imagens { grid-template-columns: minmax(0, 1fr); }
   .rodape .botoes button { flex: 1 1 auto; }
   #confirmacao form:has(#revisar-antes:not([hidden])) { flex-direction: column; align-items: stretch; }
 }

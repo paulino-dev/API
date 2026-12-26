@@ -109,3 +109,20 @@ dialog form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.
 .mensagem.agente li + li { margin-top: 0.25rem; }
 .mensagem:is(.aviso, .erro) { padding-left: 0.75rem; font-size: 0.875rem; color: var(--texto-suave); border-left: 3px solid var(--linha); }
 .mensagem.erro { color: var(--ruim); border-color: var(--ruim); }
+
+/* As imagens de um ponto, na sala e na administração. */
+.imagens { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
+.imagens figure { margin: 0; }
+.imagens figcaption { margin-bottom: 0.25rem; font-size: 0.875rem; font-weight: 600; }
+.imagens button { display: block; width: 100%; min-height: 0; padding: 0; overflow: hidden; border-color: var(--linha); cursor: zoom-in; }
+.imagens img { display: block; width: 100%; height: 12rem; object-fit: contain; background: var(--fundo-do-preview); }
+.ampliada { width: fit-content; max-width: calc(100vw - 1rem); max-height: calc(100vh - 1rem); max-height: calc(100dvh - 1rem); padding: 0; }
+.ampliada[open] { display: flex; flex-direction: column; }
+.topo-da-ampliada { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.5rem 0.5rem 0.5rem 1rem; }
+.topo-da-ampliada h2 { min-width: 0; font-size: 1rem; overflow-wrap: anywhere; }
+.imagem-inteira { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.imagem-inteira:focus-visible { outline-offset: -3px; }
+.imagem-inteira img { display: block; }
+@media (max-width: 760px) {
+  .imagens { grid-template-columns: minmax(0, 1fr); }
+}

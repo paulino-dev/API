@@ -1,6 +1,6 @@
 import { montarPreparo, preparando } from './admin-preparo.js';
 import { dataEHora, emDolares, ultimoUso } from './inicio-estado.js';
-import { avisoDePendencias } from './pontos-estado.js';
+import { avisoDePendencias, contarPontos } from './pontos-estado.js';
 
 // O que a administração mostra, sem tocar na página. Cada lista vira itens com a mesma forma:
 // { id, estado, titulo, situacao, textos, linhas, avisos, comando, motivo, acoes }, em que `acoes` são nomes que a tela conhece. Os projetos têm também
@@ -143,10 +143,11 @@ export function montarSalas(salas, agora) {
         !semDono && gastoETeto(sala),
         juntos([uso && !semDono && `Último uso: ${uso}`, abertura(sala) && `aberta em ${dataEHora(criadaEm)}`]),
         versao(sala),
+        naoEnviados(sala),
       ].filter(Boolean),
-      avisos: [naoGuardou && NAO_GUARDOU, !semDono && gastoUsd >= tetoUsd && NO_TETO, atraso(sala)].filter(Boolean),
+      avisos: [naoGuardou && NAO_GUARDOU, !semDono && gastoUsd >= tetoUsd && NO_TETO, atraso(sala), semIssue(sala)].filter(Boolean),
       motivo: [motivoDaFalha, naoGuardou].filter(Boolean).join('\n'),
-      acoes: semDono ? ['encerrar'] : ['entrar', 'aumentarTeto', 'conversa', ...daBranch(sala), 'encerrar'],
+      acoes: semDono ? ['encerrar'] : ['entrar', 'aumentarTeto', 'conversa', ...dosPontos(sala), ...daBranch(sala), 'encerrar'],
     };
   });
 }
@@ -154,8 +155,8 @@ export function montarSalas(salas, agora) {
 export function montarEncerradas(salas) {
   return salas.map((sala) => ({
     ...ITEM, id: sala.id, estado: 'encerrada', titulo: nomeDaSala(sala), situacao: `Encerrada em ${dataEHora(sala.encerradaEm)}`,
-    linhas: [gastoETeto(sala), versao(sala)], acoes: ['conversa', ...daBranch(sala)],
-    avisos: [sala.semCopia && 'Não foi possível guardar uma cópia das alterações do código.', atraso(sala)].filter(Boolean),
+    linhas: [gastoETeto(sala), versao(sala), naoEnviados(sala)].filter(Boolean), acoes: ['conversa', ...dosPontos(sala), ...daBranch(sala)],
+    avisos: [sala.semCopia && 'Não foi possível guardar uma cópia das alterações do código.', atraso(sala), semIssue(sala)].filter(Boolean),
   }));
 }
 
@@ -163,6 +164,10 @@ export function nomeDaSala({ projetoNome, donoNome, minha, semDono }) {
   return semDono ? `${projetoNome}, sem dono` : `${projetoNome}, de ${donoNome}${minha ? ' (você)' : ''}`;
 }
 
+const dosPontos = ({ pontos }) => (pontos ? ['pontos'] : []);
+const naoEnviados = ({ pontos }) => avisoDePendencias({ pontos: pontos?.pendentes });
+const semIssue = ({ pontos }) => pontos?.atrasados > 0
+  && `${contarPontos(pontos.atrasados)} ${pontos.atrasados === 1 ? 'enviado ainda não virou' : 'enviados ainda não viraram'} issue. O motivo está em "Pontos".`;
 const daBranch = ({ branchNoGithub }) => (branchNoGithub ? ['verBranch'] : []);
 const atraso = ({ branchNoGithub, atrasoDaBranch }) => atrasoDaBranch
   && `${branchNoGithub ? 'A branch no GitHub está atrasada' : 'As alterações ainda não estão no GitHub'}: ${atrasoDaBranch}`;
