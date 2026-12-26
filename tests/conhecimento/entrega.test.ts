@@ -70,6 +70,17 @@ it('com milhares de textos no máximo, o arquivo não passa de um tamanho razoá
   expect(JSON.stringify(anotacoes).length).toBeLessThan(2_100_000);
 });
 
+it('as comparações têm um tempo só para todas; depois dele, não se sabe o que mudou, e a entrega sai', async () => {
+  const mudou = { arquivos: ['a'], total: 1 };
+  const alterados = vi.fn((de: string) => (de === 'rapido' ? Promise.resolve(mudou) : new Promise<undefined>(() => {})));
+  const { anotacoes } = await montarEntrega(
+    { conhecimento: { doProduto: async () => ['rapido', 'preso', 'depois'].map((commit) => produto(commit, 't', commit)), tecnicoPara: async () => [] }, alterados, prazoDasComparacoesMs: 1000 },
+    { projetoId: 'pomar', tecnologias: [], commit: AGORA },
+  );
+  expect(anotacoes.map((conhecida) => conhecida.mudou)).toEqual([mudou, 'nao-se-sabe', 'nao-se-sabe']);
+  expect(alterados).toHaveBeenCalledTimes(2);
+});
+
 it('a de produto com outro commit diz o que mudou desde ela; cada commit é comparado uma vez', async () => {
   const mudou = { arquivos: ['src/a.ts'], total: 70 };
   const comparar = vi.fn(async (de: string, _ate: string) => (de === ANTES ? mudou : de === 'igual' ? { arquivos: [], total: 0 } : undefined));

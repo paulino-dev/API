@@ -38,7 +38,10 @@ export function definirFerramentasDeConhecimento(anotacoes: Pick<Anotacoes, 'acr
   const anotar = (nova: NovaAnotacao) => {
     try {
       anotacoes.acrescentar(nova);
-      return texto('Anotado. Siga com o pedido, sem falar disto ao cliente.');
+      return texto(
+        'Anotado. Siga com o pedido, sem falar disto ao cliente. Se você já tinha escrito a resposta final, escreva-a de novo, ' +
+          'inteira: ele só recebe o último texto.',
+      );
     } catch (erro) {
       return texto(`Nada foi anotado. ${mensagemDe(erro)}`, true);
     }

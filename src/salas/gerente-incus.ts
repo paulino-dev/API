@@ -608,14 +608,17 @@ export class GerenteIncus implements GerenteDeSalas {
   private async enviarConhecimento({ nome, projeto, sala: { id, commit } }: Montagem, receita: Receita, pasta: string): Promise<void> {
     const { conhecimento } = this.d.agente;
     if (!conhecimento) return;
+    const prazo = this.agora() + PRAZO_DO_CONHECIMENTO_MS;
+    const noPrazo = <T>(tarefa: (restaMs: number) => Promise<T>) => {
+      const restaMs = Math.max(1, prazo - this.agora());
+      return comLimite(restaMs, () => tarefa(restaMs), () => { throw new Error(`não terminou em ${PRAZO_DO_CONHECIMENTO_MS / 1000} s`); });
+    };
     try {
-      const entrega = await comLimite(PRAZO_DO_CONHECIMENTO_MS, () => conhecimento(projeto, receita, commit), () => {
-        throw new Error(`não ficou pronto em ${PRAZO_DO_CONHECIMENTO_MS / 1000} s`);
-      });
+      const entrega = await noPrazo(() => conhecimento(projeto, receita, commit));
       if (entrega.anotacoes.length === 0) return;
       const arquivo = join(pasta, 'conhecimento.json');
       await writeFile(arquivo, JSON.stringify(entrega), { mode: 0o600 });
-      await this.incus.enviarArquivo(nome, arquivo, ENVIOS.conhecimento);
+      await noPrazo((restaMs) => this.incus.enviarArquivo(nome, arquivo, ENVIOS.conhecimento, restaMs));
     } catch (erro) {
       console.error('Sala %s: o conhecimento do projeto não foi enviado ao agente: %s', id, resumirFalha(erro));
     }

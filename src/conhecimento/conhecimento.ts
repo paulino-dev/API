@@ -88,7 +88,7 @@ interface Linha {
 const TABELAS: Record<Sobre, string> = { produto: 'conhecimento_do_produto', tecnico: 'conhecimento_tecnico' };
 const CAMPOS: Record<Sobre, string[]> = { produto: ['texto'], tecnico: ['tecnologias', 'funcionou', 'naoFuncionou'] };
 const DO_PROJETO = 'projetos.nome AS projeto_nome, projetos.repositorio AS projeto_repositorio';
-// Com mais do que isto, só os assuntos, de até 120 caracteres, já não caberiam nos 24.000 de uma entrega à sala.
+// Com mais do que isto, boa parte já não apareceria nem pelo assunto numa entrega à sala, que mostra até 12.000 caracteres deles.
 const MAXIMO_POR_PROJETO = 200; // em cada tabela
 const QUANTAS_POR_VEZ = 50; // na lista do administrador
 const FORMATO_DO_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;

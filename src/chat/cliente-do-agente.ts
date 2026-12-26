@@ -52,6 +52,9 @@ const VALIDACOES: Record<Evento['tipo'], (evento: Campos) => boolean> = {
   entrar: (e) => e.n === undefined && eTexto(e.perfil),
 };
 
+/** O agente respondeu, e pedir de novo não adiantaria. */
+export class RespostaInvalida extends Error {}
+
 /** Sai sempre igual para a mesma sala: a plataforma pode reiniciar sem guardar os tokens. */
 export function tokenDoAgente(segredo: Buffer, salaId: string): string {
   return createHmac('sha256', segredo).update(`agente:${salaId}`).digest('hex');
@@ -92,7 +95,7 @@ export class ClienteDoAgente {
     } catch {
       // Fica sem valor: a mensagem original mostraria um pedaço do que veio.
     }
-    if (!Array.isArray(dados)) throw new Error('O serviço do agente mandou anotações num formato inválido.');
+    if (!Array.isArray(dados)) throw new RespostaInvalida('O serviço do agente mandou anotações num formato inválido.');
     const numeradas = dados.filter((item): item is Anotacao => eObjeto(item) && eNumero(item.n));
     if (numeradas.length < dados.length) console.error('O serviço do agente mandou anotações sem número válido, que foram ignoradas.');
     // O cursor passa a ser o maior número recebido: as que ficam para a próxima vez têm de ser as últimas.
@@ -192,7 +195,7 @@ export class ClienteDoAgente {
         resposta.on('data', (parte: Buffer) => {
           tamanho += parte.length;
           if (tamanho <= limite) return void partes.push(parte);
-          rejeitar(new Error(`A resposta do serviço do agente passou de ${limite} bytes.`));
+          rejeitar(new RespostaInvalida(`A resposta do serviço do agente passou de ${limite} bytes.`));
           pedido.destroy();
         });
         resposta.on('end', () => resolver({ status: resposta.statusCode!, corpo: Buffer.concat(partes).toString() }));

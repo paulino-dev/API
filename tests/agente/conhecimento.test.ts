@@ -65,6 +65,7 @@ it('as regras: o que anotar em cada uma, o que nunca, e nada disso chega ao clie
   for (const trecho of ['anotar_produto', 'anotar_tecnico', 'consultar_conhecimento', 'Por exemplo', 'senhas', 'dados de pessoas', 'o que o cliente disse',
     'nome do projeto', 'mesmo assunto', 'protótipo', 'só quando o pedido passar por']) expect(texto).toContain(trecho);
   expect(texto).toMatch(/não conte ao cliente/i);
+  expect(texto).toMatch(/antes da resposta final[^]*última coisa que você escreve/);
   // A frase que antecede as outras ferramentas revelaria a anotação.
   expect(texto).toMatch(/Antes de usar qualquer ferramenta, menos as de anotar e consultar/);
 });

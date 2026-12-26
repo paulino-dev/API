@@ -153,9 +153,9 @@ export class ClienteIncus {
     throw new ErroDoIncus(`Falha no comando "${comando}" na VM ${nome}: ${detalhe}`, resultado);
   }
 
-  async enviarArquivo(nome: string, origem: string, destinoNaVm: string): Promise<void> {
+  async enviarArquivo(nome: string, origem: string, destinoNaVm: string, limiteMs?: number): Promise<void> {
     // `destinoNaVm` é absoluto, então a barra já separa o nome da instância.
-    await this.exigir(['file', 'push', origem, `${nome}${destinoNaVm}`]);
+    await this.exigir(['file', 'push', origem, `${nome}${destinoNaVm}`], limiteMs);
   }
 
   private async consultarInstancias(): Promise<InstanciaIncus[]> {

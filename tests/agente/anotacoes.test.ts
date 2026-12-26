@@ -1,4 +1,4 @@
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -86,6 +86,38 @@ describe('anotar', () => {
     const anotacoes = new Anotacoes(pasta);
     expect(anotacoes.todas.map(({ n }) => n)).toEqual([7]);
     expect(anotacoes.acrescentar(produto('nova')).n).toBe(8);
+  });
+
+  it('lembra que a resposta já escrita precisa ser repetida', async () => {
+    expect((await preparar().usar('anotar_produto', { assunto: 'a', texto: 'b' })).texto).toMatch(/resposta final[^]*de novo, inteira/);
+  });
+
+  it('sem conseguir ler as anteriores, não grava nem entrega nada; quando consegue, continua a contagem', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mkdirSync(arquivo()); // no lugar do arquivo, uma pasta: a leitura falha
+    const { usar, anotacoes } = preparar();
+    expect((await usar('anotar_produto', { assunto: 'a', texto: 'b' })).erro).toBe(true);
+    expect((await usar('consultar_conhecimento', { assunto: 'a' })).erro).toBe(false);
+    expect(() => anotacoes.desde(0)).toThrow();
+    rmSync(arquivo(), { recursive: true });
+    const antiga = '{"n":7,"sobre":"produto","assunto":"antiga","texto":"t"}\n';
+    writeFileSync(arquivo(), antiga);
+    expect((await usar('anotar_produto', { assunto: 'nova', texto: 'b' })).erro).toBe(false);
+    expect(readFileSync(arquivo(), 'utf8').startsWith(antiga)).toBe(true);
+    expect(anotacoes.desde(0).map(({ n }) => n)).toEqual([7, 8]);
+  });
+
+  it('sem acesso à pasta, não toma o arquivo por inexistente', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    new Anotacoes(pasta).acrescentar(produto('um'));
+    chmodSync(pasta, 0o000);
+    const anotacoes = new Anotacoes(pasta);
+    try {
+      expect(() => anotacoes.desde(0)).toThrow();
+    } finally {
+      chmodSync(pasta, 0o700);
+    }
+    expect(anotacoes.acrescentar(produto('dois')).n).toBe(2);
   });
 
   it('sem poder gravar, a ferramenta diz que falhou', async () => {

@@ -108,6 +108,7 @@ try {
     terminarEspelho: (id, prazoMs) => espelho.terminar(id, prazoMs),
     terminarAnotacoes: (id, prazoMs) => anotacoes.terminar(id, prazoMs),
   });
+  salas.aoEncerrar((id) => anotacoes.esquecer(id));
   const espelho = new Espelho({
     banco, projetos, salas, gerente, pastaDeDados,
     github: {

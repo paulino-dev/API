@@ -1,5 +1,6 @@
 import { emLinha } from '../../agente/src/conhecimento.ts';
 import type { Conhecida, EntregaDeConhecimento } from '../../agente/src/protocolo.ts';
+import { comLimite } from '../com-limite.js';
 import type { Conhecimento, GuardadaDeProduto, GuardadaTecnica, Tecnologia } from './conhecimento.js';
 
 /** `arquivos` pode trazer só os primeiros. */
@@ -8,6 +9,7 @@ export interface Alterados { arquivos: string[]; total: number }
 export interface DependenciasDaEntrega {
   conhecimento: Pick<Conhecimento, 'doProduto' | 'tecnicoPara'>;
   alterados: (de: string, ate: string) => Promise<Alterados | undefined>; // `undefined` se não dá para saber
+  prazoDasComparacoesMs?: number; // de todas
 }
 
 // Em caracteres, como aparecem nas instruções do agente.
@@ -15,6 +17,7 @@ const LIMITE_DAS_INTEIRAS = 24_000;
 const PARTE_DO_PRODUTO = LIMITE_DAS_INTEIRAS / 2; // o que um lado não usar fica para o outro
 const LIMITE_DOS_ASSUNTOS = 12_000;
 const LIMITE_DO_ARQUIVO = 2_000_000; // com o que só aparece ao procurar
+const PRAZO_DAS_COMPARACOES_MS = 5000;
 const COMMITS_COMPARADOS = 30; // das anotações mais recentes
 
 /**
@@ -44,12 +47,18 @@ export async function montarEntrega(
 
 /** Por commit, o que mudou dele até o da sala; falta em quem não mudou nada. */
 async function compararCommits(
-  { alterados }: DependenciasDaEntrega, commits: string[], atual: string,
+  { alterados, prazoDasComparacoesMs = PRAZO_DAS_COMPARACOES_MS }: DependenciasDaEntrega, commits: string[], atual: string,
 ): Promise<Map<string, NonNullable<Conhecida['mudou']>>> {
   const mudancas = new Map<string, NonNullable<Conhecida['mudou']>>();
   const outros = [...new Set(commits)].filter((commit) => commit !== atual || !commit);
+  const prazo = performance.now() + prazoDasComparacoesMs;
+  let venceu = false; // o relógio do prazo pode tocar um pouco antes da hora
   for (const [i, commit] of outros.entries()) {
-    const mudou = i < COMMITS_COMPARADOS ? await alterados(commit, atual) : undefined;
+    const restaMs = prazo - performance.now();
+    venceu ||= restaMs <= 0;
+    const mudou = i < COMMITS_COMPARADOS && !venceu
+      ? await comLimite(restaMs, () => alterados(commit, atual), () => void (venceu = true))
+      : undefined;
     if (mudou?.total !== 0) mudancas.set(commit, mudou ?? 'nao-se-sabe');
   }
   return mudancas;

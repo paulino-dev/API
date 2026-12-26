@@ -396,6 +396,14 @@ describe('GerenteIncus: agente', () => {
     expect(registro).toHaveBeenCalledOnce();
   });
 
+  it('nem o envio dele que não termina', async () => {
+    const conhecimento = async (): Promise<EntregaDeConhecimento> => ({ anotacoes: [{ detalhe: 'inteira', sobre: 'produto', assunto: 'a', texto: 't' }] });
+    const { criar, terminar, chamadas } = montar({ conhecimento, interceptar: (a) => (a.at(-1)!.endsWith('/conhecimento.json') ? new Promise(() => {}) : undefined) });
+    expect((await terminar((await criar()).id)).estado).toBe('pronta');
+    expect(chamadas.some((c) => c.at(-1) === INICIAR_AGENTE)).toBe(true);
+    expect(registro).toHaveBeenCalledOnce();
+  });
+
   it('nem o envio dele que falha', async () => {
     const conhecimento = async (): Promise<EntregaDeConhecimento> => ({ anotacoes: [{ detalhe: 'inteira', sobre: 'produto', assunto: 'a', texto: 't' }] });
     const { criar, terminar, chamadas } = montar({ conhecimento, interceptar: (a) => (a.at(-1)!.endsWith('/conhecimento.json') ? falha('quebrou') : undefined) });

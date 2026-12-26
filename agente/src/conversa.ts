@@ -5,7 +5,7 @@ import type { Atividade, Evento } from './protocolo.ts';
 import type { Publicador } from './publicacao.ts';
 import { RegistroDaConversa, type NovoEvento } from './registro.ts';
 import {
-  atividadeDaFerramenta, AVISO_DE_FALHA, classificarFalha, montarOpcoesDoSdk, naoAdiantaInsistir, perdeuASessao,
+  AcompanhamentoDaResposta, atividadeDaFerramenta, AVISO_DE_FALHA, classificarFalha, montarOpcoesDoSdk, naoAdiantaInsistir, perdeuASessao,
   type Desfecho,
 } from './sdk.ts';
 import { criarFiltro } from './segredos.ts';
@@ -40,6 +40,10 @@ const PEDIDO_DE_PUBLICACAO =
   'O rascunho tem mudança que não foi publicada, e o cliente não a vê. Se ela faz parte do pedido, termine e use ' +
   '`publicar` agora. Se não faz, volte os arquivos ao que estavam. Depois, escreva de novo a resposta final ' +
   'ao cliente, completa, sem mencionar esta mensagem: ele não a viu.';
+
+const PEDIDO_DE_RESPOSTA =
+  'O cliente só recebe o seu último texto, e você fez uma anotação depois de escrever. Escreva agora a resposta final a ele, ' +
+  'completa, sem usar ferramentas e sem mencionar esta mensagem nem a anotação.';
 
 /** Na sessão retomada, o modelo ainda se lembra das edições que foram descartadas. Explicado em instrucoes.ts. */
 const AVISO_AO_MODELO =
@@ -167,16 +171,25 @@ export class Conversa implements ConversaDoServico {
 
   /** Volta com o rascunho igual ao publicado, ou com o descarte pendente. */
   private async consultarEPublicar(pedido: Pedido, texto: string): Promise<Desfecho> {
-    let desfecho = await this.consultar(pedido, texto);
+    let desfecho = await this.consultarAteAResposta(pedido, texto);
     let sobrou = desfecho.situacao === 'concluido' && (await this.haMudancaNaoPublicada());
     if (sobrou && !pedido.interrompido && this.saldo(pedido) >= MENOR_ORCAMENTO_USD) {
-      desfecho = await this.consultar(pedido, PEDIDO_DE_PUBLICACAO);
+      desfecho = await this.consultarAteAResposta(pedido, PEDIDO_DE_PUBLICACAO);
       sobrou = desfecho.situacao === 'concluido' && (await this.haMudancaNaoPublicada());
     }
     if (sobrou) desfecho = pedido.interrompido ? { situacao: 'interrompido' } : { ...desfecho, aviso: AVISO_DE_DESCARTE };
     // Uma publicação em andamento termina antes: o publicador faz uma coisa por vez.
     if (sobrou || desfecho.situacao !== 'concluido') await this.descartarRascunho();
     return desfecho;
+  }
+
+  /** Pede de novo, uma vez, a resposta que uma anotação deixou para trás. Se não der, vale a que veio. */
+  private async consultarAteAResposta(pedido: Pedido, texto: string): Promise<Desfecho> {
+    const desfecho = await this.consultar(pedido, texto);
+    if (!desfecho.respostaPerdida || pedido.interrompido || this.saldo(pedido) < MENOR_ORCAMENTO_USD) return desfecho;
+    const outro = await this.consultar(pedido, PEDIDO_DE_RESPOSTA);
+    if (outro.situacao === 'interrompido') return outro;
+    return outro.situacao === 'concluido' && outro.resposta?.trim() ? outro : desfecho;
   }
 
   private async consultar(pedido: Pedido, texto: string): Promise<Desfecho> {
@@ -194,6 +207,7 @@ export class Conversa implements ConversaDoServico {
     let resultado: SDKResultMessage | undefined;
     let erroDaApi: string | undefined;
     let falha: unknown;
+    const escrita = new AcompanhamentoDaResposta();
     try {
       const options = {
         ...montarOpcoesDoSdk(this.opcoes),
@@ -213,6 +227,7 @@ export class Conversa implements ConversaDoServico {
         } else if (mensagem.type === 'stream_event') {
           this.acompanhar(pedido, mensagem.event);
         } else if (mensagem.type === 'assistant') {
+          if (!mensagem.parent_tool_use_id) escrita.ver(mensagem.message.content as Parameters<typeof escrita.ver>[0]);
           erroDaApi = mensagem.error; // o que vale é o último: do resto o SDK se recuperou
           if (erroDaApi) this.registrarFalha(`Erro da API: ${erroDaApi}`, JSON.stringify(mensagem.message.content));
         } else if (mensagem.type === 'result') {
@@ -227,7 +242,8 @@ export class Conversa implements ConversaDoServico {
     }
 
     if (resultado?.subtype === 'success' && !resultado.is_error && !erroDaApi) {
-      return { situacao: 'concluido', resposta: resultado.result };
+      const { result: resposta } = resultado;
+      return { situacao: 'concluido', resposta, ...(escrita.perdida(resposta) && { respostaPerdida: true }) };
     }
     if (sessao && perdeuASessao(resultado)) return 'sessao-perdida';
     if (pedido.interrompido) return { situacao: 'interrompido' };

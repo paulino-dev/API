@@ -3,7 +3,7 @@ import http, { type RequestListener } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Evento } from '../../agente/src/protocolo.ts';
 import { criarServidorDoAgente } from '../../agente/src/servidor.ts';
-import { ClienteDoAgente, tokenDoAgente, type PrazosDoCliente } from '../../src/chat/cliente-do-agente.js';
+import { ClienteDoAgente, RespostaInvalida, tokenDoAgente, type PrazosDoCliente } from '../../src/chat/cliente-do-agente.js';
 import type { Endereco } from '../../src/salas/gerente.js';
 import { ConversaFalsa, escutar, pedido, subirServico, TOKEN } from '../apoio/servico-falso.js';
 
@@ -134,6 +134,13 @@ describe('ClienteDoAgente: anotações', () => {
     const erro: unknown = await (await responder(corpo, status)).cliente.anotacoes(0).catch((motivo: unknown) => motivo);
     expect(erro).toBeInstanceOf(Error);
     expect((erro as Error).message.length).toBeLessThan(200);
+  });
+
+  it('distingue a resposta que não serve da falha passageira', async () => {
+    const pedir = async (corpo: string, status = 200): Promise<unknown> => (await responder(corpo, status)).cliente.anotacoes(0).catch((erro: unknown) => erro);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    for (const corpo of ['{', '{}', ' '.repeat(1024 * 1024 + 1)]) expect(await pedir(corpo)).toBeInstanceOf(RespostaInvalida);
+    expect(await pedir('', 500)).not.toBeInstanceOf(RespostaInvalida);
   });
 
   it('sem resposta no prazo, ou cancelada, lança', async () => {

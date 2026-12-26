@@ -6,6 +6,7 @@ export interface Desfecho {
   situacao: Situacao;
   aviso?: string;
   resposta?: string;
+  respostaPerdida?: true; // o cliente pode ter ficado sem a completa, escrita antes de uma anotação
 }
 
 const AVISO_DO_TETO = 'Esta sala chegou ao limite de gasto. Fale com a equipe para continuar.';
@@ -45,6 +46,32 @@ export function atividadeDaFerramenta(nome: string): Atividade | undefined {
   if (FERRAMENTAS_DE_LEITURA.includes(nome)) return 'pensando';
   if (FERRAMENTAS_DE_MUDANCA.includes(nome)) return 'alterando';
   return undefined;
+}
+
+/**
+ * O SDK só devolve o último texto. Se o agente responde, anota e termina, a resposta ficou para trás; e não há como saber se o
+ * texto de antes era ela ou só um comentário.
+ */
+export class AcompanhamentoDaResposta {
+  private escritos = 0; // caracteres desde a última ferramenta que não é de anotar
+  private antesDeAnotar?: number;
+
+  ver(blocos: { type: string; text?: string; name?: string }[]): void {
+    for (const { type, text = '', name = '' } of blocos) {
+      if (type === 'text') this.escritos += text.trim().length;
+      else if (type !== 'tool_use') continue;
+      else if (/^mcp__\w+?__anotar_/.test(name)) this.antesDeAnotar = this.escritos;
+      else {
+        this.escritos = 0;
+        this.antesDeAnotar = undefined;
+      }
+    }
+  }
+
+  perdida(final: string): boolean {
+    const { length } = final.trim();
+    return this.antesDeAnotar !== undefined && (length === 0 || length < this.antesDeAnotar);
+  }
 }
 
 export function perdeuASessao(resultado: SDKResultMessage | undefined): boolean {

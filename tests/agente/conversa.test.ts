@@ -481,6 +481,58 @@ it('volta a gravar mesmo se nem criar eventos.jsonl tinha sido possível', async
   expect(historico(await abrir())).toHaveLength(3);
 });
 
+describe('anotação depois da resposta', () => {
+  const RESPOSTA = 'Agora só o gerente cancela o pedido, e a tela mostra o motivo.';
+  const mensagem = (...content: unknown[]) => ({ type: 'assistant', parent_tool_use_id: null, message: { content } });
+  const escreveu = (text: string) => ({ type: 'text', text });
+  const usou = (nome: string) => ({ type: 'tool_use', name: nome.startsWith('anotar') ? `mcp__sala__${nome}` : nome });
+  const roteiro = (total: number, resultado: string, ...mensagens: unknown[]): Roteiro => async function* () {
+    yield inicio();
+    yield* mensagens;
+    yield sucesso(total, resultado);
+  };
+  const respostas = (conversa: Conversa) => doTipo(historico(conversa), 'resposta').map(({ texto }) => texto);
+
+  it.each([
+    ['vazia', '', [mensagem(escreveu(RESPOSTA), usou('anotar_produto'))]],
+    ['curta', 'Pronto.', [mensagem(escreveu(RESPOSTA)), mensagem(usou('anotar_tecnico')), mensagem(escreveu('Pronto.'))]],
+    ['vazia sem nada antes', ' ', [mensagem(usou('anotar_produto'))]],
+  ])('a final %s é pedida de novo, e só a completa é guardada', async (_caso, resultado, mensagens) => {
+    roteiros = [roteiro(0.1, resultado, ...mensagens), simples(0.2, RESPOSTA)];
+    const conversa = await abrir();
+    const fim = await pedir(conversa);
+    expect(fim).toMatchObject({ situacao: 'concluido' });
+    expect(fim).not.toHaveProperty('aviso');
+    expect(respostas(conversa)).toEqual([RESPOSTA]);
+    expect(consultas[1]!.prompt).toMatch(/resposta final/);
+    expect(consultas[1]!.options!.resume).toBe('s1');
+    expect(doTipo(historico(conversa), 'pedido')).toHaveLength(1);
+  });
+
+  it.each([
+    ['a anotação veio antes da resposta', [mensagem(escreveu('Achei a regra.'), usou('anotar_produto')), mensagem(escreveu(RESPOSTA))]],
+    ['houve outra ferramenta depois dela', [mensagem(escreveu(RESPOSTA + RESPOSTA), usou('anotar_produto')), mensagem(usou('Read')), mensagem(escreveu(RESPOSTA))]],
+    ['nada foi anotado', [mensagem(escreveu(RESPOSTA + RESPOSTA), usou('Read')), mensagem(escreveu(RESPOSTA))]],
+  ])('não pede de novo quando %s', async (_caso, mensagens) => {
+    roteiros = [roteiro(0.1, RESPOSTA, ...mensagens)];
+    const conversa = await abrir();
+    await pedir(conversa);
+    expect(consultas).toHaveLength(1);
+    expect(respostas(conversa)).toEqual([RESPOSTA]);
+  });
+
+  it('se pedir de novo não der certo, ou não houver saldo, vale o que veio, e nunca o texto intermediário', async () => {
+    const intermediario = mensagem(escreveu('Raciocínio intermediário, que o cliente não deve receber.'), usou('anotar_produto'));
+    roteiros = [roteiro(0.1, 'Pronto.', intermediario), async function* () { yield inicio(); yield erro('error_during_execution', 0.2); }];
+    const conversa = await abrir();
+    expect(await pedir(conversa)).toMatchObject({ situacao: 'concluido' });
+    roteiros = [roteiro(0.6, '', intermediario)];
+    expect(await pedir(conversa, 'outro', 0.4)).toMatchObject({ situacao: 'concluido', aviso: expect.stringContaining('sem escrever uma resposta') });
+    expect(respostas(conversa)).toEqual(['Pronto.']);
+    expect(consultas).toHaveLength(3);
+  });
+});
+
 it('resposta vazia termina com um aviso', async () => {
   roteiros = [simples(0.1, ' ')];
   const conversa = await abrir();

@@ -47,6 +47,7 @@ Outros agentes vão trabalhar neste projeto depois de você. Ao aprender algo qu
 - Nunca anote senhas, chaves, dados de pessoas nem o que o cliente disse ou pediu. No \`anotar_tecnico\`, também não ponha nome do projeto, do repositório ou de cliente, regra de negócio nem trecho do código.
 - Antes de investigar algo demorado, veja se já está anotado, com \`consultar_conhecimento\`.
 - Se o projeto mudou desde uma anotação, confira-a só quando o pedido passar por ela, e anote de novo se estiver diferente. Não faça o cliente esperar por uma revisão geral.
+- Anote sempre antes da resposta final. Ela é a última coisa que você escreve: o cliente só recebe o último texto, e uma anotação depois dela a deixaria para trás.
 - Não conte ao cliente que anotou ou consultou algo, nem cite estas ferramentas e as anotações.`;
 
 /** As do projeto vêm no fim, onde completam as gerais. */
