@@ -19,7 +19,7 @@ import { removerInsistindo } from './remocao.js';
 export interface MudancaDeTeste { arquivo: string; de: string; para: string; pagina: string }
 export interface Entrega { receita: Receita; mudanca: MudancaDeTeste }
 export type ResultadoDaProva =
-  | { passou: true; temposMs: Record<string, number> }
+  | { passou: true; versao: string; temposMs: Record<string, number> }
   | { passou: false; etapa: string; motivo: string };
 
 export interface DependenciasDaProva {
@@ -31,11 +31,18 @@ export interface DependenciasDaProva {
   servico: (host: string, token: string) => ServicoDaProva;
   conferirReceita?: (projetoId: string, receita: Receita) => Promise<void>; // lança pelo que impediria guardá-la
   aoAvancar?: (mensagem: string) => void;
-  prazos?: { intervaloMs?: number; textoMs?: number; remocaoMs?: number };
+  prazos?: { intervaloMs?: number; paginasMs?: number; textoMs?: number; remocaoMs?: number };
 }
 
 const INTERVALO_MS = 1000;
-const PRAZO_DO_TEXTO_MS = 60_000; // da mudança publicada até ela aparecer, ou sumir
+const MAIOR_INTERVALO_MS = 10_000;
+// O servidor de desenvolvimento compila cada página no primeiro acesso, e o disco ocupado já atrasou uma gravação em 96 s.
+const PRAZO_DAS_PAGINAS_MS = 5 * 60_000; // de cada página
+const PRAZO_DO_TEXTO_MS = 3 * 60_000; // da mudança publicada até ela aparecer, ou sumir
+const LEITURAS_INCOMPLETAS = 3; // depois, a página é das que nunca param de buscar
+const GIB = 2 ** 30;
+const TAMANHO_DA_COPIA = 10 * GIB; // com folga: o disco da sala tem 20 GiB, e a maior parte fica vazia
+const COPIAS_DA_PROVA = 3; // a candidata, o snapshot dela e a VM de prova
 const LIMITE_DO_TEXTO = 500;
 const LIMITE_DO_ARQUIVO = 500;
 const LIMITE_DA_PAGINA = 2000;
@@ -79,7 +86,8 @@ export async function provar(
     segredos = await d.segredosDeTeste(projeto.id);
     await d.conferirReceita?.(projeto.id, receita);
 
-    await medir('imagem', () => {
+    const versao = await medir('imagem', async () => {
+      await conferirEspaco(d.incus);
       criou = true;
       return construirImagemBase(d.incus, projeto.id, receita, () => d.obterCodigo(projeto), d.empacotarAgente, aoAvancar, segredos, senhas, desistir);
     });
@@ -91,7 +99,7 @@ export async function provar(
     const host = await medir('sala', () => montar(daProva, projeto, id, prazos.intervaloMs ?? INTERVALO_MS, desistir));
     await conferirAplicacao(servicoEm(host), senhas.length, mudanca, { medir, aoAvancar, prazos, desistir });
     aoAvancar('a prova passou');
-    return { passou: true, temposMs };
+    return { passou: true, versao, temposMs };
   } catch (erro) {
     await removerProva();
     if (criou) await apagar(nomeDaImagem('nova', projeto.id), CHAVE_DA_IMAGEM);
@@ -111,6 +119,19 @@ export async function provar(
     await daProva.destruir(id, prazos.remocaoMs).catch(() => {});
     await apagar(nomeDaProva(projeto.id, id), MARCA_DA_PROVA[0]);
   }
+}
+
+async function conferirEspaco(incus: ClienteIncus): Promise<void> {
+  const espaco = await incus.espaco().catch((erro: unknown) => {
+    console.warn('Aviso: não foi possível conferir o espaço em disco das salas. %s', resumirFalha(erro));
+  });
+  if (!espaco) return;
+  const preciso = TAMANHO_DA_COPIA * (espaco.copiaInteira ? COPIAS_DA_PROVA : 1);
+  if (espaco.livreEmBytes >= preciso) return;
+  throw new Error(
+    `Falta espaço em disco para preparar o projeto: são precisos ${preciso / GIB} GiB livres no armazenamento das salas, ` +
+      `e há ${Math.floor(espaco.livreEmBytes / GIB)} GiB. Libere espaço e tente de novo.`,
+  );
 }
 
 /** Sem chaves da plataforma, conhecimento nem conversa: só o projeto, os dados inventados e os segredos de teste, como numa sala. */
@@ -155,52 +176,91 @@ interface Andamento {
 async function conferirAplicacao(
   servico: ServicoDaProva, usuarios: number, mudanca: MudancaDeTeste | undefined, { medir, aoAvancar, prazos, desistir }: Andamento,
 ): Promise<void> {
+  /** Repete até dar certo, cada vez com mais intervalo. No prazo, lança o último problema visto. */
+  async function insistir<T>(prazoMs: number, tentar: () => Promise<T>): Promise<T> {
+    const prazo = performance.now() + prazoMs;
+    for (let intervaloMs = prazos.intervaloMs ?? INTERVALO_MS; ; intervaloMs = Math.min(intervaloMs * 2, MAIOR_INTERVALO_MS)) {
+      try {
+        return await tentar();
+      } catch (erro) {
+        desistir.throwIfAborted();
+        if (performance.now() >= prazo) throw erro;
+      }
+      await esperar(intervaloMs, undefined, { signal: desistir });
+    }
+  }
+  const { paginasMs = PRAZO_DAS_PAGINAS_MS, textoMs = PRAZO_DO_TEXTO_MS } = prazos;
+
   await medir('paginas', async () => {
     aoAvancar('conferindo a página inicial');
-    exigirSaudavel(await servico.ler('/', true), 'A página inicial');
+    await insistir(paginasMs, async () => exigirSaudavel(await servico.ler('/', true), 'A página inicial'));
     for (let usuario = 0; usuario < usuarios; usuario++) {
       aoAvancar(`entrando com o usuário de demonstração ${usuario + 1} de ${usuarios}`);
       const quem = `Com o usuário de demonstração ${usuario + 1}`;
-      const pagina = await servico.entrar(usuario).catch((erro: unknown) => { throw new Error(`${quem}: ${(erro as Error).message}`); });
-      exigirSaudavel(pagina, `${quem}, a página inicial`);
+      await insistir(paginasMs, async () => {
+        const pagina = await servico.entrar(usuario).catch((erro: unknown) => { throw new Error(`${quem}: ${(erro as Error).message}`); });
+        exigirSaudavel(pagina, `${quem}, a página inicial`);
+      });
     }
   });
   if (!mudanca) return;
   const { pagina, para, ...troca } = mudanca;
 
-  /** Espera o texto novo aparecer, ou sumir, com a página inteira. */
-  async function aguardar(presente: boolean, senao: string): Promise<void> {
-    const prazo = performance.now() + (prazos.textoMs ?? PRAZO_DO_TEXTO_MS);
-    for (;;) {
-      let problema = senao;
-      try {
-        const lida = await servico.ler(pagina);
-        exigirSaudavel(lida, `A página ${pagina}`);
-        if (contem(lida.texto, para) === presente) return;
-      } catch (erro) {
-        problema = (erro as Error).message;
-      }
-      desistir.throwIfAborted();
-      if (performance.now() >= prazo) throw new Error(problema);
-      await esperar(prazos.intervaloMs ?? INTERVALO_MS, undefined, { signal: desistir });
-    }
-  }
+  const ler = async () => {
+    const lida = await servico.ler(pagina);
+    exigirSaudavel(lida, `A página ${pagina}`);
+    return lida;
+  };
 
-  await medir('publicar', async () => {
+  const { antes, publicada } = await medir('publicar', async () => {
     aoAvancar('publicando a mudança de teste');
-    const antes = await servico.ler(pagina);
-    exigirSaudavel(antes, `A página ${pagina}`);
-    if (contem(antes.texto, para)) throw new Error(`O texto novo da mudança de teste, "${para}", já aparecia em ${pagina}. Escolha outro.`);
+    let incompletas = 0;
+    const antes = await insistir(paginasMs, async () => {
+      const { texto, carregando } = await ler();
+      // Pela metade, ela não diria se o texto novo já estava lá, nem o que precisa voltar no fim.
+      const basta = !carregando || contem(texto, troca.de) || contem(texto, para) || incompletas++ >= LEITURAS_INCOMPLETAS;
+      if (!basta) throw new Error(`A página ${pagina} não terminou de carregar.`);
+      return texto;
+    });
+    if (contem(antes, para)) throw new Error(`O texto novo da mudança de teste, "${para}", já aparecia em ${pagina}. Escolha outro.`);
     const { situacao, detalhe } = await servico.publicar({ ...troca, para });
     if (situacao !== 'publicada') throw new Error([PORQUE_NAO_PUBLICOU[situacao] ?? `A publicação terminou como "${situacao}".`, detalhe].filter(Boolean).join('\n'));
-    await aguardar(true, `O texto novo "${para}" não apareceu em ${pagina} depois de publicado.`);
+    const publicada = await insistir(textoMs, async () => {
+      const { texto } = await ler();
+      if (!contem(texto, para)) throw new Error(`O texto novo "${para}" não apareceu em ${pagina} depois de publicado.`);
+      return texto;
+    });
+    return { antes, publicada };
   });
   await medir('desfazer', async () => {
     aoAvancar('desfazendo a mudança de teste');
     const { situacao } = await servico.desfazer();
     if (situacao !== 'desfeita') throw new Error(`A mudança de teste não pôde ser desfeita (${situacao}).`);
-    await aguardar(false, `O texto novo "${para}" continua em ${pagina} depois de desfeito.`);
+    const voltou = reconhecerAnterior(antes, publicada, troca.de);
+    await insistir(textoMs, async () => {
+      const { texto } = await ler();
+      if (contem(texto, para)) throw new Error(`O texto novo "${para}" continua em ${pagina} depois de desfeito.`);
+      if (!voltou(texto)) {
+        throw new Error(`Depois de desfeita a mudança, ${pagina} não voltou a mostrar o que mostrava antes. ` +
+          'Se a página muda sozinha, escolha em "de" um texto que apareça nela.');
+      }
+    });
   });
+}
+
+/**
+ * Sem o texto novo, a página pode ser só "Carregando…" ou a tela de login. Vale como a de antes a que mostra de novo `de` ou,
+ * se ele não é visível, alguma linha que a publicação tirou. Se ela só acrescentou, todas as de antes.
+ */
+function reconhecerAnterior(antes: string, publicada: string, de: string): (texto: string) => boolean {
+  if (contem(antes, de) && !contem(publicada, de)) return (texto) => contem(texto, de);
+  const linhasDe = (texto: string) => new Set(texto.split('\n').map(comparavel).filter(Boolean));
+  const ficaram = linhasDe(publicada);
+  const tiradas = [...linhasDe(antes)].filter((linha) => !ficaram.has(linha));
+  return (texto) => {
+    const linhas = linhasDe(texto);
+    return tiradas.length > 0 ? tiradas.some((linha) => linhas.has(linha)) : [...linhasDe(antes)].every((linha) => linhas.has(linha));
+  };
 }
 
 const PORQUE_NAO_PUBLICOU: Record<string, string> = {

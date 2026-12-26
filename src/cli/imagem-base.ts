@@ -18,6 +18,7 @@ import { obterSegredo } from '../seguranca/segredo.js';
 
 const USO = 'Uso: npm run imagem-base -- <id> [arquivo.json com a mudança de teste]';
 const LIMITE_DA_MUDANCA = 64 * 1024;
+const REPETICAO_DO_SINAL_MS = 1000; // com Ctrl+C, o terminal e o npm mandam cada um o seu
 const inicio = Date.now();
 
 function avisar(mensagem: string): void {
@@ -54,13 +55,20 @@ let aEsconder: string[] = [];
 let senhas: string[] = [];
 let banco: Banco | undefined;
 const desistencia = new AbortController();
-// Um segundo sinal encerra na hora: o que sobrar sai na próxima vez, ou na subida da plataforma.
-for (const sinal of ['SIGINT', 'SIGTERM'] as const) {
-  process.once(sinal, () => {
-    avisar('interrompendo e apagando o que foi criado');
-    desistencia.abort();
+let interrompidaEm = 0;
+for (const sinal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+  process.on(sinal, () => {
+    if (!desistencia.signal.aborted) {
+      interrompidaEm = Date.now();
+      avisar('interrompendo e apagando o que foi criado');
+      desistencia.abort();
+    } else if (sinal !== 'SIGHUP' && Date.now() - interrompidaEm > REPETICAO_DO_SINAL_MS) {
+      process.exit(1); // quem insiste sai na hora: o que sobrar sai na próxima vez, ou na subida da plataforma
+    }
   });
 }
+// Fechado o terminal, escrever nele falha, e isso não pode impedir a limpeza.
+for (const fluxo of [process.stdout, process.stderr]) fluxo.on('error', () => {});
 try {
   const [id, arquivoDaMudanca] = process.argv.slice(2);
   const { banco: url, pastaDeDados } = carregarConfiguracao(process.env);
@@ -80,7 +88,7 @@ try {
     if (!resultado.passou) throw new Error(`A imagem em uso não mudou. A prova parou em "${resultado.etapa}": ${resultado.motivo}`);
     if (desistencia.signal.aborted) throw new Error('Interrompida antes da troca. A imagem em uso não mudou.');
     avisar('trocando a imagem em uso');
-    await trocas.trocarImagem(projeto.id, receita);
+    await trocas.trocarImagem(projeto.id, receita, resultado.versao);
   });
   avisar('imagem base pronta');
 } catch (erro) {

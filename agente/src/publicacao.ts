@@ -17,7 +17,7 @@ export interface AmbienteDaPublicacao {
   segredos?: Record<string, string>; // os de teste, por nome: chegam só aos comandos da receita
   executar(
     comando: string,
-    opcoes: { pasta: string; ambiente?: Record<string, string>; limiteMs: number },
+    opcoes: { pasta: string; ambiente?: Record<string, string>; limiteMs: number; desistir?: AbortSignal }, // desistir o encerra
   ): Promise<{ codigo: number; saida: string }>;
   responde(): Promise<boolean>; // a aplicação deu o status de prontidão
 }
@@ -78,7 +78,7 @@ export class Publicador {
   }
 
   /**
-   * Desiste das publicações pedidas até aqui. A que já está na aplicação deixa de ser esperada, e a versão anterior volta na
+   * Desiste das publicações pedidas até aqui. A que está compilando para na hora, sem mudar nada. A que já está na aplicação deixa de ser esperada, e a versão anterior volta na
    * hora. A volta e o desfazer não são cortados: pela metade, o código, o banco e a aplicação ficariam em versões diferentes.
    */
   interromper(): void {
@@ -94,7 +94,7 @@ export class Publicador {
     if (arvore === (await this.arvoreDe(anterior))) return { situacao: 'sem-mudanca' };
 
     if (receita.compilar) {
-      const compilacao = await this.executarDaReceita(receita.compilar, LIMITE_DA_COMPILACAO_MS);
+      const compilacao = await this.executarDaReceita(receita.compilar, LIMITE_DA_COMPILACAO_MS, {}, desistir);
       if (desistir.aborted) return { situacao: 'interrompida', volta: 'nada-mudou' };
       if (compilacao.codigo !== 0) return { situacao: 'nao-compila', erros: resumirErros(compilacao) };
     }
@@ -162,10 +162,12 @@ export class Publicador {
 
   /** No rascunho, com os segredos de teste, que não voltam na saída. */
   private async executarDaReceita(
-    comando: string, limiteMs: number, ambiente: Record<string, string> = {},
+    comando: string, limiteMs: number, ambiente: Record<string, string> = {}, desistir?: AbortSignal,
   ): Promise<{ codigo: number; saida: string }> {
     const { rascunho, segredos } = this.ambiente;
-    const { codigo, saida } = await this.ambiente.executar(comando, { pasta: rascunho, ambiente: { ...segredos, ...ambiente }, limiteMs });
+    const { codigo, saida } = await this.ambiente.executar(comando, {
+      pasta: rascunho, ambiente: { ...segredos, ...ambiente }, limiteMs, ...(desistir && { desistir }),
+    });
     return { codigo, saida: this.limpar(saida) };
   }
 

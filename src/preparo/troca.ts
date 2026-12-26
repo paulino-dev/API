@@ -3,7 +3,7 @@ import { ErroDeTrava, type Travas } from '../banco/travas.js';
 import type { Projetos } from '../projetos/projetos.js';
 import type { Receita } from '../receita.js';
 import { DESLIGADA, lerNomeDaProva, MARCA_DA_PROVA, resumirFalha } from '../salas/configuracao-da-sala.js';
-import { CHAVE_DA_IMAGEM, CHAVE_DA_TROCADA, lerNomeDaImagem, nomeDaImagem, type PapelDaImagem } from '../salas/imagem-base.js';
+import { CHAVE_DA_IMAGEM, CHAVE_DA_TROCADA, lerNomeDaImagem, nomeDaImagem, SNAPSHOT_PRONTO, type PapelDaImagem } from '../salas/imagem-base.js';
 import type { ClienteIncus, InstanciaIncus } from '../salas/incus.js';
 import { removerInsistindo } from './remocao.js';
 
@@ -21,6 +21,7 @@ const ESPERA_DA_TROCA_MS = 15 * 60_000; // pelas cópias das salas que estão ab
 const ESPERA_DO_ACERTO_MS = 60_000;
 const PRAZO_DA_REMOCAO_MS = 5 * 60_000;
 const INTERVALO_MS = 3000;
+const INTERVALO_DA_SUBIDA_MS = 30_000;
 
 const travaDaImagem = (projetoId: string) => `imagem:${projetoId}`; // compartilhada por quem copia; exclusiva de quem troca
 const travaDoPreparo = (projetoId: string) => `preparo:${projetoId}`; // de quem constrói, prova e troca
@@ -33,6 +34,8 @@ const travaDoPreparo = (projetoId: string) => `preparo:${projetoId}`; // de quem
  * no meio, ela falta, e `acertar` sabe qual das duas pôr lá.
  */
 export class Trocas {
+  private readonly vezes = new Map<string, () => Promise<void>>(); // lança se a reserva do projeto se perdeu
+
   constructor(private readonly d: DependenciasDasTrocas) {}
 
   /**
@@ -41,12 +44,16 @@ export class Trocas {
    */
   async naVez<T>(projetoId: string, acao: () => Promise<T>): Promise<T> {
     try {
-      return await this.d.travas.comTrava(travaDoPreparo(projetoId), { esperaMs: 0 }, async () => {
+      return await this.d.travas.comTrava(travaDoPreparo(projetoId), { esperaMs: 0 }, async (conferir) => {
         await this.terminar(projetoId);
+        const { base } = await this.imagens(projetoId);
+        if (base) await this.exigirDaPlataforma(projetoId, base); // já, e não depois de uma prova inteira
+        this.vezes.set(projetoId, conferir);
         try {
           return await acao();
         } finally {
-          await this.terminar(projetoId).catch((erro: unknown) => avisarDasSobras(projetoId, erro));
+          await this.terminarNaVez(projetoId);
+          this.vezes.delete(projetoId);
         }
       });
     } catch (erro) {
@@ -55,40 +62,72 @@ export class Trocas {
     }
   }
 
-  /** Dentro de `naVez`, depois de a prova passar. A receita passa a ser a que vale para o projeto. */
-  trocar(projetoId: string, receita: Receita): Promise<void> {
-    return this.levar(projetoId, (imagem) => this.d.projetos.guardarReceita(projetoId, receita, imagem));
+  /** Dentro de `naVez`, com a versão que passou na prova. A receita passa a ser a que vale para o projeto. */
+  trocar(projetoId: string, receita: Receita, versao: string): Promise<void> {
+    return this.levar(projetoId, versao, (imagem) => this.d.projetos.guardarReceita(projetoId, receita, imagem));
   }
 
   /** Como `trocar`, com a receita que o projeto já usa. Lança se ela mudou desde que `receita` foi lida. */
-  trocarImagem(projetoId: string, receita: Receita): Promise<void> {
-    return this.levar(projetoId, (imagem) => this.d.projetos.guardarImagem(projetoId, receita, imagem));
+  trocarImagem(projetoId: string, receita: Receita, versao: string): Promise<void> {
+    return this.levar(projetoId, versao, (imagem) => this.d.projetos.guardarImagem(projetoId, receita, imagem));
   }
 
-  private async levar(projetoId: string, gravar: (imagem: string) => Promise<void>): Promise<void> {
+  private async levar(projetoId: string, versao: string, gravar: (imagem: string) => Promise<void>): Promise<void> {
     const { incus, travas, projetos } = this.d;
-    let versao: string | undefined;
+    let comecou = false;
     try {
-      await travas.comTrava(travaDaImagem(projetoId), { esperaMs: ESPERA_DA_TROCA_MS }, async () => {
+      await travas.comTrava(travaDaImagem(projetoId), { esperaMs: ESPERA_DA_TROCA_MS }, async (conferir) => {
         const { base, nova } = await this.imagens(projetoId);
-        versao = nova?.status === DESLIGADA ? nova.config?.[CHAVE_DA_IMAGEM] : undefined;
-        if (!versao) throw new Error(`Não há uma imagem nova pronta do projeto "${projetoId}".`);
+        const pronta = nova?.status === DESLIGADA ? nova.config?.[CHAVE_DA_IMAGEM] : undefined;
+        if (!pronta) throw new Error(`Não há uma imagem nova pronta do projeto "${projetoId}".`);
+        if (pronta !== versao) throw new Error(`A imagem nova do projeto "${projetoId}" não é a que passou na prova.`);
+        if (base) await this.exigirDaPlataforma(projetoId, base);
+        await this.vezes.get(projetoId)?.();
+        await conferir();
+        comecou = true;
         if (base) {
           await incus.definirConfig(base.nome, CHAVE_DA_TROCADA, '1');
           await incus.renomear(base.nome, nomeDaImagem('velha', projetoId));
         }
+        await conferir(); // daqui em diante, a troca vale
         await gravar(versao);
         await incus.renomear(nova!.nome, nomeDaImagem('base', projetoId));
       });
     } catch (erro) {
       // Uma mudança pode ter sido feita, e só a resposta ter se perdido: quem diz se a troca valeu é o banco.
-      const valeu = versao !== undefined && await this.acertar(projetoId).then(
+      const valeu = comecou && await this.acertar(projetoId).then(
         async () => (await projetos.imagemEmUso(projetoId)) === versao,
         (falha: unknown) => { console.error('A imagem do projeto %s ficou no meio da troca, que termina na próxima sala: %s', projetoId, resumirFalha(falha)); return false; },
       );
       if (!valeu) throw erro;
     } finally {
-      await this.limpar(projetoId).catch((erro: unknown) => avisarDasSobras(projetoId, erro));
+      await this.terminarNaVez(projetoId);
+    }
+  }
+
+  /** Sem a reserva, o que sobrou pode já ser de outro preparo. */
+  private async terminarNaVez(projetoId: string): Promise<void> {
+    try {
+      await this.vezes.get(projetoId)?.();
+      await this.terminar(projetoId);
+    } catch (erro) {
+      avisarDasSobras(projetoId, erro);
+    }
+  }
+
+  /**
+   * A imagem em uso é a da versão do banco. A de um projeto que ainda não tem versão é de antes de ela existir, e se reconhece
+   * pelo que toda imagem tem.
+   */
+  private async exigirDaPlataforma(projetoId: string, { nome, status, config }: InstanciaIncus): Promise<void> {
+    const versao = await this.versaoNoBanco(projetoId);
+    let nossa = versao !== null && config?.[CHAVE_DA_IMAGEM] === versao;
+    if (versao === null && config && status === DESLIGADA) {
+      const { daSala, snapshots } = await this.d.incus.tracos(nome);
+      nossa = daSala && snapshots.includes(SNAPSHOT_PRONTO);
+    }
+    if (!nossa) {
+      throw new Error(`A VM ${nome} não foi criada pela plataforma, ou não é a imagem que o projeto "${projetoId}" usa. Renomeie-a ou remova-a.`);
     }
   }
 
@@ -110,6 +149,25 @@ export class Trocas {
       if (!(erro instanceof ErroDeTrava)) throw erro;
       throw new Error('A imagem deste projeto está sendo trocada, e isso não terminou a tempo. Tente abrir a sala de novo em instantes.');
     }
+  }
+
+  /** Na subida: insiste em `terminarTrocas` até o Incus responder, porque ele pode subir depois da plataforma. Devolve como parar. */
+  iniciar(intervaloMs = INTERVALO_DA_SUBIDA_MS): () => void {
+    let parado = false;
+    let proxima: NodeJS.Timeout | undefined;
+    const tentar = async (primeira: boolean): Promise<void> => {
+      try {
+        await this.terminarTrocas();
+      } catch (erro) {
+        if (primeira) console.warn('Aviso: não foi possível conferir as imagens dos projetos, e a plataforma vai insistir. %s', resumirFalha(erro));
+        if (!parado) proxima = setTimeout(() => void tentar(false), intervaloMs);
+      }
+    };
+    void tentar(true);
+    return () => {
+      parado = true;
+      clearTimeout(proxima);
+    };
   }
 
   /** Na subida: termina ou desfaz as trocas que pararam no meio e apaga o que sobrou. Não mexe no que outro processo está fazendo. */

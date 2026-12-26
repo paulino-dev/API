@@ -92,11 +92,22 @@ it('o resultado da publicação que não deu certo vai sem segredos e limitado',
   publicador.publicar.mockResolvedValue({ situacao: 'nao-subiu', registro: `segredo-x ${'l'.repeat(20_000)}`, voltou: true });
   const { dados } = await pedir('publicar', mudanca);
   expect(dados).toMatchObject({ situacao: 'nao-subiu', voltou: true });
-  expect(dados.registro).toHaveLength(8000);
-  expect(dados.registro).toContain('l');
+  expect(dados.registro.length).toBeLessThanOrEqual(8000);
+  expect(dados.registro).toContain('l'.repeat(7000));
   publicador.publicar.mockRejectedValue(new Error('git com segredo-x'));
   writeFileSync(join(rascunho, 'tela.txt'), 'Bem-vindo');
   expect(await pedir('publicar', mudanca)).toEqual({ status: 422, dados: { erro: 'git com ***' } });
+});
+
+it('o corte não deixa o fim de uma senha de demonstração, que a plataforma não reconheceria', async () => {
+  const senha = 'senha com espaço-de-mentira';
+  for (const [antes, depois] of [['', `\n${'l'.repeat(7990)}`], ['', 'l'.repeat(7990)], ['a\n', ` x\n${'l\n'.repeat(3990)}`]] as const) {
+    publicador.publicar.mockResolvedValue({ situacao: 'nao-compila', erros: antes + senha + depois });
+    writeFileSync(join(rascunho, 'tela.txt'), 'Bem-vindo');
+    const { erros } = (await pedir('publicar', mudanca)).dados;
+    expect(erros).toMatch(/^l+/);
+    expect(erros).not.toContain('mentira');
+  }
 });
 
 it('desfaz', async () => {
@@ -110,6 +121,11 @@ it('entra com o usuário pedido, e lê o caminho pedido', async () => {
   expect(captura.ler).toHaveBeenCalledWith('/x', { semEntrar: true });
   captura.lerComo.mockRejectedValue(new Error('o login de demonstração não foi aceito.'));
   expect(await pedir('entrar', { usuario: 0 })).toEqual({ status: 422, dados: { erro: 'o login de demonstração não foi aceito.' } });
+});
+
+it('diz quando a página ainda estava carregando', async () => {
+  captura.ler.mockResolvedValue({ status: 200, texto: 'x', vazia: false, carregando: true });
+  expect((await pedir('ler', { caminho: '/' })).dados).toEqual({ status: 200, texto: 'x', vazia: false, carregando: true });
 });
 
 it.each([

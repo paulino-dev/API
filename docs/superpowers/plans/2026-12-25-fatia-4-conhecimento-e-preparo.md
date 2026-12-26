@@ -36,7 +36,7 @@
 - **O bundle é buscado na hora e guardado na workstation.** As novas tentativas de envio não dependem da VM, que pode estar pausada.
 - **`refs/sala/origem`** é o commit do repositório; **`refs/sala/inicio`**, o de onde o "desfazer" não passa. São diferentes só quando a receita tem ajuste.
 - **O preparo não é uma sala.** Instância `preparo-<projeto>-<id>`, tabela própria e conta própria no portão. O id tem o mesmo formato, e os dois não se repetem entre si.
-- **Troca da imagem:** a candidata se chama `api-nova-<projeto>`, para não ser vista como imagem pronta. Na troca, a atual vira `api-velha-<projeto>`, a candidata assume o nome e a receita é gravada; abrir sala espera. Na subida, uma troca pela metade é terminada ou desfeita conforme a receita que está no banco.
+- **Troca da imagem:** a candidata se chama `api-nova-<projeto>`, para não ser vista como imagem pronta. Na troca, a atual vira `api-velha-<projeto>`, a receita e a versão da imagem nova são gravadas juntas, e só então a candidata assume o nome; abrir sala espera. Assim, a imagem com o nome em uso é sempre a da receita do banco, ou falta. Na subida, uma troca pela metade é terminada ou desfeita conforme a versão que está no banco. Uma VM com o nome da imagem em uso que não seja da plataforma nunca é tocada: o preparo é recusado.
 
 ---
 

@@ -36,11 +36,14 @@ class ServicoFalso implements ServicoDaProva {
   aoPublicar: () => { situacao: string; detalhe?: string } = () => (this.publicado = 'OLÁ, mundo', { situacao: 'publicada' });
   aoDesfazer: () => { situacao: string } = () => (this.publicado = undefined, { situacao: 'desfeita' });
   publicado: string | undefined;
+  proximas: (Partial<Pagina> | Error)[] = []; // o que as próximas leituras mostram, antes de a página ficar como deve
   comDesistencia() { return this; }
   async responde() { return true; }
   async ler(caminho: string, semEntrar = false) {
     this.feitos.push(`ler ${caminho}${semEntrar ? ' sem entrar' : ''}`);
-    return { status: 200, texto: this.publicado ?? this.texto, vazia: false, ...this.paginas[caminho] };
+    const antes = this.proximas.shift();
+    if (antes instanceof Error) throw antes;
+    return { status: 200, texto: this.publicado ?? this.texto, vazia: false, ...this.paginas[caminho], ...antes };
   }
   async entrar(usuario: number) {
     this.feitos.push(`entrar ${usuario}`);
@@ -82,7 +85,7 @@ function fazer(entrega: { receita?: Receita; mudanca?: MudancaDeTeste | undefine
     incus: incus.cliente, obterCodigo, empacotarAgente: async (destino) => writeFileSync(destino, 'agente'),
     segredosDeTeste: async () => ({ SENHA: SEGREDO }), verificarProntidao: async () => 200,
     servico: (host) => (enderecos.push(host), servico),
-    prazos: { intervaloMs: 1, textoMs: 20, remocaoMs: 50 }, ...extras,
+    prazos: { intervaloMs: 1, paginasMs: 20, textoMs: 20, remocaoMs: 50 }, ...extras,
   }, projeto, { receita, mudanca, ...entrega }, desistencia.signal);
 }
 const nomes = () => [...incus.instancias.keys()].sort();
@@ -102,7 +105,7 @@ async function reprovar(etapa: string, motivo: RegExp | string, entrega?: Parame
 
 it('a que passa deixa só a candidata, e conta os tempos', async () => {
   const resultado = await fazer();
-  expect(resultado).toEqual({ passou: true, temposMs: expect.any(Object) });
+  expect(resultado).toEqual({ passou: true, versao: incus.instancias.get('api-nova-x')!.config!['user.api.imagem'], temposMs: expect.any(Object) });
   expect(Object.keys((resultado as { temposMs: object }).temposMs)).toEqual(['imagem', 'sala', 'paginas', 'publicar', 'desfazer']);
   expect(nomes()).toEqual(['api-base-x', 'api-nova-x', 'sala-x-0a1b2c3d']);
   expect(incus.instancias.get('api-nova-x')).toMatchObject({ status: 'Stopped', config: { 'user.api.imagem': expect.any(String) } });
@@ -131,6 +134,100 @@ it('a VM de prova recebe os segredos de teste e o modo de prova, e nada da plata
 it('sem mudança de teste, confere só as páginas', async () => {
   expect(await fazer({ mudanca: undefined })).toMatchObject({ passou: true });
   expect(servico.feitos).toEqual(['ler / sem entrar', 'entrar 0', 'entrar 1']);
+});
+
+describe('espera o servidor de desenvolvimento, que compila no primeiro acesso', () => {
+  it('a página inicial e os logins são lidos de novo até darem certo', async () => {
+    servico.proximas = [new Error('o prazo de 60 s terminou.'), { vazia: true, texto: '' }, { status: 502 }];
+    const [primeiro] = servico.logins;
+    servico.logins[0] = new Error('o login de demonstração não foi aceito.');
+    const entrar = servico.entrar.bind(servico);
+    servico.entrar = async (usuario) => entrar(usuario).finally(() => (servico.logins[0] = primeiro!));
+    expect(await fazer()).toMatchObject({ passou: true });
+    expect(servico.feitos.slice(0, 7)).toEqual([...Array(4).fill('ler / sem entrar'), 'entrar 0', 'entrar 0', 'entrar 1']);
+  });
+
+  it('a página da mudança também, e a que ainda carregava não serve de comparação', async () => {
+    const publicar = servico.publicar.bind(servico);
+    servico.paginas['/'] = {};
+    servico.ler = ((ler) => async (caminho: string, semEntrar?: boolean) => {
+      if (caminho === '/inicio' && !servico.feitos.includes('ler /inicio')) servico.proximas = [{ status: 503 }, { texto: 'Carregando…', carregando: true }];
+      return ler(caminho, semEntrar);
+    })(servico.ler.bind(servico));
+    servico.publicar = async (m) => { expect(servico.feitos.filter((feito) => feito === 'ler /inicio')).toHaveLength(3); return publicar(m); };
+    expect(await fazer()).toMatchObject({ passou: true });
+  });
+
+  it('a que nunca para de carregar é aceita depois de algumas leituras', async () => {
+    servico.paginas['/inicio'] = { carregando: true };
+    expect(await fazer({ mudanca: { ...mudanca, de: '<h1>' } })).toMatchObject({ passou: true });
+  });
+
+  it('o texto novo que só aparece com a página inteira também conta como já presente', async () => {
+    servico.texto = 'olá, mundo';
+    servico.logins = [{}, {}];
+    const entrar = servico.entrar.bind(servico);
+    servico.entrar = async (usuario) => { if (usuario === 1) servico.proximas = [{ texto: 'Carregando…', carregando: true }]; return entrar(usuario); };
+    await reprovar('publicar', /já aparecia/);
+  });
+});
+
+describe('o desfazer precisa mostrar a página de antes', () => {
+  const desfazerPara = (...paginas: Partial<Pagina>[]) => {
+    servico.aoDesfazer = () => { servico.publicado = undefined; servico.proximas = paginas; return { situacao: 'desfeita' }; };
+  };
+  const outras = (pagina: Partial<Pagina>) => Array<Partial<Pagina>>(500).fill(pagina);
+
+  it.each([['"Carregando…"', 'Carregando…'], ['a tela de login', 'Usuário\nSenha\nEntrar']])('não basta o texto novo sumir: %s', async (_qual, texto) => {
+    desfazerPara(...outras({ texto }));
+    await reprovar('desfazer', /não voltou a mostrar/);
+  });
+
+  it('espera por ela', async () => {
+    desfazerPara({ texto: 'Carregando…' }, { texto: 'Entrar' }, new Error('o prazo terminou') as never);
+    expect(await fazer()).toMatchObject({ passou: true });
+  });
+
+  it('quando "de" não aparece na página, vale voltar o que a publicação tirou, mesmo que outra parte mude sozinha', async () => {
+    servico.texto = 'Menu\nBem-vindo\n12:01';
+    servico.aoPublicar = () => (servico.publicado = 'Menu\nOlá, mundo\n12:02', { situacao: 'publicada' });
+    desfazerPara({ texto: 'Menu\nCarregando…' }, { texto: 'Menu\nBem-vindo\n12:03' });
+    const semTexto = { ...mudanca, de: '<h1>Bem-vindo</h1>' };
+    expect(await fazer({ mudanca: semTexto })).toMatchObject({ passou: true });
+    incus.instancias.delete('api-nova-x');
+    desfazerPara(...outras({ texto: 'Menu\nCarregando…' }));
+    await reprovar('desfazer', /não voltou a mostrar/, { mudanca: semTexto });
+  });
+
+  it('quando a mudança só acrescentou, a página inteira de antes precisa estar lá', async () => {
+    servico.texto = 'Menu\nTabela';
+    servico.aoPublicar = () => (servico.publicado = 'Menu\nOlá, mundo\nTabela', { situacao: 'publicada' });
+    desfazerPara(...outras({ texto: 'Menu' }));
+    const acrescimo = { ...mudanca, de: '<table>' };
+    await reprovar('desfazer', /não voltou a mostrar/, { mudanca: acrescimo });
+    servico.proximas = [];
+    desfazerPara();
+    expect(await fazer({ mudanca: acrescimo })).toMatchObject({ passou: true });
+  });
+});
+
+describe('o espaço em disco', () => {
+  const GIB = 2 ** 30;
+  it('sem o das cópias que a prova faz, para antes de criar qualquer VM', async () => {
+    incus.armazenamento.usado = 971 * GIB;
+    await reprovar('imagem', /são precisos 30 GiB livres.*há 29 GiB/);
+    expect(incus.chamadas.every(([operacao]) => operacao === 'query')).toBe(true);
+  });
+
+  it('pede menos quando as cópias dividem o que têm em comum', async () => {
+    incus.armazenamento = { driver: 'zfs', total: 150 * GIB, usado: 135 * GIB };
+    expect(await fazer()).toMatchObject({ passou: true });
+  });
+
+  it('se o Incus não disser quanto há, segue', async () => {
+    interceptar = (argumentos) => (argumentos[1]?.endsWith('/resources') ? falha('não autorizado') : undefined);
+    expect(await fazer()).toMatchObject({ passou: true });
+  });
 });
 
 describe('reprova, e destrói a VM de prova e a candidata', () => {

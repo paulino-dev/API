@@ -312,6 +312,35 @@ describe('ClienteIncus', () => {
   });
 });
 
+describe('consultas de uma imagem e do disco', () => {
+  const com = (respostas: Record<string, unknown>) => new ClienteIncus(async (_programa, [, caminho]) => {
+    const dados = respostas[caminho!];
+    return dados === undefined ? { codigo: 1, saida: '', erro: `Error: ${caminho} not found` } : { codigo: 0, saida: JSON.stringify(dados), erro: '' };
+  });
+
+  it('diz se a VM tem o que as da plataforma têm', async () => {
+    const respostas = {
+      '/1.0/instances/a': { type: 'virtual-machine', profiles: ['default', 'api-sala'] },
+      '/1.0/instances/a/snapshots': ['/1.0/instances/a/snapshots/pronta?project=default', '/1.0/instances/a/snapshots/outro'],
+      '/1.0/instances/b': { type: 'container', profiles: ['api-sala'] }, '/1.0/instances/b/snapshots': [],
+    };
+    expect(await com(respostas).tracos('a')).toEqual({ daSala: true, snapshots: ['pronta', 'outro'] });
+    expect(await com(respostas).tracos('b')).toEqual({ daSala: false, snapshots: [] });
+    await expect(com(respostas).tracos('c')).rejects.toThrow('not found');
+  });
+
+  it('diz o espaço livre no armazenamento do perfil das salas', async () => {
+    const respostas = {
+      '/1.0/profiles/api-sala': { devices: { rede: { type: 'nic' }, root: { type: 'disk', path: '/', pool: 'p' } } },
+      '/1.0/storage-pools/p': { driver: 'dir' }, '/1.0/storage-pools/p/resources': { space: { used: 30, total: 100 } },
+    };
+    expect(await com(respostas).espaco()).toEqual({ livreEmBytes: 70, copiaInteira: true });
+    expect(await com({ ...respostas, '/1.0/storage-pools/p': { driver: 'zfs' } }).espaco()).toMatchObject({ copiaInteira: false });
+    expect(await com({ '/1.0/profiles/api-sala': { devices: {} } }).espaco()).toBeUndefined();
+    expect(await com({ ...respostas, '/1.0/storage-pools/p/resources': {} }).espaco()).toBeUndefined();
+  });
+});
+
 describe('ateDesistir', () => {
   it('ao desistir, o comando na VM não é mais esperado, mas o que cria uma instância é, e nenhum outro começa', async () => {
     const desistencia = new AbortController();

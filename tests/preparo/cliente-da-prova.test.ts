@@ -44,6 +44,13 @@ it('manda cada pedido com o token, e devolve só os campos conhecidos', async ()
   expect(new Set(pedidos.map(({ token }) => token))).toEqual(new Set(['Bearer token-da-prova']));
 });
 
+it('repassa que a página ainda estava carregando', async () => {
+  responder = json({ ...PAGINA, carregando: true });
+  expect(await cliente.ler('/')).toEqual({ ...PAGINA, carregando: true });
+  responder = json({ ...PAGINA, carregando: 'sim' });
+  expect(await cliente.ler('/')).toEqual(PAGINA);
+});
+
 it('o motivo da falha é o que o serviço diz, limitado', async () => {
   responder = json({ erro: 'x'.repeat(20_000) }, 422);
   const erro = await cliente.ler('/').then(() => expect.unreachable(), (motivo: Error) => motivo);

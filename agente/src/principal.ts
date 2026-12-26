@@ -31,6 +31,7 @@ import { criarServidorDoAgente, PORTA_DO_AGENTE } from './servidor.ts';
 
 const PRAZO_PARA_ENCERRAR_MS = 8000;
 const RASCUNHO = '/srv/rascunho';
+const PRAZO_DA_LEITURA_NA_PROVA_MS = 60_000; // o servidor de desenvolvimento compila cada página no primeiro acesso
 
 try {
   const { token, modo, modelo, pastaDeDados, receita, ambienteDoAgente, segredos } = lerConfiguracao(process.env);
@@ -44,7 +45,7 @@ try {
     responde: () => todosRespondem(receita),
   });
   const demonstracao = join(pastaDeDados, 'demonstracao.json');
-  const captura = new CapturaDoNavegador({ porta: receita.porta, apoio: receita.apoio, demonstracao });
+  const captura = new CapturaDoNavegador({ porta: receita.porta, apoio: receita.apoio, demonstracao, ...(modo === 'prova' && { prazoMs: PRAZO_DA_LEITURA_NA_PROVA_MS }) });
   const limpar = criarFiltro(protegidos(segredos));
 
   /** O serviço de uma sala, e como parar o que ele tem em andamento. */

@@ -6,8 +6,11 @@ export interface Captura {
   tela(caminho: string, largura: 'computador' | 'celular'): Promise<Buffer>;
 }
 
-/** `sobreposicao`: o aviso de erro que o servidor de desenvolvimento pôs sobre a página. */
-export interface PaginaLida { status?: number; texto: string; vazia: boolean; sobreposicao?: string }
+/**
+ * `sobreposicao`: o aviso de erro que o servidor de desenvolvimento pôs sobre a página. `carregando`: ela ainda buscava alguma
+ * coisa quando foi lida.
+ */
+export interface PaginaLida { status?: number; texto: string; vazia: boolean; sobreposicao?: string; carregando?: true }
 
 export interface OpcoesDaCaptura {
   porta: number; // da aplicação
@@ -27,20 +30,23 @@ const TAMANHOS = { computador: { width: 1366, height: 820 }, celular: { width: 3
 const PRAZO_MS = 30_000;
 const OCIOSO_MS = 5 * 60_000;
 const ACOMODACAO_MS = 3000; // para o que a página busca depois de carregar
+const ACOMODACAO_DA_LEITURA_MS = 15_000; // quem confere um texto não pode ler "Carregando…"
 const LIMITE_DO_TEXTO = 200_000;
 
 // Roda na página. Só conta o aviso que está à vista: alguns ficam sempre lá, vazios ou escondidos.
 const LEITURA = `(() => {
-  const avisos = ['vite-error-overlay', 'nuxt-error-overlay', 'parcel-error-overlay', '#webpack-dev-server-client-overlay', '#blazor-error-ui',
-    'iframe[style*="z-index: 2147483647"]'];
+  const avisos = ['vite-error-overlay', 'nuxt-error-overlay', 'parcel-error-overlay', '#webpack-dev-server-client-overlay', '#blazor-error-ui'];
   const aVista = (item) => !!item && getComputedStyle(item).display !== 'none' && getComputedStyle(item).visibility !== 'hidden';
   const noNext = [...document.querySelectorAll('nextjs-portal')].some((portal) => portal.shadowRoot?.querySelector('[data-nextjs-dialog]'));
+  // O do Create React App não tem nome, e os chats de atendimento usam o mesmo z-index: só as frases dele o distinguem.
+  const noReact = [...document.querySelectorAll('iframe[style*="z-index: 2147483647"]')].some((quadro) =>
+    aVista(quadro) && /only in development|occurred during the build time/.test(quadro.contentDocument?.body?.innerText ?? ''));
   const corpo = document.body;
   const texto = corpo ? corpo.innerText : '';
   return {
     texto: texto.slice(0, ${LIMITE_DO_TEXTO}),
     vazia: !texto.trim() && !corpo?.querySelector('img, svg, canvas, video, input, button, iframe'),
-    sobreposicao: avisos.find((seletor) => aVista(document.querySelector(seletor))) ?? (noNext ? 'nextjs-portal' : undefined),
+    sobreposicao: avisos.find((seletor) => aVista(document.querySelector(seletor))) ?? (noNext ? 'nextjs-portal' : noReact ? 'react-error-overlay' : undefined),
   };
 })()`;
 
@@ -48,7 +54,11 @@ interface Visita {
   largura?: 'computador' | 'celular';
   semEntrar?: boolean;
   usuario?: number; // entra com ele, numa sessão só para isto
+  leitura?: boolean;
 }
+
+interface Chegada { status?: number; carregando: boolean }
+type Uso<T> = (pagina: Page, chegada: Chegada) => Promise<T>;
 
 /** Navegador sem janela, aberto sob demanda, uma captura por vez. */
 export class CapturaDoNavegador implements Captura {
@@ -73,15 +83,15 @@ export class CapturaDoNavegador implements Captura {
 
   /** `semEntrar`: como quem acabou de chegar. */
   async ler(caminho: string, { semEntrar = false }: { semEntrar?: boolean } = {}): Promise<PaginaLida> {
-    return this.visitar(caminho, { semEntrar }, lerPagina);
+    return this.visitar(caminho, { semEntrar, leitura: true }, lerPagina);
   }
 
   /** O que o usuário de demonstração com esta posição vê na página inicial, depois de entrar. */
   async lerComo(usuario: number): Promise<PaginaLida> {
-    return this.visitar('/', { usuario }, lerPagina);
+    return this.visitar('/', { usuario, leitura: true }, lerPagina);
   }
 
-  private async visitar<T>(caminho: string, visita: Visita, usar: (pagina: Page, status?: number) => Promise<T>): Promise<T> {
+  private async visitar<T>(caminho: string, visita: Visita, usar: Uso<T>): Promise<T> {
     const endereco = this.enderecoDe(caminho);
     const resultado = this.fila.then(() => this.noPrazo(() => this.abrir(endereco, visita, usar)));
     this.fila = resultado.catch(() => {});
@@ -124,7 +134,7 @@ export class CapturaDoNavegador implements Captura {
     }
   }
 
-  private async abrir<T>(endereco: URL, visita: Visita, usar: (pagina: Page, status?: number) => Promise<T>): Promise<T> {
+  private async abrir<T>(endereco: URL, visita: Visita, usar: Uso<T>): Promise<T> {
     const { semEntrar, usuario } = visita;
     const demonstracao = semEntrar ? undefined : lerDemonstracao(this.opcoes.demonstracao);
     if (usuario !== undefined && !demonstracao) throw new Error(SEM_USUARIO);
@@ -144,6 +154,7 @@ export class CapturaDoNavegador implements Captura {
     const contexto = (this.comLogin ??= await this.novoContexto(navegador));
     const pagina = await contexto.newPage();
     try {
+      if (visita.leitura) await semCache(contexto, pagina);
       return await this.irPara(pagina, endereco, visita, usar, demonstracao, jaEntrou);
     } finally {
       await pagina.close();
@@ -167,26 +178,41 @@ export class CapturaDoNavegador implements Captura {
   private async irPara<T>(
     pagina: Page,
     endereco: URL,
-    { largura = 'computador', usuario }: Visita,
-    usar: (pagina: Page, status?: number) => Promise<T>,
+    { largura = 'computador', usuario, leitura }: Visita,
+    usar: Uso<T>,
     demonstracao?: Demonstracao,
     jaEntrou = false,
   ): Promise<T> {
+    let status: number | undefined; // da última navegação, também a que o login ou a própria página fizer
+    pagina.on('response', (resposta) => {
+      if (resposta.request().isNavigationRequest() && resposta.frame() === pagina.mainFrame()) status = resposta.status();
+    });
     await pagina.setViewportSize(TAMANHOS[largura]);
     if (demonstracao && !jaEntrou) await this.entrar(pagina, demonstracao, usuario);
     // Se a tela de entrada é a página inicial, a prova fica na página a que o login levou.
     const jaChegou = usuario !== undefined && demonstracao?.entrar.caminho === endereco.pathname;
-    let resposta = jaChegou ? null : await pagina.goto(endereco.href);
+    if (!jaChegou) await pagina.goto(endereco.href);
+
     const pediuLogin = () => demonstracao && new URL(pagina.url()).pathname === demonstracao.entrar.caminho;
-    if (demonstracao && jaEntrou && pediuLogin()) {
+    const conferirOrigem = () => {
+      if (new URL(pagina.url()).origin !== this.base) throw new Error('a página leva para fora da aplicação.');
+    };
+    /** Devolve se terminou de carregar. Quem descobre que a sessão se perdeu pode ser a própria página, só aqui. */
+    const acomodar = async () => {
+      if (pediuLogin()) return true;
+      conferirOrigem();
+      const prazo = { timeout: leitura ? ACOMODACAO_DA_LEITURA_MS : ACOMODACAO_MS };
+      return pagina.waitForLoadState('networkidle', prazo).then(() => true, () => false);
+    };
+    let acomodou = await acomodar();
+    if (demonstracao && jaEntrou && (pediuLogin() || status === 401)) {
       await this.entrar(pagina, demonstracao);
-      resposta = await pagina.goto(endereco.href);
+      await pagina.goto(endereco.href);
+      acomodou = await acomodar();
     }
     if (pediuLogin()) throw new Error(LOGIN_RECUSADO);
-    if (new URL(pagina.url()).origin !== this.base) throw new Error('a página leva para fora da aplicação.');
-    await pagina.waitForLoadState('networkidle', { timeout: ACOMODACAO_MS }).catch(() => {});
-    if (usuario !== undefined && pediuLogin()) throw new Error(LOGIN_RECUSADO); // a própria página pode ter levado de volta
-    return usar(pagina, resposta?.status());
+    conferirOrigem();
+    return usar(pagina, { status, carregando: !acomodou });
   }
 
   private async entrar(pagina: Page, { entrar, usuarios }: Demonstracao, posicao = 0): Promise<void> {
@@ -202,14 +228,23 @@ export class CapturaDoNavegador implements Captura {
   }
 }
 
+/** A sessão é reaproveitada, mas o que o navegador guardou da versão anterior da aplicação, não. */
+async function semCache(contexto: BrowserContext, pagina: Page): Promise<void> {
+  const sessao = await contexto.newCDPSession(pagina);
+  await sessao.send('Network.enable'); // sem isto, os dois seguintes são aceitos e não valem
+  await sessao.send('Network.setCacheDisabled', { cacheDisabled: true });
+  await sessao.send('Network.setBypassServiceWorker', { bypass: true });
+}
+
 /** A página não é confiável: o que ela devolve é conferido e limitado. */
-async function lerPagina(pagina: Page, status?: number): Promise<PaginaLida> {
+async function lerPagina(pagina: Page, { status, carregando }: Chegada): Promise<PaginaLida> {
   const { texto, vazia, sobreposicao } = ((await pagina.evaluate(LEITURA)) ?? {}) as Record<string, unknown>;
   return {
     ...(status !== undefined && { status }),
     texto: typeof texto === 'string' ? texto.slice(0, LIMITE_DO_TEXTO) : '',
     vazia: vazia === true,
     ...(typeof sobreposicao === 'string' && { sobreposicao: sobreposicao.slice(0, 100) }),
+    ...(carregando && { carregando }),
   };
 }
 

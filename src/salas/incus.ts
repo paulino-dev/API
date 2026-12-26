@@ -46,6 +46,9 @@ interface InstanciaDaCli {
   status: string;
   config: Record<string, string> | null;
 }
+interface PerfilDaCli {
+  devices?: Record<string, { type?: string; path?: string; pool?: string }>;
+}
 type EstadoDaCli = {
   network: Record<string, { addresses: { family: string; address: string }[] }> | null;
 } | null;
@@ -120,6 +123,26 @@ export class ClienteIncus {
     });
     this.listagem = nova;
     return nova;
+  }
+
+  /** O que as VMs desta plataforma têm, e uma qualquer com o mesmo nome não teria. */
+  async tracos(nome: string): Promise<{ daSala: boolean; snapshots: string[] }> {
+    const { type, profiles } = await this.consultar<{ type?: string; profiles?: string[] }>(`/1.0/instances/${nome}`);
+    const snapshots = await this.consultar<string[]>(`/1.0/instances/${nome}/snapshots`); // o endereço de cada um
+    return {
+      daSala: type === 'virtual-machine' && Boolean(profiles?.includes(PERFIL_DA_SALA)),
+      snapshots: snapshots.map((endereco) => endereco.replace(/\?.*$/, '').split('/').at(-1)!),
+    };
+  }
+
+  /** Do armazenamento das salas. `copiaInteira`: nele, uma cópia não divide com a original o que têm em comum. */
+  async espaco(): Promise<{ livreEmBytes: number; copiaInteira: boolean } | undefined> {
+    const { devices = {} } = await this.consultar<PerfilDaCli>(`/1.0/profiles/${PERFIL_DA_SALA}`);
+    const pool = Object.values(devices).find(({ type, path }) => type === 'disk' && path === '/')?.pool;
+    if (!pool) return undefined;
+    const { driver } = await this.consultar<{ driver?: string }>(`/1.0/storage-pools/${pool}`);
+    const { space } = await this.consultar<{ space?: { used?: number; total?: number } }>(`/1.0/storage-pools/${pool}/resources`);
+    return space?.total ? { livreEmBytes: space.total - (space.used ?? 0), copiaInteira: driver === 'dir' } : undefined;
   }
 
   async ipv4(nome: string): Promise<string | undefined> {

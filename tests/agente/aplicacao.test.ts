@@ -26,6 +26,18 @@ describe('executar', () => {
     expect(() => process.kill(pid, 0)).toThrow(); // o neto também morreu
   });
 
+  it('quem desiste encerra o grupo na hora, também se desistiu antes de começar', async () => {
+    const inicio = performance.now();
+    const desistencia = new AbortController();
+    setTimeout(() => desistencia.abort(), 200);
+    const { codigo, saida } = await executar('sleep 30 & echo $!; wait', { pasta, limiteMs: 20_000, desistir: desistencia.signal });
+    expect(codigo).not.toBe(0);
+    await esperar(50);
+    expect(() => process.kill(Number(saida.split('\n')[0]), 0)).toThrow();
+    expect((await executar('sleep 30', { pasta, limiteMs: 20_000, desistir: desistencia.signal })).codigo).not.toBe(0);
+    expect(performance.now() - inicio).toBeLessThan(5000);
+  });
+
   it('não espera por um processo que ficou em segundo plano', async () => {
     const inicio = performance.now();
     const { codigo, saida } = await executar('sleep 3 & echo pronto', { pasta, limiteMs: 10_000 });

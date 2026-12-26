@@ -3,7 +3,7 @@ import { ErroDeTrava, type Travas } from '../../src/banco/travas.js';
 import { Trocas } from '../../src/preparo/troca.js';
 import type { Receita } from '../../src/receita.js';
 import { ClienteIncus } from '../../src/salas/incus.js';
-import { incusFalso } from '../apoio/incus-falso.js';
+import { incusFalso, type InstanciaFalsa } from '../apoio/incus-falso.js';
 import { TELA_E_API } from '../apoio/receitas-de-exemplo.js';
 
 const ANTIGA: Receita = { ...TELA_E_API, comando: 'antiga' };
@@ -11,8 +11,9 @@ const NOVA: Receita = { ...TELA_E_API, comando: 'nova' };
 
 /** As do Postgres, em memória: duram mais que o processo que as pegou só até ele morrer. */
 class TravasFalsas implements Travas {
+  readonly perdidas = new Set<string>();
   readonly donos = new Map<string, { exclusiva: boolean; quantos: number }>();
-  async comTrava<T>(chave: string, { compartilhada = false, esperaMs }: { compartilhada?: boolean; esperaMs: number }, acao: () => Promise<T>): Promise<T> {
+  async comTrava<T>(chave: string, { compartilhada = false, esperaMs }: { compartilhada?: boolean; esperaMs: number }, acao: (conferir: () => Promise<void>) => Promise<T>): Promise<T> {
     const prazo = Date.now() + esperaMs;
     for (;;) {
       const dono = this.donos.get(chave);
@@ -24,7 +25,7 @@ class TravasFalsas implements Travas {
     dono.quantos++;
     this.donos.set(chave, dono);
     try {
-      return await acao();
+      return await acao(async () => { if (this.perdidas.has(chave)) throw new Error('a reserva se perdeu'); });
     } finally {
       if (--dono.quantos === 0) this.donos.delete(chave);
     }
@@ -45,7 +46,8 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-const por = (nome: string, config: Record<string, string> | null, status = 'Stopped') => void incus.instancias.set(nome, { status, config });
+const por = (nome: string, config: Record<string, string> | null, status = 'Stopped', outros: Partial<InstanciaFalsa> = {}) =>
+  void incus.instancias.set(nome, { status, config, ...outros });
 const versaoDe = (nome: string) => incus.instancias.get(nome)?.config?.['user.api.imagem'];
 const nomes = () => [...incus.instancias.keys()].filter((nome) => !nome.startsWith('sala-')).sort();
 
@@ -86,7 +88,7 @@ const calar = () => [vi.spyOn(console, 'error').mockImplementation(() => {}), vi
 describe('trocar', () => {
   it('põe a candidata em uso com a receita dela e apaga a que saiu, sem tocar nas salas', async () => {
     const sala = structuredClone(incus.instancias.get('sala-x-0a1b2c3d'));
-    await processo().trocas.trocar('x', NOVA);
+    await processo().trocas.trocar('x', NOVA, 'v2');
     expect(banco).toEqual({ receita: NOVA, imagem: 'v2' });
     expect(nomes()).toEqual(['api-base-x']);
     expect(versaoDe('api-base-x')).toBe('v2');
@@ -96,17 +98,17 @@ describe('trocar', () => {
 
   it('a primeira imagem do projeto, e a que não tem versão por ser de antes disto', async () => {
     banco.imagem = null;
-    por('api-base-x', {});
-    await processo().trocas.trocar('x', NOVA);
+    por('api-base-x', {}, 'Stopped', { snapshots: ['pronta'] });
+    await processo().trocas.trocar('x', NOVA, 'v2');
     expect([versaoDe('api-base-x'), nomes()]).toEqual(['v2', ['api-base-x']]);
     incus.instancias.delete('api-base-x');
     por('api-nova-x', { 'user.api.imagem': 'v3' });
-    await processo().trocas.trocar('x', NOVA);
+    await processo().trocas.trocar('x', NOVA, 'v3');
     expect([versaoDe('api-base-x'), banco.imagem]).toEqual(['v3', 'v3']);
   });
 
   it('só a imagem: a receita continua a que era', async () => {
-    await processo().trocas.trocarImagem('x', ANTIGA);
+    await processo().trocas.trocarImagem('x', ANTIGA, 'v2');
     expect(banco).toEqual({ receita: ANTIGA, imagem: 'v2' });
     expect(versaoDe('api-base-x')).toBe('v2');
   });
@@ -116,16 +118,46 @@ describe('trocar', () => {
       incus.instancias.delete('api-nova-x');
       if (nova) por('api-nova-x', nova.config, nova.status);
       calar();
-      await expect(processo().trocas.trocar('x', NOVA)).rejects.toThrow('Não há uma imagem nova pronta');
+      await expect(processo().trocas.trocar('x', NOVA, 'v2')).rejects.toThrow('Não há uma imagem nova pronta');
       expect([versaoDe('api-base-x'), banco.imagem]).toEqual(['v1', 'v1']);
     }
+  });
+
+  it('só promove a candidata que passou na prova', async () => {
+    por('api-nova-x', { 'user.api.imagem': 'outra' });
+    await expect(processo().trocas.trocar('x', NOVA, 'v2')).rejects.toThrow('não é a que passou na prova');
+    expect([versaoDe('api-base-x'), banco.imagem]).toEqual(['v1', 'v1']);
+    expect(incus.chamadas.some(([operacao]) => operacao === 'config' || operacao === 'rename')).toBe(false);
+  });
+
+  it('se a reserva se perdeu, não troca nem apaga nada, que pode ser de outro', async () => {
+    calar();
+    por('api-base-x', { 'user.api.imagem': 'v1' });
+    incus.instancias.delete('api-nova-x');
+    const { trocas } = processo();
+    await expect(trocas.naVez('x', async () => {
+      por('api-nova-x', { 'user.api.imagem': 'v2' });
+      travas.perdidas.add('preparo:x');
+      await trocas.trocar('x', NOVA, 'v2');
+    })).rejects.toThrow('a reserva se perdeu');
+    expect([nomes(), banco.imagem]).toEqual([['api-base-x', 'api-nova-x'], 'v1']);
+    expect(incus.chamadas.every(([operacao]) => operacao === 'query')).toBe(true);
+  });
+
+  it('se a trava da imagem se perde antes de gravar, a de antes volta', async () => {
+    calar();
+    const { trocas } = processo();
+    let conferidas = 0;
+    vi.spyOn(travas.perdidas, 'has').mockImplementation((chave) => chave === 'imagem:x' && ++conferidas > 1);
+    await expect(trocas.trocar('x', NOVA, 'v2')).rejects.toThrow('a reserva se perdeu');
+    expect([versaoDe('api-base-x'), banco.imagem, nomes()]).toEqual(['v1', 'v1', ['api-base-x']]);
   });
 
   it('se o banco recusa a receita, a imagem de antes volta e a candidata é apagada', async () => {
     const { trocas } = processo();
     const recusar = vi.fn(async () => { throw new Error('receita recusada'); });
     (trocas as unknown as { d: { projetos: object } }).d.projetos = { imagemEmUso: async () => banco.imagem, guardarReceita: recusar };
-    await expect(trocas.trocar('x', NOVA)).rejects.toThrow('receita recusada');
+    await expect(trocas.trocar('x', NOVA, 'v2')).rejects.toThrow('receita recusada');
     expect([versaoDe('api-base-x'), nomes(), banco.receita]).toEqual(['v1', ['api-base-x'], ANTIGA]);
   });
 
@@ -134,7 +166,7 @@ describe('trocar', () => {
     incus = incusFalso(([operacao]) => (operacao === 'delete' ? { codigo: 1, saida: '', erro: 'ocupada' } : undefined));
     por('api-base-x', { 'user.api.imagem': 'v1' });
     por('api-nova-x', { 'user.api.imagem': 'v2' });
-    await processo().trocas.trocar('x', NOVA);
+    await processo().trocas.trocar('x', NOVA, 'v2');
     expect([versaoDe('api-base-x'), nomes()]).toEqual(['v2', ['api-base-x', 'api-velha-x']]);
     const instancias = [...incus.instancias];
     incus = incusFalso();
@@ -151,13 +183,13 @@ describe('queda no meio da troca', () => {
 
   it('a troca tem os passos que as quedas cobrem', async () => {
     const { trocas, feitas } = processo();
-    await trocas.trocar('x', NOVA);
+    await trocas.trocar('x', NOVA, 'v2');
     expect(feitas()).toBe(PASSOS);
   });
 
   it.each(quedas)('passo $na, depois de feito: $depois: a subida deixa imagem e receita da mesma versão, e nada sobra', async (queda) => {
     calar();
-    await processo(queda).trocas.trocar('x', NOVA).catch(() => {});
+    await processo(queda).trocas.trocar('x', NOVA, 'v2').catch(() => {});
     await processo().trocas.terminarTrocas();
     expect(nomes()).toEqual(['api-base-x']);
     expect(versaoDe('api-base-x')).toBe(banco.imagem);
@@ -167,7 +199,7 @@ describe('queda no meio da troca', () => {
 
   it.each(quedas)('passo $na, depois de feito: $depois: mesmo antes da próxima subida, a sala abre com as duas da mesma versão', async (queda) => {
     calar();
-    await processo(queda).trocas.trocar('x', NOVA).catch(() => {});
+    await processo(queda).trocas.trocar('x', NOVA, 'v2').catch(() => {});
     const [versao, receita] = await processo().trocas.usarImagem('x', async () => [versaoDe('api-base-x'), banco.receita] as const);
     expect(receita).toEqual(RECEITAS[versao!]);
   });
@@ -180,7 +212,7 @@ describe('abrir sala durante a troca', () => {
     const { trocas } = processo();
     const aberta = trocas.usarImagem('x', async () => { passos.push('copiando'); await copia.promise; passos.push(`copiou ${versaoDe('api-base-x')}`); });
     await vi.waitFor(() => expect(passos).toEqual(['copiando']));
-    const troca = processo().trocas.trocar('x', NOVA).then(() => passos.push('trocou'));
+    const troca = processo().trocas.trocar('x', NOVA, 'v2').then(() => passos.push('trocou'));
     await new Promise((resolver) => setTimeout(resolver, 20));
     expect(versaoDe('api-base-x')).toBe('v1');
     copia.resolve();
@@ -231,6 +263,24 @@ describe('a vez de cada projeto', () => {
 });
 
 describe('o que não é desta plataforma', () => {
+  it.each<[string, string | null, Record<string, string> | null, string, Partial<InstanciaFalsa>]>([
+    ['sem versão, com uma no banco', 'v1', {}, 'Stopped', { snapshots: ['pronta'] }], ['de outra versão', 'v1', { 'user.api.imagem': 'v7' }, 'Stopped', { snapshots: ['pronta'] }],
+    ['ainda sendo criada', 'v1', null, 'Stopped', {}], ['sem o snapshot', null, {}, 'Stopped', {}], ['ligada', null, {}, 'Running', { snapshots: ['pronta'] }],
+    ['sem o perfil das salas', null, {}, 'Stopped', { snapshots: ['pronta'], perfis: ['default'] }],
+  ])('a que ocupa o nome da imagem em uso não é tocada: %s', async (_qual, imagem, config, status, outros) => {
+    banco.imagem = imagem;
+    por('api-base-x', config, status, outros);
+    const antes = structuredClone(incus.instancias.get('api-base-x'));
+    calar();
+    await expect(processo().trocas.trocar('x', NOVA, 'v2')).rejects.toThrow('não foi criada pela plataforma');
+    const acao = vi.fn();
+    await expect(processo().trocas.naVez('x', acao)).rejects.toThrow('não foi criada pela plataforma'); // antes de meia hora de prova
+    expect(acao).not.toHaveBeenCalled();
+    expect(incus.instancias.get('api-base-x')).toEqual(antes);
+    expect(banco.imagem).toBe(imagem);
+    expect(incus.chamadas.filter((chamada) => chamada[0] !== 'query' && chamada.includes('api-base-x'))).toEqual([]);
+  });
+
   it('sem a marca, nada é apagado nem muda de nome', async () => {
     const [, avisos] = calar();
     incus.instancias.delete('api-nova-x');
@@ -262,4 +312,33 @@ it('sem nada pendente, a subida só lista', async () => {
   incus.instancias.delete('api-nova-x');
   await processo().trocas.terminarTrocas();
   expect(incus.chamadas.every(([operacao]) => operacao === 'query')).toBe(true);
+});
+
+describe('ao subir', () => {
+  it('insiste até o Incus responder, e avisa uma vez só', async () => {
+    const [, avisos] = calar();
+    let fora = 3;
+    incus = incusFalso(([operacao]) => (operacao === 'query' && fora-- > 0 ? { codigo: 1, saida: '', erro: 'fora do ar' } : undefined));
+    por('api-base-x', { 'user.api.imagem': 'v1' });
+    por('api-nova-x', { 'user.api.imagem': 'v2' });
+    const parar = processo().trocas.iniciar(1);
+    await vi.waitFor(() => expect(nomes()).toEqual(['api-base-x']));
+    expect(avisos).toHaveBeenCalledOnce();
+    const { length } = incus.chamadas;
+    await new Promise((resolver) => setTimeout(resolver, 20));
+    expect(incus.chamadas).toHaveLength(length);
+    parar();
+  });
+
+  it('para de insistir quando a plataforma para', async () => {
+    calar();
+    incus = incusFalso(() => ({ codigo: 1, saida: '', erro: 'fora do ar' }));
+    const parar = processo().trocas.iniciar(1);
+    await vi.waitFor(() => expect(incus.chamadas.length).toBeGreaterThan(2));
+    parar();
+    await new Promise((resolver) => setTimeout(resolver, 5));
+    const { length } = incus.chamadas;
+    await new Promise((resolver) => setTimeout(resolver, 20));
+    expect(incus.chamadas).toHaveLength(length);
+  });
 });

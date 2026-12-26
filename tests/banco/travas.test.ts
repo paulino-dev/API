@@ -70,6 +70,19 @@ it('quem desiste para de esperar', async () => {
   await dono.fim;
 });
 
+it('a tarefa pode conferir que a trava ainda é dela, e fica sabendo se a conexão caiu', async () => {
+  let pid = 0;
+  const comPid: Banco = { ...bancos[0]!, transacao: (tarefa) => bancos[0]!.transacao(async (conexao) => {
+    [{ pid }] = await conexao.consultar<{ pid: number }>('SELECT pg_backend_pid() AS pid') as [{ pid: number }];
+    return tarefa(conexao);
+  }) };
+  await criarTravas(comPid).comTrava('f', { esperaMs: 0 }, async (conferir) => {
+    await conferir();
+    await bancos[1]!.consultar('SELECT pg_terminate_backend($1)', [pid]);
+    await expect(conferir()).rejects.toThrow('a reserva se perdeu');
+  });
+});
+
 it('se a conexão cai depois de a tarefa terminar, vale o que ela fez', async () => {
   const semFim: Banco = { ...bancos[0]!, transacao: async (tarefa) => { await tarefa(bancos[0]!); throw new Error('a conexão caiu'); } };
   expect(await criarTravas(semFim).comTrava('e', { esperaMs: 0 }, async () => 'feito')).toBe('feito');

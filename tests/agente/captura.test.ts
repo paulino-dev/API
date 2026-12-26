@@ -28,7 +28,7 @@ class NavegadorFalso {
   };
   contexto() {
     this.contextos++;
-    const contexto = { newPage: async () => this.pagina(contexto), close: async () => {}, setDefaultTimeout: () => {},
+    const contexto = { newCDPSession: async () => ({ send: async (comando: string) => void this.comandos.push(comando) }), newPage: async () => this.pagina(contexto), close: async () => {}, setDefaultTimeout: () => {},
       route: async (serve: (url: URL) => boolean, tratar: (rota: object) => Promise<void>) => {
         this.desviar = (url) => {
           let novo: string | undefined;
@@ -41,6 +41,10 @@ class NavegadorFalso {
   }
   pagina(contexto: object) {
     let url = 'about:blank';
+    let aoResponder = (_resposta: object) => {};
+    const quadro = {};
+    const responder = (status: number, frame = quadro) =>
+      aoResponder({ status: () => status, frame: () => frame, request: () => ({ isNavigationRequest: () => true }) });
     const ir = (caminho: string) => {
       const precisaEntrar = caminho !== '/conta/entrar' && !this.sessoes.has(contexto) && this.exigeLogin;
       url = this.destino ?? BASE + (precisaEntrar ? '/conta/entrar?volta=x' : caminho);
@@ -50,24 +54,38 @@ class NavegadorFalso {
         this.passos.push(`ir ${endereco.slice(BASE.length)}`);
         if (this.travar) await new Promise(() => {});
         ir(endereco.slice(BASE.length));
+        responder(this.status);
+        responder(418, {}); // de um quadro dentro da página
         return { status: () => this.status };
       },
+      on: (_evento: string, tratar: typeof aoResponder) => void (aoResponder = tratar),
+      mainFrame: () => quadro,
       evaluate: async () => this.conteudo,
       url: () => url,
       setViewportSize: async (t: { width: number; height: number }) => void this.passos.push(`${t.width}x${t.height}`),
       fill: async (campo: string, valor: string) => void this.passos.push(`${campo}=${valor}`),
       click: async (campo: string) => {
         this.passos.push(`clicar ${campo}`);
-        if (this.aceitaLogin) { this.sessoes.add(contexto); url = BASE + this.destinoDoLogin; }
+        if (this.aceitaLogin) { this.sessoes.add(contexto); url = BASE + this.destinoDoLogin; responder(this.statusDepoisDoLogin); }
       },
       waitForURL: async (serve: (url: URL) => boolean) => { if (!serve(new URL(url))) throw new Error('Timeout'); },
-      waitForLoadState: async () => {},
+      waitForLoadState: async (_estado: string, { timeout }: { timeout: number }) => {
+        this.esperas.push(timeout);
+        const destino = this.aoAcomodar?.(url, contexto);
+        if (destino) url = BASE + destino;
+        if (this.carregando) throw new Error('Timeout');
+      },
       screenshot: async () => { this.passos.push('foto'); return Buffer.from('png'); },
       close: async () => {},
     };
   }
   exigeLogin = true;
   destinoDoLogin = '/';
+  statusDepoisDoLogin = 200;
+  carregando = false;
+  aoAcomodar: ((url: string, contexto: object) => string | undefined) | undefined; // para onde a própria página leva, depois de carregar
+  esperas: number[] = [];
+  comandos: string[] = [];
   status = 200;
   conteudo: unknown = { texto: 'Olá', vazia: false };
 }
@@ -234,8 +252,39 @@ describe('leitura da página, para a prova', () => {
     const captura = criar({}, { ...DEMONSTRACAO, entrar: { ...DEMONSTRACAO.entrar, caminho: '/' } });
     navegador.exigeLogin = false;
     navegador.destinoDoLogin = '/painel';
-    expect(await captura.lerComo(0)).toEqual({ texto: 'Olá', vazia: false });
+    navegador.statusDepoisDoLogin = 500;
+    expect(await captura.lerComo(0)).toEqual({ status: 500, texto: 'Olá', vazia: false });
     expect(navegador.passos.filter((passo) => passo.startsWith('ir'))).toEqual(['ir /']);
+  });
+
+  it('entra de novo quando é a própria página, já carregada, que descobre que a sessão se perdeu', async () => {
+    const captura = criar();
+    await captura.ler('/clientes');
+    navegador.sessoes.clear();
+    navegador.exigeLogin = false;
+    navegador.aoAcomodar = (_url, contexto) => (navegador.sessoes.has(contexto) ? undefined : '/conta/entrar');
+    navegador.passos = [];
+    expect(await captura.ler('/clientes')).toMatchObject({ status: 200 });
+    expect(navegador.passos.filter((passo) => passo.startsWith('ir'))).toEqual(['ir /clientes', 'ir /conta/entrar', 'ir /clientes']);
+    navegador.aoAcomodar = () => '/conta/entrar';
+    await expect(captura.ler('/clientes')).rejects.toThrow('o login de demonstração não foi aceito.');
+  });
+
+  it('espera mais que a captura de tela, e diz quando a página ainda estava carregando', async () => {
+    const captura = criar();
+    await captura.tela('/clientes', 'computador');
+    await captura.ler('/clientes');
+    expect(navegador.esperas[1]).toBeGreaterThan(navegador.esperas[0]!);
+    navegador.carregando = true;
+    expect(await captura.ler('/clientes')).toEqual({ status: 200, texto: 'Olá', vazia: false, carregando: true });
+  });
+
+  it('na sessão reaproveitada, não usa o que o navegador guardou da leitura anterior', async () => {
+    const captura = criar();
+    await captura.tela('/clientes', 'computador');
+    expect(navegador.comandos).toEqual([]);
+    await captura.ler('/clientes');
+    expect(navegador.comandos).toEqual(['Network.enable', 'Network.setCacheDisabled', 'Network.setBypassServiceWorker']);
   });
 
   it('sem demonstração, não há com quem entrar', async () => {

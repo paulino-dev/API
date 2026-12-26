@@ -3,7 +3,7 @@ import type { Executor, Gravador, Resultado } from '../../src/comando.js';
 import { ClienteIncus } from '../../src/salas/incus.js';
 import { sucesso } from './executor-falso.js';
 
-export interface InstanciaFalsa { status: string; config: Record<string, string> | null; ipv4?: string }
+export interface InstanciaFalsa { status: string; config: Record<string, string> | null; ipv4?: string; perfis?: string[]; snapshots?: string[] }
 type Resposta = Resultado | undefined;
 
 // Um Incus em memória: guarda as instâncias e a configuração delas, e grava as chamadas.
@@ -17,6 +17,20 @@ export function incusFalso(interceptar: (argumentos: string[]) => Resposta | Pro
     const [operacao, alvo = '', destino = ''] = argumentos;
     const inexistente: Resultado = { codigo: 1, saida: '', erro: 'Error: Instance not found' };
     if (operacao === 'query') {
+      const { driver, total, usado } = falso.armazenamento;
+      const outras: Record<string, object> = {
+        '/1.0/profiles/api-sala': { devices: { eth0: { type: 'nic' }, root: { type: 'disk', path: '/', pool: 'api' } } },
+        '/1.0/storage-pools/api': { driver }, '/1.0/storage-pools/api/resources': { space: { total, used: usado } },
+      };
+      if (outras[alvo]) return { ...sucesso, saida: JSON.stringify(outras[alvo]) };
+      const [, uma, deSnapshots] = /^\/1\.0\/instances\/([^/?]+)(\/snapshots)?$/.exec(alvo) ?? [];
+      if (uma) {
+        const instancia = instancias.get(uma);
+        if (!instancia) return inexistente;
+        const { perfis = ['api-sala'], snapshots = [] } = instancia;
+        const dados = deSnapshots ? snapshots.map((nome) => `/1.0/instances/${uma}/snapshots/${nome}`) : { type: 'virtual-machine', profiles: perfis };
+        return { ...sucesso, saida: JSON.stringify(dados) };
+      }
       const [, nome] = /^\/1\.0\/instances\/(.+)\/state$/.exec(alvo) ?? [];
       if (!nome) return { ...sucesso, saida: JSON.stringify([...instancias].map(([name, { status, config }]) => ({ name, status, config }))) };
       const { status, ipv4 } = instancias.get(nome) ?? {};
@@ -43,7 +57,11 @@ export function incusFalso(interceptar: (argumentos: string[]) => Resposta | Pro
       instancias.set(destino, instancia);
       return sucesso;
     }
-    if (operacao === 'snapshot') return instancias.has(argumentos[2]!) ? sucesso : inexistente;
+    if (operacao === 'snapshot') {
+      const instancia = instancias.get(argumentos[2]!);
+      (instancia ? instancia.snapshots ??= [] : []).push(argumentos[3]!);
+      return instancia ? sucesso : inexistente;
+    }
     if (operacao === 'file') {
       const enviado = argumentos[3]!;
       const barra = enviado.indexOf('/');
@@ -78,6 +96,7 @@ export function incusFalso(interceptar: (argumentos: string[]) => Resposta | Pro
     writeFileSync(destino, resultado.codigo === 0 ? falso.patch : 'pela metade', { flag: 'wx', mode: 0o600 });
     return resultado;
   };
-  const falso = { cliente: new ClienteIncus(executor, gravador), instancias, chamadas, enviados, patch: 'diff --git a/x b/x\n' };
+  const falso = { cliente: new ClienteIncus(executor, gravador), instancias, chamadas, enviados, patch: 'diff --git a/x b/x\n',
+    armazenamento: { driver: 'dir', total: 1000 * 2 ** 30, usado: 0 } };
   return falso;
 }

@@ -3,7 +3,7 @@ import type { TrocaDeTexto } from '../../agente/src/prova.ts';
 import { ateDesistir } from '../com-limite.js';
 import { eObjeto } from '../json.js';
 
-export interface Pagina { status?: number; texto: string; vazia: boolean; telaDeErro?: string }
+export interface Pagina { status?: number; texto: string; vazia: boolean; telaDeErro?: string; carregando?: boolean }
 export interface Desfecho { situacao: string; detalhe?: string }
 
 /** O que a prova pede à VM. As falhas lançam, com o motivo que o serviço deu. */
@@ -18,7 +18,7 @@ export interface ServicoDaProva {
 
 const PRAZOS = {
   saudeMs: 3000,
-  leituraMs: 90_000,                  // o navegador da VM tem 30 s, e pode estar terminando a leitura anterior
+  leituraMs: 150_000,                 // o navegador da VM tem 60 s, e pode estar terminando a leitura anterior
   publicacaoMs: 60 * 60_000,          // compila, mexe no banco e espera a aplicação até duas vezes, com o maior prazo que a receita aceita
 };
 const LIMITE_DA_RESPOSTA = 3 * 1024 * 1024;
@@ -119,10 +119,10 @@ export class ClienteDaProva implements ServicoDaProva {
 
 const formatoInvalido = () => new Error('O serviço da VM de prova mandou uma resposta num formato inválido.');
 
-function lerPagina({ status, texto, vazia, telaDeErro }: Record<string, unknown>): Pagina {
+function lerPagina({ status, texto, vazia, telaDeErro, carregando }: Record<string, unknown>): Pagina {
   if (status !== undefined && !Number.isInteger(status)) throw formatoInvalido();
   if (typeof texto !== 'string' || typeof vazia !== 'boolean' || (telaDeErro !== undefined && typeof telaDeErro !== 'string')) throw formatoInvalido();
-  return { ...(status !== undefined && { status: status as number }), texto, vazia, ...(telaDeErro !== undefined && { telaDeErro }) };
+  return { ...(status !== undefined && { status: status as number }), texto, vazia, ...(telaDeErro !== undefined && { telaDeErro }), ...(carregando === true && { carregando }) };
 }
 
 function lerDesfecho({ situacao, registro, erros }: Record<string, unknown>): Desfecho {

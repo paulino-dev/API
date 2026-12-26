@@ -116,8 +116,8 @@ it('a mudança de teste que não serve é recusada antes de criar a VM', async (
   expect(inexistente).toMatchObject({ codigo: 1, erro: expect.stringContaining('nenhum.json precisa ser um JSON') });
 });
 
-it('interrompida, apaga a candidata que criou, e a imagem em uso não muda', async () => {
-  const comIncus = join(raiz, 'incus-que-demora');
+it.each(['SIGTERM', 'SIGHUP'] as const)('interrompida por %s, apaga a candidata que criou, e a imagem em uso não muda', async (sinal) => {
+  const comIncus = join(raiz, `incus-que-demora-${sinal}`);
   mkdirSync(comIncus);
   const estado = join(comIncus, 'estado');
   const feitas = join(comIncus, 'feitas');
@@ -125,22 +125,30 @@ it('interrompida, apaga a candidata que criou, e a imagem em uso não muda', asy
   writeFileSync(join(comIncus, 'incus'), `#!/bin/bash
 echo "$*" >> ${feitas}
 case "$1" in
-  query) [ -f ${estado} ] && candidata=',{"name":"api-nova-loja","status":"Stopped","config":{"user.api.imagem":"v2"}}'
+  query) case "$2" in
+      */snapshots) echo '["/1.0/instances/api-base-loja/snapshots/pronta"]'; exit ;;
+      */api-base-loja) echo '{"type":"virtual-machine","profiles":["api-sala"]}'; exit ;;
+    esac
+    [ -f ${estado} ] && candidata=',{"name":"api-nova-loja","status":"Stopped","config":{"user.api.imagem":"v2"}}'
     echo '[{"name":"api-base-loja","status":"Stopped","config":{}}'"$candidata"']' ;;
   launch) : > ${estado} ;;
   delete) printf '' ; /bin/rm -f ${estado} ;;
   exec) case "$*" in *apt-get*) exec /bin/sleep 30 ;; esac ;;
 esac
 `, { mode: 0o755 });
-  const processo = spawn(process.execPath, [TSX, resolve(IMAGEM_BASE), 'loja'], { cwd: raiz, env: { ...ambiente(), PATH: comIncus } });
+  const processo = spawn(process.execPath, ['--import', import.meta.resolve('tsx'), resolve(IMAGEM_BASE), 'loja'], { cwd: raiz, env: { ...ambiente(), PATH: comIncus } });
   let saida = '';
   for (const fluxo of [processo.stdout, processo.stderr]) fluxo.on('data', (dados) => (saida += dados));
   const fim = once(processo, 'close');
   await vi.waitFor(() => expect(saida).toContain('preparando a VM, 2 de'), 40_000);
-  processo.kill('SIGTERM');
+  processo.kill(sinal);
+  if (sinal === 'SIGHUP') { // o terminal que se fecha manda mais de um, e não recebe mais nada
+    processo.stdout.destroy();
+    processo.kill(sinal);
+  }
   const [codigo] = await fim;
   expect(codigo, saida).toBe(1);
-  expect(saida).toContain('A prova foi interrompida.');
+  expect(saida).toContain('A prova foi interrompida.'); // no stderr
   const comandos = readFileSync(feitas, 'utf8').split('\n').filter((linha) => !/^(query|exec)/.test(linha)).filter(Boolean);
   expect(comandos).toEqual([expect.stringMatching(/^launch .* api-nova-loja .*user\.api\.imagem=/), 'delete api-nova-loja --force']);
 });

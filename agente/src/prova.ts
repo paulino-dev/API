@@ -10,7 +10,7 @@ import { criarServidorComRotas, lerCampos, lerCorpo, recusar } from './servidor.
 
 /** Troca `de` por `para` em `arquivo`, um caminho dentro do projeto. */
 export interface TrocaDeTexto { arquivo: string; de: string; para: string }
-export interface PaginaConferida { status?: number; texto: string; vazia: boolean; telaDeErro?: string }
+export interface PaginaConferida { status?: number; texto: string; vazia: boolean; telaDeErro?: string; carregando?: true }
 
 export interface DependenciasDaProvaNaSala {
   rascunho: string;
@@ -23,6 +23,7 @@ const LIMITE_DO_ARQUIVO = 2_000_000;
 const LIMITE_DO_TEXTO = 500; // de `de` e de `para`
 const LIMITE_DO_CAMINHO = 2000;
 const LIMITE_DO_REGISTRO = 8000;
+const FOLGA_DO_CORTE = 500; // mais que uma senha de demonstração
 
 // O que os servidores de desenvolvimento mostram com status 200.
 const TELAS_DE_ERRO = [
@@ -61,8 +62,13 @@ export class Prova {
     return conferir(await this.d.captura.ler(caminho, { semEntrar }));
   }
 
+  /** O fim do texto. Uma senha de demonstração, que só a plataforma esconde, não pode ficar pela metade no corte. */
   resumir(texto: string): string {
-    return this.d.limpar(texto).slice(-LIMITE_DO_REGISTRO);
+    const limpo = this.d.limpar(texto);
+    if (limpo.length <= LIMITE_DO_REGISTRO) return limpo;
+    const fim = limpo.slice(-LIMITE_DO_REGISTRO);
+    const linha = fim.indexOf('\n') + 1;
+    return fim.slice(linha > 0 && linha <= FOLGA_DO_CORTE ? linha : FOLGA_DO_CORTE);
   }
 
   /** O arquivo de verdade, depois de seguir os atalhos, que poderiam levar para fora. */
@@ -84,9 +90,9 @@ export class Prova {
   }
 }
 
-function conferir({ status, texto, vazia, sobreposicao }: PaginaLida): PaginaConferida {
+function conferir({ status, texto, vazia, sobreposicao, carregando }: PaginaLida): PaginaConferida {
   const telaDeErro = sobreposicao ?? TELAS_DE_ERRO.map((tela) => tela.exec(texto)?.[0]).find(Boolean)?.slice(0, 100);
-  return { ...(status !== undefined && { status }), texto, vazia, ...(telaDeErro && { telaDeErro }) };
+  return { ...(status !== undefined && { status }), texto, vazia, ...(telaDeErro && { telaDeErro }), ...(carregando && { carregando }) };
 }
 
 /** Uma falha do que foi pedido responde 422, com o motivo, já sem segredos. */

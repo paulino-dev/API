@@ -131,8 +131,10 @@ try {
   });
 
   let pararPrazos = () => {};
+  let pararTrocas = () => {};
   const pararDeRepetir = () => {
     pararPrazos();
+    pararTrocas();
     anotacoes.parar();
   };
   encerrarComSinal({ pararPrazos: pararDeRepetir, servidor, conexoes: conexoesDoPortao, portao, espelho, banco });
@@ -147,9 +149,7 @@ try {
     console.warn(`Aviso: não foi possível recuperar as salas existentes. ${mensagemDe(erro)}`);
   });
   // Sem esperar: apagar uma imagem leva minutos, e a sala que precisar de uma troca que parou no meio a termina antes.
-  void trocas.terminarTrocas().catch((erro: unknown) => {
-    console.warn(`Aviso: não foi possível conferir as imagens dos projetos. ${mensagemDe(erro)}`);
-  });
+  pararTrocas = trocas.iniciar();
   pararPrazos = ciclo.iniciar();
   void espelho.iniciar(); // antes das conversas, que podem trazer mudanças de quando a plataforma estava parada
   // A conversa continua na sala mesmo com a plataforma parada: busca logo o que faltou guardar.

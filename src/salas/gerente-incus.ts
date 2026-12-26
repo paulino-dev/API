@@ -578,7 +578,8 @@ export class GerenteIncus implements GerenteDeSalas {
       );
       await this.passo(montagem, () => this.incus.executarComSucesso(nome, `rm ${SCRIPT_NA_VM}`));
     } catch (erro) {
-      if (montagem.cancelada) throw erro;
+      // Na prova os dados são inventados, e quem escreve a receita precisa saber o que corrigir.
+      if (montagem.cancelada || this.d.prova) throw erro;
       // A saída do psql pode citar linhas de dados: fica no log, e a tela recebe só a frase.
       console.error('Falha ao aplicar os dados fictícios na sala %s: %s', id, resumirSemSegredos(montagem, erro));
       throw new Error('Não foi possível aplicar os dados fictícios.');
@@ -604,9 +605,18 @@ export class GerenteIncus implements GerenteDeSalas {
       }
       await this.gravarTempo(montagem, 'agente', inicio);
     } catch (erro) {
-      if (montagem.cancelada || this.d.prova) throw erro;
+      if (montagem.cancelada) throw erro;
+      if (this.d.prova) throw await this.explicarServico(montagem, erro);
       console.error('O agente da sala %s não iniciou: %s', id, resumirSemSegredos(montagem, erro));
     }
+  }
+
+  /** A VM de prova é apagada: o que o serviço escreveu precisa ir junto. */
+  private async explicarServico(montagem: Montagem, erro: unknown): Promise<Error> {
+    const comando = `journalctl -u ${UNIDADE_DO_AGENTE} -n ${LINHAS_DO_REGISTRO} --no-pager`;
+    const registro = await this.passo(montagem, () => this.incus.executar(montagem.nome, comando)).then(({ saida }) => saida.trim(), () => '');
+    const motivo = `O serviço da VM de prova não iniciou: ${erro instanceof Error ? erro.message : String(erro)}`;
+    return new Error(registro ? `${motivo}\nFim do registro (${comando}):\n${registro}` : motivo);
   }
 
   // O token só existe em arquivos: os argumentos ficam visíveis no `ps` e nas mensagens de erro.

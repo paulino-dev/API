@@ -870,6 +870,17 @@ describe('interromper', () => {
     expect(chamadas.filter((c) => c.comando === REINICIO)).toHaveLength(3); // a última já é da versão nova
   });
 
+  it('corta a compilação em andamento, que ainda não mudou nada', async () => {
+    gravar(rascunho, 'tela.txt', 'novo');
+    const publicador = criar();
+    simulados.compilar = ({ desistir }) => new Promise((resolver) => {
+      desistir!.addEventListener('abort', () => resolver({ codigo: 137, saida: '' }));
+      publicador.interromper();
+    });
+    expect(await publicador.publicar('x')).toEqual({ situacao: 'interrompida', volta: 'nada-mudou' });
+    expect(await cabeca(projeto)).toBe(inicio);
+  });
+
   it('a mudança que não chegou a sair do rascunho não é publicada', async () => {
     gravar(rascunho, 'tela.txt', 'novo');
     const publicador = criar();

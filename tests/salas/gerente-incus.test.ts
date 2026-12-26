@@ -2160,6 +2160,28 @@ describe('GerenteIncus: a imagem e a prova', () => {
     expect(sala).toMatchObject({ estado: 'falhou', etapa: 'agente', motivoDaFalha: expect.stringContaining('quebrou com ***') });
   });
 
+  it('na prova, a falha dos dados e a do serviço trazem o que o comando escreveu, sem os segredos', async () => {
+    const segredosDeTeste = async () => ({ SENHA: 'segredo-inventado' });
+    const dadosFicticios = join(pasta, 'dados.sql');
+    writeFileSync(dadosFicticios, 'x');
+    const dados = montar({
+      prova: true, segredosDeTeste, projeto: { dadosFicticios }, receita: { aplicarDados: 'aplicar' },
+      interceptar: (argumentos) => (argumentos.at(-1)?.endsWith('aplicar') ? falha('relation "clientes" does not exist segredo-inventado') : undefined),
+    });
+    await dados.criar(ID);
+    expect(await dados.terminar(ID)).toMatchObject({ etapa: 'dados', motivoDaFalha: expect.stringMatching(/relation "clientes" does not exist \*\*\*/) });
+
+    const servico = montar({
+      prova: true, segredosDeTeste,
+      interceptar: (argumentos) => {
+        if (argumentos.at(-1) === INICIAR_AGENTE) return falha('o serviço não subiu');
+        return argumentos.at(-1)?.startsWith('journalctl -u api-agente') ? { codigo: 0, saida: 'Cannot find module segredo-inventado\n', erro: '' } : undefined;
+      },
+    });
+    await servico.criar(ID);
+    expect(await servico.terminar(ID)).toMatchObject({ motivoDaFalha: expect.stringMatching(/o serviço não subiu[^]*Cannot find module \*\*\*/) });
+  });
+
   it('a prova e a candidata em construção ocupam a máquina, mas não aparecem como salas; e a prova não vê as salas', async () => {
     const instalar = (de: ReturnType<typeof montar>) => {
       de.instalar(NOME, configPronta, '10.77.0.5');
