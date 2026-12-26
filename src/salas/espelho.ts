@@ -149,6 +149,15 @@ export class Espelho {
     }
   }
 
+  /** Os envios do projeto que pararam por algo do cadastro que foi corrigido. Nunca rejeita. */
+  async tentarDeNovo(projetoId: string): Promise<void> {
+    try {
+      await this.retomar(projetoId);
+    } catch (erro) {
+      console.error('Os envios pendentes do projeto %s não puderam ser retomados: %s', projetoId, resumirFalha(erro));
+    }
+  }
+
   /** Espera o que está em andamento. A pendência fica gravada, e a próxima subida a retoma. */
   async parar(): Promise<void> {
     this.parado = true;
@@ -281,7 +290,7 @@ export class Espelho {
   private async enviar(id: string, a: Andamento, linha: Linha): Promise<void> {
     await this.limpar();
     if (this.parado) return;
-    const { projeto, chave } = await this.d.projetos.acessoAoGithub(linha.projetoId);
+    const { projeto, chave, segredos } = await this.d.projetos.acessoAoGithub(linha.projetoId);
     const { origem, repositorio, branchCommit, permissao, projetoId } = linha;
     if (repositorio === null || !mesmoRepositorio(repositorio, projeto.repositorio)) throw new ErroDeEnvio(OUTRO_REPOSITORIO, true);
     const daSala = { ...projeto, repositorio };
@@ -294,7 +303,7 @@ export class Espelho {
     try {
       const comCommits = (await stat(enviando)).size > 0;
       if (comCommits || branchCommit || (await this.d.github.branchExiste(daSala, id, chave))) {
-        const envio = { projeto: daSala, salaId: id, origem, segredos: [], ...(comCommits && { bundle: enviando }) };
+        const envio = { projeto: daSala, salaId: id, origem, segredos, ...(comCommits && { bundle: enviando }) };
         commit = (await this.d.github.enviar(envio, chave)).commit;
       }
     } catch (erro) {

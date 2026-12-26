@@ -2,9 +2,9 @@ import type { Projeto } from '../projetos/projetos.js';
 
 // De tão comuns, não dizem de que projeto se trata: um repositório chamado `api` não pode impedir toda anotação sobre API.
 const GENERICAS = new Set([
-  'admin', 'api', 'app', 'aplicacao', 'aplicativo', 'back', 'backend', 'cliente', 'client', 'core', 'demo', 'dev', 'front', 'frontend', 'main', 'mobile',
-  'monorepo', 'nova', 'novo', 'plataforma', 'portal', 'projeto', 'project', 'server', 'service', 'servico', 'servidor', 'sistema', 'site', 'system', 'test',
-  'teste', 'web',
+  'admin', 'api', 'app', 'aplicacao', 'aplicativo', 'back', 'backend', 'cliente', 'client', 'core', 'crud', 'dashboard', 'demo', 'dev', 'docs', 'front',
+  'frontend', 'gateway', 'infra', 'main', 'mobile', 'monorepo', 'nova', 'novo', 'plataforma', 'portal', 'projeto', 'project', 'server', 'service', 'servico',
+  'servidor', 'sistema', 'site', 'system', 'test', 'teste', 'ui', 'web', 'worker',
 ]);
 // O nome de uma tecnologia também não: um repositório `vue-app` não pode impedir toda anotação sobre Vue. Sem acentos nem pontuação.
 const TECNOLOGIAS = new Set([
@@ -14,15 +14,16 @@ const TECNOLOGIAS = new Set([
   // plataformas e frameworks
   'angular', 'angularjs', 'aspnet', 'aspnetcore', 'astro', 'blazor', 'bootstrap', 'bun', 'deno', 'django', 'dotnet', 'drupal', 'efcore', 'electron', 'ember',
   'entityframework', 'expo', 'express', 'expressjs', 'fastapi', 'fastify', 'flask', 'flutter', 'gatsby', 'graphql', 'grpc', 'hibernate', 'ionic', 'jquery',
-  'koa', 'laravel', 'magento', 'maui', 'micronaut', 'nest', 'nestjs', 'net', 'next', 'nextjs', 'node', 'nodejs', 'nuxt', 'nuxtjs', 'phoenix', 'prisma',
-  'quarkus', 'rails', 'react', 'reactjs', 'reactnative', 'remix', 'rest', 'solid', 'spring', 'springboot', 'strapi', 'svelte', 'sveltekit', 'symfony',
-  'tailwind', 'vue', 'vuejs', 'wordpress',
+  'koa', 'laravel', 'magento', 'maui', 'micronaut', 'mvc', 'nest', 'nestjs', 'net', 'next', 'nextjs', 'node', 'nodejs', 'nuxt', 'nuxtjs', 'phoenix', 'prisma',
+  'quarkus', 'rails', 'razor', 'react', 'reactjs', 'reactnative', 'remix', 'rest', 'signalr', 'solid', 'spring', 'springboot', 'strapi', 'svelte', 'sveltekit',
+  'symfony', 'tailwind', 'vue', 'vuejs', 'winforms', 'wordpress', 'wpf',
   // bancos e filas
   'cassandra', 'dynamodb', 'elasticsearch', 'firebase', 'kafka', 'mariadb', 'mongo', 'mongodb', 'mssql', 'mysql', 'oracle', 'postgres', 'postgresql',
   'rabbitmq', 'redis', 'sqlite', 'sqlserver', 'supabase',
   // pacotes e ferramentas
-  'alpine', 'apache', 'aws', 'azure', 'bundler', 'caddy', 'cargo', 'compose', 'composer', 'debian', 'docker', 'gcp', 'git', 'github', 'gitlab', 'gradle',
-  'helm', 'kubernetes', 'linux', 'maven', 'nginx', 'npm', 'nuget', 'pip', 'pnpm', 'podman', 'poetry', 'traefik', 'ubuntu', 'vercel', 'vite', 'webpack', 'yarn',
+  'alpine', 'ansible', 'apache', 'aws', 'azure', 'bundler', 'caddy', 'cargo', 'compose', 'composer', 'debian', 'docker', 'dockercompose', 'gcp', 'git',
+  'github', 'gitlab', 'gradle', 'helm', 'jenkins', 'kubernetes', 'linux', 'maven', 'nginx', 'npm', 'nuget', 'pip', 'pnpm', 'podman', 'poetry', 'terraform',
+  'tomcat', 'traefik', 'ubuntu', 'vercel', 'vite', 'webpack', 'yarn',
 ]);
 const COMUNS = new Set([...GENERICAS, ...TECNOLOGIAS, ...'0123456789']); // a versão também não distingue
 const LIGACOES = /^(?:a|as|da|das|de|do|dos|e|o|os|para)$/; // sobram ao tirar a genérica: "Sistema de Pomar"
@@ -52,10 +53,11 @@ export function criarCitador({ id, nome, repositorio }: Identidade): (texto: str
     const tudoJunto = normal.replace(/[^\p{L}\p{N}]+/gu, '');
     const presentes = procurados.filter(({ junto }) => tudoJunto.includes(junto));
     if (presentes.length === 0) return false;
-    const palavras = palavrasDe(texto);
+    let separadas: string[][] | undefined;
+    const palavras = () => (separadas ??= palavrasDe(texto));
     return presentes.some(({ junto, onde }) => {
-      if (onde === 'solto') return temInteiro(palavras.flat(), junto);
-      const trechos = onde === 'palavra' ? palavras : frasesDe(texto).map((frase) => palavrasDe(frase).flat());
+      if (onde === 'solto') return temInteiro(palavras().flat(), junto);
+      const trechos = onde === 'palavra' ? palavras() : frasesDe(texto).map((frase) => palavrasDe(frase).flat());
       return trechos.some((partes) => temInteiro(partes, junto));
     });
   };

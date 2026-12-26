@@ -27,6 +27,7 @@ export interface OpcoesDeExecucao {
   comoSala?: boolean;
   pasta?: string;
   ambiente?: Record<string, string>;
+  arquivoDeAmbiente?: string; // na VM, lido antes do comando; o que ele define não aparece em nenhum argumento
   limiteMs?: number; // ao vencer, o comando é encerrado na VM
 }
 
@@ -210,7 +211,8 @@ function lerIpv4(estado: EstadoDaCli): string | undefined {
 function argumentosDoExec(nome: string, comando: string, opcoes: OpcoesDeExecucao): string[] {
   const argumentos = ['exec', nome];
   const ambiente: [string, string][] = [];
-  const comandoNaVm = ['bash', '-lc', comando];
+  const { arquivoDeAmbiente } = opcoes;
+  const comandoNaVm = ['bash', '-lc', arquivoDeAmbiente ? `set -a; . ${arquivoDeAmbiente} || exit 1; set +a\n${comando}` : comando];
   if (opcoes.comoSala) {
     const uid = String(USUARIO_DA_SALA.uid);
     // O `--user` do `incus exec` não carrega os grupos suplementares (como o `docker`); o `setpriv` carrega.

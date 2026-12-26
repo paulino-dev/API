@@ -7,6 +7,7 @@ import { lerCorpo } from '../corpo-do-pedido.js';
 import { eObjeto } from '../json.js';
 import { conferirComLimite, type LimiteDeTentativas } from '../limite-de-tentativas.js';
 import { MODELOS } from '../portao/precos.js';
+import type { conferirCadastro } from '../projetos/conferencia.js';
 import { ErroDeProjeto, type DadosDoProjeto, type Projetos } from '../projetos/projetos.js';
 import { responderJson } from '../resposta-json.js';
 import { eIdDeSala } from '../salas/configuracao-da-sala.js';
@@ -17,7 +18,7 @@ import type { Acesso } from './sessao.js';
 
 export interface DependenciasDaAdministracao {
   salas: Salas;
-  projetos: Pick<Projetos, 'criar' | 'alterar' | 'listar' | 'receitas' | 'vincular' | 'desvincular' | 'porCliente'>;
+  projetos: Pick<Projetos, 'criar' | 'alterar' | 'aConferir' | 'listar' | 'receitas' | 'vincular' | 'desvincular' | 'porCliente'>;
   usuarios: Usuarios;
   conhecimento: Conhecimento;
   chat: Pick<Chat, 'lerGuardada'>;
@@ -25,6 +26,8 @@ export interface DependenciasDaAdministracao {
   acesso: Acesso;
   porQueNaoGuardou: (salaId: string) => string | undefined; // da sala vencida que por isso não foi encerrada
   conferirPermissao: (projetoId: string) => Promise<unknown>; // o que a chave do GitHub pode fazer; nunca rejeita
+  conferirCadastro: typeof conferirCadastro; // antes de salvar um projeto
+  tentarEnviosDeNovo: (projetoId: string) => Promise<void>; // os que pararam por causa do cadastro; nunca rejeita
 }
 
 interface Pedido {
@@ -37,6 +40,7 @@ type Resposta = { status?: number; dados: unknown; cabecalhos?: Record<string, s
 export type Tratar = (d: DependenciasDaAdministracao, pedido: Pedido) => Promise<Resposta>;
 
 const PREFIXO = 'api/admin/';
+const LIMITE_DO_CORPO = 256 * 1024; // cabem os segredos de teste de um projeto
 const LIMITE_DA_PERMISSAO_MS = 5000; // a conferência continua depois, e a lista mostra o resultado quando ele chegar
 
 /** O que começa por `:` é um id. Quem deixa só o administrador chegar aqui é o servidor, pelo prefixo do endereço. */
@@ -56,16 +60,23 @@ export const ROTAS_DA_ADMINISTRACAO: Record<string, Record<string, Tratar>> = {
         },
       };
     },
-    async POST({ projetos, conferirPermissao }, { dados }) {
+    async POST(d, { dados }) {
+      const { projetos, conferirPermissao } = d;
+      const { recusado, avisos } = await conferirAntesDeSalvar(d, dados);
+      if (recusado) return recusado;
       const { id } = await projetos.criar(dados as unknown as DadosDoProjeto);
       await comLimite(LIMITE_DA_PERMISSAO_MS, () => conferirPermissao(id), () => {});
-      return { status: 201, dados: { id } };
+      return { status: 201, dados: { id, ...(avisos.length > 0 && { avisos }) } };
     },
   },
   'projetos/:projeto': {
-    async PATCH({ projetos, conferirPermissao }, { ids: [id], dados }) {
-      await projetos.alterar(id!, dados);
-      await comLimite(LIMITE_DA_PERMISSAO_MS, () => conferirPermissao(id!), () => {});
+    async PATCH(d, { ids: [id], dados }) {
+      const { recusado, avisos } = await conferirAntesDeSalvar(d, dados, id);
+      if (recusado) return recusado;
+      await d.projetos.alterar(id!, dados);
+      if (dados.segredosDeTeste !== undefined) void d.tentarEnviosDeNovo(id!);
+      await comLimite(LIMITE_DA_PERMISSAO_MS, () => d.conferirPermissao(id!), () => {});
+      if (avisos.length > 0) return { dados: { avisos } };
     },
   },
   'projetos/:projeto/clientes/:usuario': {
@@ -158,7 +169,7 @@ export function rotasDaAdministracao(
 async function atender(
   d: DependenciasDaAdministracao, metodo: string, tratar: Tratar, ids: string[], req: IncomingMessage, res: ServerResponse,
 ): Promise<void> {
-  const corpo = metodo === 'GET' ? '' : await lerCorpo(req);
+  const corpo = metodo === 'GET' ? '' : await lerCorpo(req, LIMITE_DO_CORPO);
   // O corpo pode demorar o quanto quem pede quiser: nesse tempo, a pessoa pode ter deixado de ser administradora.
   if (d.acesso.queda.aborted) return responderJson(res, 401, { erro: SEM_SESSAO });
   if (corpo === undefined) return responderJson(res, 413, { erro: 'O pedido é grande demais.' });
@@ -172,6 +183,18 @@ async function atender(
   }
   if (resposta) responderJson(res, resposta.status ?? 200, resposta.dados, resposta.cabecalhos);
   else res.writeHead(204).end();
+}
+
+/** `avisos`: o que não impede salvar, para quem salvou saber. `id`: o do projeto que vai ser alterado. */
+async function conferirAntesDeSalvar(
+  { projetos, conferirCadastro, acesso }: DependenciasDaAdministracao, dados: Record<string, unknown>, id?: string,
+): Promise<{ recusado?: Resposta; avisos: string[] }> {
+  const problemas = await conferirCadastro(...await projetos.aConferir(dados as Partial<DadosDoProjeto>, id));
+  if (acesso.queda.aborted) return { recusado: recusa(401, SEM_SESSAO), avisos: [] }; // a conferência também demora
+  const impedem = problemas.filter(({ impede }) => impede).map(({ campo, erro }) => ({ campo, erro }));
+  const [primeiro] = impedem;
+  if (primeiro) return { recusado: { status: 400, dados: { ...primeiro, problemas: impedem } }, avisos: [] };
+  return { avisos: problemas.map(({ erro }) => erro) };
 }
 
 /** Os que são para quem administra corrigir; os outros seguem para o servidor. */

@@ -180,6 +180,8 @@ describe('nome do projeto, só na técnica', () => {
     ['net-api', ['Rode a API com .NET 10.', 'O .NET 10 recarrega a API.', 'dotnet run', 'ASP.NET Core'], ['net-api', 'NetApi']],
     ['react-app', ['React com Vite num app.'], ['react-app', 'ReactApp']],
     ['docker-web', ['docker compose up, e a web responde'], ['docker-web']],
+    ['mvc-dashboard', ['No MVC, o dashboard é uma view Razor.'], ['mvc-dashboard', 'MvcDashboard']],
+    ['terraform-infra', ['A infra sobe com Terraform.'], ['terraform-infra']],
   ] as [string, string[], string[]][])('tecnologia com palavra genérica, %s: a nota comum passa, e o nome inteiro, não', (qual, passam, recusadas) => {
     for (const outros of [repositorio(`exemplo/${qual}`), { nome: qual }, { id: qual }]) {
       for (const texto of passam) expect(citar(texto, { nome: 'Pomar', ...outros }), texto).toBeUndefined();
@@ -190,7 +192,8 @@ describe('nome do projeto, só na técnica', () => {
   });
 
   it('o nome que é uma tecnologia só, com ou sem versão, conta apenas nas formas que identificam', () => {
-    for (const [qual, texto] of [['vue', 'Vue 3'], ['node.js', 'Node.js 24'], ['dotnet10', 'dotnet 10'], ['sql-server', 'SQL Server'], ['PostgreSQL', 'PostgreSQL 17']] as const) {
+    for (const [qual, texto] of [['vue', 'Vue 3'], ['node.js', 'Node.js 24'], ['dotnet10', 'dotnet 10'], ['sql-server', 'SQL Server'], ['PostgreSQL', 'PostgreSQL 17'],
+      ['docker-compose', 'docker compose up'], ['terraform', 'Terraform'], ['signalr', 'SignalR']] as const) {
       expect(citar(texto, repositorio(`exemplo/${qual}`)), qual).toBeUndefined();
       expect(citar(`exemplo/${qual}`, repositorio(`exemplo/${qual}`)), qual).toMatch(/projeto/);
     }

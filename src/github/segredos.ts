@@ -10,6 +10,7 @@ const SUBMODULO = '160000';
 const MODOS_SEM_CONTEUDO = [PASTA, SUBMODULO];
 const MAXIMO_PARA_PARECIDOS = 100; // acima disso, o git só reconhece como movido ou copiado o arquivo idêntico
 const LIMITE_DA_CAUSA = 4000;
+export const PEDACO_EM_BYTES = 1024 * 1024; // do que se lê de cada vez: procurar num arquivo inteiro pararia a plataforma
 
 type Achados = Set<number>; // posições na lista de segredos
 interface Mudanca { commit: string; modo: string; antes: string; depois: string; situacao: string; caminho: string }
@@ -23,9 +24,18 @@ export async function recusarSegredos(
 ): Promise<void> {
   const formas = segredos.map(formasDe).filter((lista) => lista.length > 0);
   if (formas.length === 0 || commits.length === 0) return;
-  const procurar = (texto: string): Achados => {
-    const limpo = semQuebras(texto);
-    return new Set(formas.flatMap((lista, i) => (lista.some((forma) => limpo.includes(forma)) ? [i] : [])));
+  const procurarNo = (limpo: string): number[] => formas.flatMap((lista, i) => (lista.some((forma) => limpo.includes(forma)) ? [i] : []));
+  const procurar = (texto: string): Achados => new Set(procurarNo(semQuebras(texto)));
+  const maior = Math.max(...formas.flat().map(({ length }) => length));
+  const porPedacos = async (pedacos: AsyncIterable<string>): Promise<Achados> => {
+    const achados: Achados = new Set();
+    let limpo = '';
+    for await (const pedaco of pedacos) {
+      // Com o fim do anterior, em que um segredo pode ter começado.
+      limpo = (maior > 1 ? limpo.slice(1 - maior) : '') + semQuebras(pedaco);
+      for (const achado of procurarNo(limpo)) achados.add(achado);
+    }
+    return achados;
   };
 
   const daOrigem = await lerArvore(repositorio, origem);
@@ -38,7 +48,7 @@ export async function recusarSegredos(
   // O que já estava na origem, como um arquivo movido ou de volta ao que era, não é novidade.
   const novos = mudancas.filter(({ modo, depois }) =>
     !NENHUM.test(depois) && !MODOS_SEM_CONTEUDO.includes(modo) && !daOrigem.objetos.has(depois));
-  const achados = await procurarNosObjetos(repositorio, [...commits, ...novos.map(({ depois }) => depois)], procurar);
+  const achados = await procurarNosObjetos(repositorio, [...commits, ...novos.map(({ depois }) => depois)], porPedacos);
   if (commits.some((commit) => achados.has(commit))) throw comSegredo();
 
   const suspeitas = novos.filter(({ depois }) => achados.has(depois));
@@ -51,7 +61,7 @@ export async function recusarSegredos(
   )).map((mudanca) => [chaveDe(mudanca), mudanca.antes]));
   const fonteDe = (mudanca: Mudanca) => fontes.get(chaveDe(mudanca)) ?? mudanca.antes;
   const nasFontes = await procurarNosObjetos(
-    repositorio, suspeitas.map(fonteDe).filter((fonte) => !NENHUM.test(fonte)), procurar,
+    repositorio, suspeitas.map(fonteDe).filter((fonte) => !NENHUM.test(fonte)), porPedacos,
   );
   for (const suspeita of suspeitas) {
     if (temNovo(achados.get(suspeita.depois)!, nasFontes.get(fonteDe(suspeita)))) throw comSegredo();
@@ -117,7 +127,7 @@ async function lerMudancas(repositorio: Quarentena, commits: string[], ...opcoes
 
 /** Só os objetos em que algo foi achado. */
 async function procurarNosObjetos(
-  repositorio: Quarentena, ids: string[], procurar: (texto: string) => Achados,
+  repositorio: Quarentena, ids: string[], procurar: (pedacos: AsyncIterable<string>) => Promise<Achados>,
 ): Promise<Map<string, Achados>> {
   const achados = new Map<string, Achados>();
   if (ids.length === 0) return achados;
@@ -133,10 +143,18 @@ async function procurarNosObjetos(
       const [cabecalho] = (await ler(posicao, 100)).split('\n') as [string];
       const [id, tipo, tamanho] = cabecalho.split(' ') as [string, string, string];
       if (!/^\d+$/.test(tamanho ?? '')) throw new Error(`Objeto que não pôde ser lido: ${cabecalho}`);
-      const conteudo = await ler(posicao + cabecalho.length + 1, Number(tamanho));
-      const resultado = procurar(tipo === 'commit' ? textoDoCommit(conteudo) : conteudo);
+      const inicio = posicao + cabecalho.length + 1;
+      const fim = inicio + Number(tamanho);
+      // Entre uma leitura e outra, a plataforma atende o resto.
+      const pedacos = async function* () {
+        for (let onde = inicio; onde < fim; onde += PEDACO_EM_BYTES) {
+          const pedaco = await ler(onde, Math.min(PEDACO_EM_BYTES, fim - onde));
+          yield tipo === 'commit' && onde === inicio ? textoDoCommit(pedaco) : pedaco;
+        }
+      };
+      const resultado = await procurar(pedacos());
       if (resultado.size > 0) achados.set(id, resultado);
-      posicao += cabecalho.length + 1 + Number(tamanho) + 1;
+      posicao = fim + 1;
     }
   } finally {
     await arquivo.close();
@@ -146,9 +164,10 @@ async function procurarNosObjetos(
 
 const CAMPO_DE_HASH = /^(tree|parent) ([0-9a-f]{40}|[0-9a-f]{64})$/;
 
-/** Tudo o que alguém escreveu nele: sem os hashes e as datas, em que um segredo curto apareceria. */
+/** Do começo dele, tudo o que alguém escreveu: sem os hashes e as datas, em que um segredo curto apareceria. */
 function textoDoCommit(conteudo: string): string {
   const fim = conteudo.indexOf('\n\n');
+  if (fim < 0) return conteudo;
   const campos = conteudo.slice(0, fim).split('\n').filter((linha) => !CAMPO_DE_HASH.test(linha));
   return [...campos.map((linha) => linha.replace(/^(author|committer) (.*) \d+ [+-]\d+$/, '$2')), conteudo.slice(fim + 2)].join('\n');
 }

@@ -5,6 +5,7 @@
 //   API_AGENTE_MODELO     modelo, como `claude-opus-5-6`
 //   API_AGENTE_RECEITA    JSON num objeto só: compilar, reiniciarQuando, desfazerBanco, instrucoes e sinais (a
 //                         parte `agente` da receita), mais porta e prontidao { caminho, status } da aplicação
+//   API_AGENTE_SEGREDO_*  opcionais; os segredos de teste do projeto, um em cada, que também saem do ambiente
 //   API_AGENTE_DADOS      opcional; pasta do estado, das anotações, do demonstracao.json e do conhecimento.json
 //                         (padrão: /srv/agente-dados)
 // PLAYWRIGHT_BROWSERS_PATH, lida pelo playwright, diz onde está o Chromium.
@@ -22,18 +23,20 @@ import { Conversa } from './conversa.ts';
 import { criarFerramentas, definirFerramentasDeConhecimento } from './ferramentas.ts';
 import { montarInstrucoes } from './instrucoes.ts';
 import { ambienteDoSdk, criarPortaLocal } from './portao.ts';
-import { Publicador } from './publicacao.ts';
+import { Publicador, type AmbienteDaPublicacao } from './publicacao.ts';
+import { criarFiltro, protegidos } from './segredos.ts';
 import { criarServidorDoAgente, PORTA_DO_AGENTE } from './servidor.ts';
 
 const PRAZO_PARA_ENCERRAR_MS = 8000;
 
 try {
-  const { token, modelo, pastaDeDados, receita, ambienteDoAgente } = lerConfiguracao(process.env);
+  const { token, modelo, pastaDeDados, receita, ambienteDoAgente, segredos } = lerConfiguracao(process.env);
 
   const publicador = new Publicador({
     projeto: '/srv/projeto',
     rascunho: '/srv/rascunho',
     receita,
+    segredos,
     executar,
     responde: () => responde(receita.porta, receita.prontidao),
   });
@@ -43,18 +46,24 @@ try {
   const anotacoes = new Anotacoes(pastaDeDados);
   const conhecidas = lerConhecimento(join(pastaDeDados, 'conhecimento.json'));
   const portao = await criarPortaLocal();
+  const limpar = criarFiltro(protegidos(segredos));
+  const executarSemSegredos: AmbienteDaPublicacao['executar'] = async (comando, opcoes) => {
+    const { codigo, saida } = await executar(comando, opcoes);
+    return { codigo, saida: limpar(saida) }; // a aplicação pode ter escrito um no registro
+  };
   const conversa: Conversa = await Conversa.abrir({
     consultar: query,
     publicador,
     ferramentas: criarFerramentas(
       publicador, captura, perfis, (aviso) => conversa.avisar(aviso), definirFerramentasDeConhecimento(anotacoes, conhecidas),
+      executarSemSegredos,
     ),
     modelo,
     tetoAtingido: portao.tetoAtingido,
     pastaDeEstado: pastaDeDados,
-    instrucoes: montarInstrucoes(receita.instrucoes, conhecidas),
+    instrucoes: montarInstrucoes(receita.instrucoes, conhecidas, Object.keys(segredos).sort()),
     ambiente: ambienteDoSdk(ambienteDoAgente, portao.porta),
-    segredos: [token],
+    segredos: [token, ...protegidos(segredos)],
   });
 
   const servidor = criarServidorDoAgente(conversa, token, {

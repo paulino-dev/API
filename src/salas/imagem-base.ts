@@ -2,6 +2,7 @@ import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { comPastaTemporaria } from '../pasta-temporaria.js';
 import type { Receita } from '../receita.js';
+import { AMBIENTE_DA_APLICACAO, enviarAmbienteDaAplicacao } from './ambiente-da-aplicacao.js';
 import { PACOTE_DO_AGENTE, PASTA_DE_DADOS_DO_AGENTE, PASTA_DO_AGENTE, PASTA_DOS_NAVEGADORES } from './agente.js';
 import type { CodigoObtido } from './codigo.js';
 import { USUARIO_DA_SALA, type ClienteIncus, type InstanciaIncus } from './incus.js';
@@ -74,6 +75,7 @@ export async function construirImagemBase(
   obterCodigo: () => Promise<CodigoObtido>,
   empacotarAgente: (destino: string) => Promise<void>,
   aoAvancar: (mensagem: string) => void = () => {},
+  segredos: Record<string, string> = {}, // os de teste, para o aquecimento
 ): Promise<void> {
   const nome = nomeDaImagemBase(projetoId);
 
@@ -96,7 +98,7 @@ export async function construirImagemBase(
 
   aoAvancar('configurando o git da VM');
   await incus.executarComSucesso(nome, COMMIT_NO_DISCO); // depois do preparo, que instala o git
-  await prepararCodigo(incus, nome, receita, obterCodigo, aoAvancar);
+  await prepararCodigo(incus, nome, receita, obterCodigo, aoAvancar, segredos);
   await prepararAgente(incus, nome, empacotarAgente, aoAvancar);
 
   aoAvancar('configurando o registro da VM');
@@ -117,6 +119,7 @@ async function prepararCodigo(
   receita: Receita,
   obterCodigo: () => Promise<CodigoObtido>,
   aoAvancar: (mensagem: string) => void,
+  segredos: Record<string, string>,
 ): Promise<void> {
   const { nome: usuario } = USUARIO_DA_SALA;
   const comoSala = { comoSala: true, pasta: PASTA_DO_PROJETO };
@@ -140,10 +143,14 @@ async function prepararCodigo(
     `git -C ${PASTA_DO_PROJETO} worktree add -q -b ${BRANCH_DO_RASCUNHO} ${PASTA_DO_RASCUNHO}`,
     comoSala,
   );
+  if (receita.aquecimento.length === 0) return;
+  aoAvancar('enviando o ambiente da aplicação');
+  await enviarAmbienteDaAplicacao(incus, nome, receita, segredos);
   for (const [indice, comando] of receita.aquecimento.entries()) {
     aoAvancar(`aquecendo ${indice + 1} de ${receita.aquecimento.length}`);
-    await incus.executarComSucesso(nome, comando, comoSala);
+    await incus.executarComSucesso(nome, comando, { ...comoSala, arquivoDeAmbiente: AMBIENTE_DA_APLICACAO });
   }
+  await incus.executarComSucesso(nome, `rm -f ${AMBIENTE_DA_APLICACAO}`); // cada sala recebe o dela
 }
 
 // O serviço e o navegador dele são do root: `sala` lê e executa, mas não muda.

@@ -61,11 +61,12 @@ const travarProjeto = () => gravar(projeto, '.git/index.lock', '');
 const destravarProjeto = () => rmSync(join(projeto, '.git/index.lock'), { force: true });
 const vezes = (comando: string) => chamadas.filter((c) => c.comando === comando).length;
 
-function criar(prazos: Partial<PrazosDoAcompanhamento> = {}): Publicador {
+function criar(prazos: Partial<PrazosDoAcompanhamento> = {}, segredos?: Record<string, string>): Publicador {
   const ambiente: AmbienteDaPublicacao = {
     projeto,
     rascunho,
     receita: { compilar: 'compilar', reiniciarQuando: '/Migrations/', desfazerBanco: 'voltar-banco', sinais: SINAIS },
+    segredos,
     async executar(comando, opcoes) {
       chamadas.push({ comando, opcoes });
       if (comando.includes('touch')) aoRenovar();
@@ -696,5 +697,44 @@ describe('fila', () => {
     await descarte;
     expect(await desfeita).toBe('nada-a-desfazer');
     expect(ler(rascunho, 'tela.txt')).toBe('título\n');
+  });
+});
+
+describe('com segredos de teste', () => {
+  const SEGREDOS = { SENHA_DO_PACOTE: 'senha-inventada-123', CURTO: 'abc' };
+
+  it('eles chegam só aos comandos da receita, e não ao git', async () => {
+    simulados.compilar = () => ok();
+    responde = () => false;
+    gravar(rascunho, MIGRATION, 'x');
+    await criar({}, SEGREDOS).publicar('x');
+    const ambientes = (comando: string) => chamadas.filter((c) => c.comando === comando).map(({ opcoes }) => opcoes.ambiente);
+    expect(ambientes('compilar')).toEqual([SEGREDOS]);
+    expect(ambientes('voltar-banco')).toEqual([{ ...SEGREDOS, COMMIT_ANTERIOR: inicio }]);
+    for (const { comando, opcoes } of chamadas) {
+      if (!['compilar', 'voltar-banco'].includes(comando)) expect(JSON.stringify(opcoes.ambiente ?? {})).not.toContain('inventada');
+    }
+  });
+
+  it('o valor não volta nos erros da compilação nem no registro', async () => {
+    gravar(rascunho, 'tela.txt', 'outro\n');
+    simulados.compilar = () => ({ codigo: 1, saida: 'x: error: recusada a senha-inventada-123 abc' });
+    expect(await criar({}, SEGREDOS).publicar('x')).toEqual({ situacao: 'nao-compila', erros: 'x: error: recusada a [removido] abc' });
+
+    simulados.compilar = () => ok();
+    simulados[REGISTRO] = () => ok('usou senha-inventada-123 e caiu');
+    responde = () => false;
+    expect(await criar({}, SEGREDOS).publicar('x')).toMatchObject({ situacao: 'nao-subiu', registro: expect.stringContaining('usou [removido] e caiu') });
+  });
+
+  it('nem no motivo de o banco não ter sido desfeito', async () => {
+    const registrar = vi.spyOn(console, 'error').mockImplementation(() => {});
+    gravar(rascunho, MIGRATION, 'x');
+    simulados['voltar-banco'] = () => ({ codigo: 1, saida: 'a senha-inventada-123 foi recusada' });
+    responde = () => false;
+    const resultado = await criar({}, SEGREDOS).publicar('x');
+    expect(JSON.stringify(resultado)).toContain('a [removido] foi recusada');
+    expect(JSON.stringify([resultado, registrar.mock.calls])).not.toContain('inventada');
+    registrar.mockRestore();
   });
 });

@@ -16,14 +16,23 @@ export interface Configuracao {
   pastaDeDados: string;
   receita: ReceitaDoAgente & AmbienteDaPublicacao['receita'];
   ambienteDoAgente: Record<string, string>; // o que o processo do SDK herda deste
+  segredos: Record<string, string>; // os de teste, por nome: só para os comandos da receita
 }
 
 const PASTA_DE_DADOS_PADRAO = '/srv/agente-dados';
+/** Cada segredo de teste do projeto vem numa variável, com este começo e o nome dele. */
+export const PREFIXO_DOS_SEGREDOS = 'API_AGENTE_SEGREDO_';
 
-/** Tira o token de `ambiente`, para nenhum subprocesso o herdar. As falhas citam só o nome da variável. */
+/** Tira o token e os segredos de teste de `ambiente`, para nenhum subprocesso os herdar. As falhas citam só o nome da variável. */
 export function lerConfiguracao(ambiente: NodeJS.ProcessEnv): Configuracao {
   const token = exigir(ambiente, 'API_AGENTE_TOKEN');
   delete ambiente.API_AGENTE_TOKEN;
+  const segredos: Record<string, string> = {};
+  for (const [nome, valor] of Object.entries(ambiente)) {
+    if (!nome.startsWith(PREFIXO_DOS_SEGREDOS) || valor === undefined) continue;
+    segredos[nome.slice(PREFIXO_DOS_SEGREDOS.length)] = valor;
+    delete ambiente[nome];
+  }
 
   const herdadas = Object.entries(ambiente).filter(
     (par): par is [string, string] =>
@@ -35,6 +44,7 @@ export function lerConfiguracao(ambiente: NodeJS.ProcessEnv): Configuracao {
     pastaDeDados: ambiente.API_AGENTE_DADOS || PASTA_DE_DADOS_PADRAO,
     receita: lerReceita(exigir(ambiente, 'API_AGENTE_RECEITA')),
     ambienteDoAgente: Object.fromEntries(herdadas),
+    segredos,
   };
 }
 

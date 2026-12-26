@@ -88,7 +88,7 @@ function montar() {
   const heads: Record<string, string> = {}; // o que está publicado em cada VM
   const github = new Map<string, string>(); // as branches das salas
   const buscas: string[] = [];
-  const envios: { salaId: string; commit: string; repositorio: string; chave: string }[] = [];
+  const envios: { salaId: string; commit: string; repositorio: string; chave: string; segredos: string[] }[] = [];
   const deps = {
     situacao: vi.fn(async (_id: string): Promise<Awaited<ReturnType<Salas['situacao']>>> => ({ pronta: {} as never, pausada: false })),
     antesDeBuscar: vi.fn(async (_id: string) => {}),
@@ -115,9 +115,9 @@ function montar() {
         async enviar(envio, chave) {
           const lido = envio.bundle ? readFileSync(envio.bundle, 'latin1') : '';
           await deps.antesDeEnviar(envio);
-          expect(envio).toMatchObject({ origem: ORIGEM, segredos: [] });
+          expect(envio).toMatchObject({ origem: ORIGEM });
           const commit = lido ? /^(\w{40}) HEAD$/m.exec(lido)![1]! : ORIGEM;
-          envios.push({ salaId: envio.salaId, commit, repositorio: envio.projeto.repositorio, chave });
+          envios.push({ salaId: envio.salaId, commit, repositorio: envio.projeto.repositorio, chave, segredos: envio.segredos });
           github.set(envio.salaId, commit);
           return { commit };
         },
@@ -224,6 +224,31 @@ describe('a cada mudança', () => {
     await ate(() => m.envios.length);
     await quieto();
     expect([commits(m), await linha()]).toEqual([[DOIS], EM_DIA(DOIS)]);
+  });
+
+  it('os segredos de teste vão junto, para serem procurados no que sai; sem poder lê-los, nada sai até serem cadastrados de novo', async () => {
+    await projetos.alterar('loja', { segredosDeTeste: { SENHA_DO_PACOTE: 'senha-inventada-123', CURTO: 'abc' } });
+    await inserir();
+    const m = montar();
+    m.heads[A] = UM;
+    m.espelho.mudou(A);
+    await ate(() => m.envios.length);
+    await quieto();
+    expect(m.envios[0]!.segredos).toEqual(['senha-inventada-123']);
+
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await banco.consultar(`UPDATE projetos SET segredos_de_teste = '{"SENHA_DO_PACOTE": "estragado"}'`);
+    m.heads[A] = DOIS;
+    m.espelho.mudou(A);
+    await ate(async () => (await linha()).erro);
+    await passar(3_600_000);
+    expect([commits(m), (await linha()).erro]).toEqual([[UM], expect.stringContaining('SENHA_DO_PACOTE')]);
+
+    await projetos.alterar('loja', { segredosDeTeste: { SENHA_DO_PACOTE: 'outra-senha-456' } });
+    await m.espelho.tentarDeNovo('loja');
+    await ate(() => m.envios.length === 2);
+    await quieto();
+    expect([commits(m), m.envios[1]!.segredos, await linha()]).toEqual([[UM, DOIS], ['outra-senha-456'], EM_DIA(DOIS)]);
   });
 
   it('a mudança entre a cópia e o envio só faz repetir, sem dizer que falhou', async () => {

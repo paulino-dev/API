@@ -148,7 +148,7 @@ async function subir(
   const salas = new Salas({ banco, projetos, gerente, prazoDaConsultaMs, limites: { ativas: 3, total: 8, ...limites }, pastaDeDados: join(raiz, 'dados') });
   return escutar(criarServidor({
     salas, projetos, verificarProntidao, pastaPublica, chat: semAgente(), usuarios, sessoes, conhecimento: new Conhecimento(banco, projetos), usou: () => {}, porQueNaoGuardou: () => undefined,
-    conferirPermissao: async () => undefined,
+    conferirPermissao: async () => undefined, conferirCadastro: async () => [], tentarEnviosDeNovo: async () => {},
     lerDemonstracao: (caminho) => lerDemonstracao(join(raizDosProjetos, caminho)), ...outras,
   }));
 }
@@ -1666,6 +1666,7 @@ describe('pausa', () => {
     const servidor = await escutar(criarServidor({
       salas, projetos, verificarProntidao: async () => 200, pastaPublica, chat, usuarios, sessoes, conhecimento: new Conhecimento(banco, projetos), lerDemonstracao,
       usou: (id) => usos.push(id), porQueNaoGuardou: () => undefined, conferirPermissao: async () => undefined,
+      conferirCadastro: async () => [], tentarEnviosDeNovo: async () => {},
     }));
     return { gerente, salas, servidor, conversa, usos };
   }

@@ -51,6 +51,13 @@ Outros agentes vão trabalhar neste projeto depois de você. Ao aprender algo qu
 - Não conte ao cliente que anotou ou consultou algo, nem cite estas ferramentas e as anotações.`;
 
 /** As do projeto vêm no fim, onde completam as gerais. */
-export function montarInstrucoes(especificas: string, conhecidas: Conhecida[] = []): string {
-  return [GERAIS, descreverConhecimento(conhecidas), `# Deste projeto\n\n${especificas.trim()}`].filter(Boolean).join('\n\n');
+export function montarInstrucoes(especificas: string, conhecidas: Conhecida[] = [], segredos: string[] = []): string {
+  return [GERAIS, descreverConhecimento(conhecidas), descreverSegredos(segredos), `# Deste projeto\n\n${especificas.trim()}`].filter(Boolean).join('\n\n');
+}
+
+function descreverSegredos(nomes: string[]): string {
+  if (nomes.length === 0) return '';
+  return `# Segredos de teste
+
+A aplicação e a compilação recebem estas variáveis de ambiente: ${nomes.map((nome) => `\`${nome}\``).join(', ')}. No código, leia-as do ambiente, pelo nome. Nunca leia, mostre nem escreva o valor delas em arquivo, anotação ou resposta: a mudança não seria aceita.`;
 }

@@ -16,6 +16,7 @@ import { conferirAcesso } from './github/acesso.js';
 import { branchExiste, enviarBranch } from './github/branch-da-sala.js';
 import { ligarPortao } from './portao/ligacao.js';
 import { criarPortao } from './portao/portao.js';
+import { conferirCadastro } from './projetos/conferencia.js';
 import { Projetos } from './projetos/projetos.js';
 import { verificarProntidao } from './prontidao.js';
 import { lerReceita } from './receita.js';
@@ -84,12 +85,13 @@ try {
     // As chaves são lidas só na hora do uso: uma trocada no cadastro já vale para a próxima sala.
     obterCodigo: async (projeto) =>
       obterCodigo(executarProcesso, projeto, (await projetos.chaves(projeto.id, projeto.repositorio)).github, pastaDeDados),
+    segredosDeTeste: (projetoId) => projetos.segredosDeTeste(projetoId),
     verificarProntidao,
     partida: readFileSync(PARTIDA, 'utf8').trim(),
     agente: {
       empacotar: (destino) => empacotarAgente(executarProcesso, destino),
-      montarAmbiente: async (salaId, projeto, receita) =>
-        montarAmbienteDoAgente({ token: tokenDoAgente(segredo, salaId), projeto, receita }),
+      montarAmbiente: async (salaId, projeto, receita, segredos) =>
+        montarAmbienteDoAgente({ token: tokenDoAgente(segredo, salaId), projeto, receita, segredos }),
       responde: (host, salaId) => clienteDoAgente(host, salaId).responde(),
       conhecimento: async ({ id }, receita, commit) => montarEntrega(
         { conhecimento, alterados: (de, ate) => arquivosAlterados(executarProcesso, id, pastaDeDados, de, ate) },
@@ -124,7 +126,8 @@ try {
   const servidor = criarServidor({
     salas, projetos, chat, usuarios, conhecimento, sessoes, verificarProntidao, lerDemonstracao, pastaPublica: PASTA_PUBLICA,
     usou: (salaId) => ciclo.usou(salaId), porQueNaoGuardou: (salaId) => ciclo.porQueNaoGuardou(salaId),
-    conferirPermissao: (projetoId) => espelho.conferirPermissao(projetoId),
+    conferirPermissao: (projetoId) => espelho.conferirPermissao(projetoId), conferirCadastro,
+    tentarEnviosDeNovo: (projetoId) => espelho.tentarDeNovo(projetoId),
   });
 
   let pararPrazos = () => {};

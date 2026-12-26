@@ -18,9 +18,17 @@ describe('configuração do serviço', () => {
       token: 'token-segredo', modelo: 'modelo-x', pastaDeDados: '/srv/agente-dados',
       receita: { ...RECEITA, prontidao: { caminho: '/conta/entrar', status: 200 } },
       ambienteDoAgente: { PATH: '/bin', HOME: '/home/sala', LANG: 'C.UTF-8', DOTNET_NOLOGO: '1' },
+      segredos: {},
     });
     expect(JSON.stringify(ambiente)).not.toContain('segredo');
     expect(ambiente.PATH).toBe('/bin');
+  });
+
+  it('separa os segredos de teste, por nome, e os tira do ambiente do processo', () => {
+    const ambiente = { ...completo(), API_AGENTE_SEGREDO_SENHA_DO_PACOTE: 'valor-inventado', API_AGENTE_SEGREDO__X: ' a=b ' };
+    const lida = lerConfiguracao(ambiente);
+    expect(lida.segredos).toEqual({ SENHA_DO_PACOTE: 'valor-inventado', _X: ' a=b ' });
+    expect(JSON.stringify([ambiente, lida.ambienteDoAgente])).not.toMatch(/inventado|SEGREDO/);
   });
 
   it('aceita outra pasta de dados', () => {

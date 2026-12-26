@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import { PREFIXO_DOS_SEGREDOS } from '../../agente/src/configuracao.ts';
 import type { Executor } from '../comando.js';
 import type { Projeto } from '../projetos/projetos.js';
 import type { Receita } from '../receita.js';
@@ -67,12 +68,13 @@ export interface DadosDoAmbiente {
   token: string;
   projeto: Pick<Projeto, 'modelo'>;
   receita: Receita;
+  segredos?: Record<string, string>; // os de teste, por nome
 }
 
 /** O conteúdo do EnvironmentFile. As variáveis estão descritas em agente/src/principal.ts. */
-export function montarAmbienteDoAgente({ token, projeto, receita }: DadosDoAmbiente): string {
+export function montarAmbienteDoAgente({ token, projeto, receita, segredos = {} }: DadosDoAmbiente): string {
   const { caminho, status } = receita.prontidao;
-  const variaveis = {
+  const variaveis: Record<string, string> = {
     ...Object.fromEntries(Object.entries(receita.variaveis).filter(([nome]) => nome.startsWith('DOTNET_'))),
     PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
     HOME: `/home/${USUARIO_DA_SALA.nome}`,
@@ -82,12 +84,18 @@ export function montarAmbienteDoAgente({ token, projeto, receita }: DadosDoAmbie
     API_AGENTE_MODELO: projeto.modelo,
     API_AGENTE_DADOS: PASTA_DE_DADOS_DO_AGENTE,
     API_AGENTE_RECEITA: JSON.stringify({ ...receita.agente, porta: receita.porta, prontidao: { caminho, status } }),
+    ...Object.fromEntries(Object.entries(segredos).map(([nome, valor]) => [`${PREFIXO_DOS_SEGREDOS}${nome}`, valor])),
   };
+  return paraEnvironmentFile(variaveis);
+}
+
+/** O que o systemd lê com `EnvironmentFile`, e o shell, com `.`: os dois entendem o mesmo. */
+export function paraEnvironmentFile(variaveis: Record<string, string>): string {
   return Object.entries(variaveis).map(([nome, valor]) => `${nome}=${escaparParaEnvironmentFile(valor)}\n`).join('');
 }
 
 /** Entre aspas duplas, o systemd só interpreta a barra invertida, e só antes destes caracteres (systemd.exec). */
 export function escaparParaEnvironmentFile(valor: string): string {
-  if (valor.includes('\0')) throw new Error('Um valor do ambiente do agente tem um caractere nulo.');
+  if (valor.includes('\0')) throw new Error('Um valor do ambiente tem um caractere nulo.');
   return `"${valor.replace(/[\\"$`]/g, '\\$&')}"`;
 }

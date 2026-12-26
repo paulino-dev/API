@@ -1,11 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { executarProcesso, type Executor } from '../../src/comando.js';
 import { branchExiste, BUNDLE, enviarBranch, ErroDeEnvio, limparEnvios, type Envio } from '../../src/github/branch-da-sala.js';
 import { Quarentena } from '../../src/github/quarentena.js';
-import { recusarSegredos } from '../../src/github/segredos.js';
+import { PEDACO_EM_BYTES, recusarSegredos } from '../../src/github/segredos.js';
 import type { Projeto } from '../../src/projetos/projetos.js';
 import { obterCodigo } from '../../src/salas/codigo.js';
 
@@ -339,6 +340,47 @@ describe('enviarBranch', () => {
       const [data] = (await naVm('log', '-1', '--format=%at')).split('\n');
       const segredos = [commit.slice(0, 4), origem.slice(0, 5), data!.slice(0, 6), '+0000', '-0300'];
       expect(await enviar({ bundle: await tirarBundle(), segredos })).toEqual({ commit });
+    });
+
+    describe('num arquivo grande', () => {
+      const comSegredoEm = (posicao: number, segredo: Buffer) => {
+        const conteudo = Buffer.alloc(2 * PEDACO_EM_BYTES + 500, 'texto qualquer\r\n');
+        segredo.copy(conteudo, posicao);
+        return conteudo;
+      };
+
+      it('acha o que fica entre dois pedaços da leitura', async () => {
+        for (const antes of [1, SEGREDO.length - 1]) {
+          await publicar('a.bin', comSegredoEm(PEDACO_EM_BYTES - antes, Buffer.from(SEGREDO)));
+          await recusar();
+          await naVm('reset', '-q', '--hard', origem);
+        }
+      });
+
+      it('também o partido por zeros e fins de linha, mais longos que ele', async () => {
+        const partido = Buffer.from([...SEGREDO].join('\r\0\0\0'), 'latin1');
+        await publicar('a.bin', comSegredoEm(PEDACO_EM_BYTES - Math.floor(partido.length / 2), partido));
+        await recusar();
+      });
+
+      it('e na mensagem comprida de um commit', async () => {
+        const mensagem = join(raiz, 'mensagem');
+        writeFileSync(mensagem, `${'texto qualquer\n'.repeat(Math.ceil(PEDACO_EM_BYTES / 15))}${SEGREDO}\n`);
+        writeFileSync(join(vm, 'a.txt'), 'a');
+        await naVm('add', '-A');
+        await naVm('commit', '-qF', mensagem);
+        await recusar();
+      });
+
+      it('sem parar o resto da plataforma enquanto procura', async () => {
+        await publicar('a.bin', Buffer.alloc(49 * 1024 * 1024, 'texto\0qualquer\r\n'));
+        const bundle = await tirarBundle();
+        const espera = monitorEventLoopDelay({ resolution: 5 });
+        espera.enable();
+        await enviar({ bundle, segredos: Array.from({ length: 20 }, (_, i) => `${SEGREDO}-${i}`) });
+        espera.disable();
+        expect(espera.max / 1e6).toBeLessThan(400);
+      }, 30_000);
     });
 
     describe('que já estava no repositório', () => {

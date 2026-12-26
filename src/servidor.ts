@@ -9,6 +9,7 @@ import { comLimite } from './com-limite.js';
 import type { Conhecimento } from './conhecimento/conhecimento.js';
 import type { Demonstracao } from './demonstracao.js';
 import { LimiteDeTentativas } from './limite-de-tentativas.js';
+import type { conferirCadastro } from './projetos/conferencia.js';
 import type { Projetos } from './projetos/projetos.js';
 import { aceitaHtml, criarProxy } from './proxy/proxy.js';
 import { responderJson } from './resposta-json.js';
@@ -33,6 +34,8 @@ export interface DependenciasDoServidor {
   usou: (salaId: string) => void; // alguém, e não uma consulta automática
   porQueNaoGuardou: (salaId: string) => string | undefined; // da sala vencida que por isso não foi encerrada
   conferirPermissao: (projetoId: string) => Promise<unknown>; // o que a chave do GitHub pode fazer; nunca rejeita
+  conferirCadastro: typeof conferirCadastro; // antes de salvar um projeto
+  tentarEnviosDeNovo: (projetoId: string) => Promise<void>; // os que pararam por causa do cadastro; nunca rejeita
   pastaPublica: string;
   intervaloDoComentarioMs?: number; // no SSE do chat
   limite?: LimiteDeTentativas; // de senha
@@ -177,8 +180,9 @@ export function criarServidor(d: DependenciasDoServidor): Server {
   }
 
   function rotasDaApi(recurso: string, req: IncomingMessage, res: ServerResponse, acesso: Acesso): Record<string, Metodos> {
-    const { chat, projetos, usuarios, conhecimento, sessoes, usou, porQueNaoGuardou, conferirPermissao, intervaloDoComentarioMs } = d;
-    const daAdministracao = { salas, projetos, usuarios, conhecimento, chat, limite, acesso, porQueNaoGuardou, conferirPermissao };
+    const { chat, projetos, usuarios, conhecimento, sessoes, usou, porQueNaoGuardou, intervaloDoComentarioMs } = d;
+    const { conferirPermissao, conferirCadastro, tentarEnviosDeNovo } = d;
+    const daAdministracao = { salas, projetos, usuarios, conhecimento, chat, limite, acesso, porQueNaoGuardou, conferirPermissao, conferirCadastro, tentarEnviosDeNovo };
     return {
       ...rotasDoChat({ chat, salas, acesso, usou, intervaloDoComentarioMs, lerDemonstracao }, req, res),
       ...rotasDasSalas({ salas, projetos, sessoes, conexoes, acesso, aplicacaoPronta, usou }, recurso, req, res),

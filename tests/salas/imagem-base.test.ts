@@ -11,7 +11,8 @@ import {
   nomeDaImagemBase,
   SNAPSHOT_PRONTO,
 } from '../../src/salas/imagem-base.js';
-import { ErroDoIncus } from '../../src/salas/incus.js';
+import { montarAmbienteDaAplicacao } from '../../src/salas/ambiente-da-aplicacao.js';
+import { ClienteIncus, ErroDoIncus } from '../../src/salas/incus.js';
 import { CONSULTA, executorFalso, listagem, sucesso } from '../apoio/executor-falso.js';
 
 const receita: Receita = {
@@ -46,6 +47,9 @@ const ATE_O_AGENTE = [
   ['exec', 'api-base-x', '--', 'true'],
 ];
 
+const comAmbiente = (comando: string) => `set -a; . /etc/api-app.env || exit 1; set +a\n${comando}`;
+const AMBIENTE_ENVIADO = '<ambiente>'; // o caminho, temporário, muda a cada vez
+
 // O pacote local só existe durante o teste.
 let pasta: string;
 let pacote: string;
@@ -75,8 +79,12 @@ const sequencia = () => [
   ['file', 'push', pacote, 'api-base-x/tmp/projeto.tar.gz'],
   comoRoot('tar -xzf /tmp/projeto.tar.gz -C /srv && chown -R sala:sala /srv/projeto && rm /tmp/projeto.tar.gz'),
   comoSala('git -C /srv/projeto worktree add -q -b rascunho /srv/rascunho'),
-  comoSala('compilar'),
-  comoSala('restaurar'),
+  comoRoot('rm -rf /srv/envio-do-ambiente && install -d -m 700 -o root -g root /srv/envio-do-ambiente'),
+  ['file', 'push', AMBIENTE_ENVIADO, 'api-base-x/srv/envio-do-ambiente/api-app.env'],
+  comoRoot('install -m 600 -o sala -g sala /srv/envio-do-ambiente/api-app.env /etc/api-app.env && rm -rf /srv/envio-do-ambiente'),
+  comoSala(comAmbiente('compilar')),
+  comoSala(comAmbiente('restaurar')),
+  comoRoot('rm -f /etc/api-app.env'),
   comoRoot('rm -rf /srv/agente && install -d -m 755 -o root -g root /srv/agente'),
   ['file', 'push', pacoteDoAgente, 'api-base-x/srv/agente/agente.tar.gz'],
   noAgente('tar -xzf agente.tar.gz --no-same-owner && rm agente.tar.gz'),
@@ -98,7 +106,9 @@ const comoSala = (comando: string) => [
 ];
 
 function argumentosDe(chamadas: { argumentos: string[] }[]): string[][] {
-  return chamadas.map((chamada) => chamada.argumentos);
+  return chamadas.map(({ argumentos }) => (
+    argumentos[3]?.endsWith('/api-app.env') ? argumentos.with(2, AMBIENTE_ENVIADO) : argumentos
+  ));
 }
 
 // Sucesso até a chamada de `posicao` (a partir de 0), que devolve `falha`.
@@ -125,6 +135,17 @@ describe('imagem base', () => {
     const { cliente, chamadas } = executorFalso(semInstancias, sucesso);
     await construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente);
     expect(argumentosDe(chamadas)).toEqual(sequencia());
+  });
+
+  it('os segredos de teste chegam ao aquecimento por arquivo, que não fica na imagem', async () => {
+    const enviados: string[] = [];
+    const cliente = new ClienteIncus(async (_programa, argumentos) => {
+      if (argumentos[3]?.endsWith('/api-app.env')) enviados.push(readFileSync(argumentos[2]!, 'utf8'));
+      expect(argumentos.join(' ')).not.toContain('inventada');
+      return argumentos[0] === 'query' ? semInstancias : sucesso;
+    });
+    await construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente, undefined, { SENHA: 'senha-inventada' });
+    expect(enviados).toEqual([montarAmbienteDaAplicacao(receita, { SENHA: 'senha-inventada' })]);
   });
 
   it('remove antes a imagem base que já existe', async () => {
@@ -165,11 +186,11 @@ describe('imagem base', () => {
     ['o preparo', 5, 'instalar-sdk'],
     ['a extração', 10, 'tar -xzf'],
     ['o worktree', 11, 'worktree add'],
-    ['o aquecimento', 12, 'compilar'],
-    ['o npm ci do agente', 17, 'npm ci'],
-    ['o navegador', 18, 'install --with-deps'],
-    ['a configuração do registro', 20, 'journald'],
-    ['a limpeza', 21, LIMPEZA],
+    ['o aquecimento', 15, 'compilar'],
+    ['o npm ci do agente', 21, 'npm ci'],
+    ['o navegador', 22, 'install --with-deps'],
+    ['a configuração do registro', 24, 'journald'],
+    ['a limpeza', 25, LIMPEZA],
   ])('não cria o snapshot quando %s falha', async (_caso, posicao, comando) => {
     const { cliente, chamadas } = falhandoEm(posicao, { codigo: 1, saida: '', erro: 'quebrou' });
     const erro = await erroDe(construirImagemBase(cliente, 'x', receita, obterCodigo, empacotarAgente));
@@ -195,16 +216,17 @@ describe('imagem base', () => {
       [10, 'obtendo o código'],
       [10, 'enviando o código'],
       [12, 'criando o rascunho'],
-      [13, 'aquecendo 1 de 2'],
-      [14, 'aquecendo 2 de 2'],
-      [15, 'instalando o serviço do agente'],
-      [18, 'instalando as dependências do agente'],
-      [19, 'instalando o navegador do agente'],
-      [21, 'configurando o registro da VM'],
-      [22, 'limpando a VM'],
-      [23, 'parando a VM'],
-      [24, 'criando o snapshot'],
-      [25, 'imagem base pronta'],
+      [13, 'enviando o ambiente da aplicação'],
+      [16, 'aquecendo 1 de 2'],
+      [17, 'aquecendo 2 de 2'],
+      [19, 'instalando o serviço do agente'],
+      [22, 'instalando as dependências do agente'],
+      [23, 'instalando o navegador do agente'],
+      [25, 'configurando o registro da VM'],
+      [26, 'limpando a VM'],
+      [27, 'parando a VM'],
+      [28, 'criando o snapshot'],
+      [29, 'imagem base pronta'],
     ]);
   });
 

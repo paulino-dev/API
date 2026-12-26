@@ -563,6 +563,7 @@ describe('com o gerente de verdade, num Incus falso', () => {
         return { arquivoTar, commit: COMMIT };
       }),
       verificarProntidao: async () => 200,
+      segredosDeTeste: async () => ({}),
       agente: { empacotar: async (destino) => writeFileSync(destino, 'agente'), montarAmbiente: async () => '', responde: async () => true },
       aoObterCodigo: (id, commit) => salas.registrarCommit(id, commit),
       aoConhecerEndereco: (id, endereco) => salas.ocuparEndereco(id, endereco),
@@ -1169,6 +1170,7 @@ describe('pausa e retomada', () => {
       await inserirSala(A, ana);
       const gerente = new GerenteIncus({
         incus: incus.cliente, lerReceita: () => expect.unreachable(), obterCodigo: () => expect.unreachable(), verificarProntidao: async () => 200,
+        segredosDeTeste: async () => ({}),
         agente: { empacotar: async () => {}, montarAmbiente: async () => '', responde: async () => true }, aoConhecerEndereco: () => {},
       });
       const destruir = vi.spyOn(gerente, 'destruir');

@@ -199,7 +199,7 @@ describe('chaves', () => {
       expect(naTabela).not.toContain(chave);
       expect(JSON.stringify(naLista)).not.toContain(chave);
     }
-    expect(naLista).toEqual([{ ...DADOS, ativo: true, chaves: { github: '…ab12', anthropic: '…cd34' } }]);
+    expect(naLista).toEqual([{ ...DADOS, ativo: true, chaves: { github: '…ab12', anthropic: '…cd34' }, segredosDeTeste: [] }]);
   });
 
   it.each([undefined, '', '  '])('omitida, com %j, continua a mesma', async (github) => {
@@ -304,7 +304,7 @@ describe('o acesso ao GitHub', () => {
 
   it('o projeto e a chave dele, lidos de uma vez; sem a chave, diz o que falta', async () => {
     await projetos.criar({ ...DADOS, github: CHAVES.github });
-    expect(await projetos.acessoAoGithub('loja')).toEqual({ projeto: { ...DADOS, ativo: true }, chave: CHAVES.github });
+    expect(await projetos.acessoAoGithub('loja')).toEqual({ projeto: { ...DADOS, ativo: true }, chave: CHAVES.github, segredos: [] });
     await projetos.criar({ ...DADOS, id: 'sem' });
     await expect(projetos.acessoAoGithub('sem')).rejects.toThrow('Falta cadastrar no projeto "sem": a chave do GitHub.');
     await expect(projetos.acessoAoGithub('nada')).rejects.toBeInstanceOf(ErroDeProjeto);

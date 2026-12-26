@@ -6,9 +6,16 @@ const FORMAS: [RegExp, string][] = [
   [/\b(Basic|Bearer)\s+[\w.+/=-]+/gi, '$1 ***'],
 ];
 
-/** Para um texto que ninguém escolheu, como o de uma falha inesperada, poder ir para o registro. */
-export function ocultarSegredos(texto: string): string {
-  const valores = Object.entries(process.env).flatMap(([nome, valor]) => (NOMES.test(nome) && valor && valor.length >= 8 ? [valor] : []));
+/** Para um texto que ninguém escolheu, como o de uma falha, poder ir para o registro ou a tela. `segredos`: os de teste do projeto. */
+export function ocultarSegredos(texto: string, segredos: string[] = []): string {
+  const daPlataforma = Object.entries(process.env).flatMap(([nome, valor]) => (NOMES.test(nome) && valor && valor.length >= 8 ? [valor] : []));
+  const valores = [...daPlataforma, ...segredos.flatMap(formasDe)].sort((a, b) => b.length - a.length); // um pode conter outro
   const semValores = valores.reduce((resto, valor) => resto.replaceAll(valor, '***'), texto);
   return FORMAS.reduce((resto, [forma, troca]) => resto.replace(forma, troca), semValores);
+}
+
+/** Como ele aparece num texto, num endereço e num JSON. */
+function formasDe(segredo: string): string[] {
+  const limpo = segredo.trim();
+  return limpo ? [limpo, encodeURIComponent(limpo), JSON.stringify(limpo).slice(1, -1)] : [];
 }

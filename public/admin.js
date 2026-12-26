@@ -4,6 +4,7 @@ import {
   montarProjetos, montarSalas, mudancas, nomeDaSala, perguntaDoEncerramento, vinculosAMudar,
 } from './admin-estado.js';
 import { criarLista } from './admin-lista.js';
+import { criarSegredos } from './admin-segredos.js';
 import { agora, encerrarSala, motivoDaFalha, pedir } from './api.js';
 import { montarCabecalho } from './cabecalho.js';
 import { estadoInicial, reduzir } from './chat-estado.js';
@@ -280,6 +281,8 @@ const CAMPOS = {
   teto: ['tetoUsd'],
   anotacao: ['texto', 'tecnologias', 'funcionou', 'naoFuncionou'],
 };
+const SEGREDOS_DE_TESTE = 'segredosDeTeste'; // são vários campos, que `segredos` lê
+const segredos = criarSegredos({ lista: elementos['projeto-segredos'], novo: elementos['projeto-novo-segredo'] });
 const SECRETOS = ['github', 'anthropic', 'senhaAtual', 'senha'];
 let formulario; // o que está aberto: { nome, campos, enviar, feito, enviando }
 
@@ -298,6 +301,7 @@ for (const [nome, campos] of Object.entries(CAMPOS)) {
   dialogo.addEventListener('close', () => {
     if (dialogo.open) return; // já foi aberto de novo
     limparSegredos(nome, campos);
+    if (nome === 'projeto') segredos.limpar();
     if (formulario?.nome === nome) formulario = undefined;
   });
 }
@@ -316,9 +320,11 @@ function abrirFormulario(nome, { titulo, valores = {}, campos = CAMPOS[nome], en
   elementos[nome].showModal();
 }
 
+const comErro = (nome, campos) => (nome === 'projeto' ? [...campos, SEGREDOS_DE_TESTE] : campos);
+
 function limparErros(nome) {
   escrever(elementos[`${nome}-erro`], '');
-  for (const campo of CAMPOS[nome]) {
+  for (const campo of comErro(nome, CAMPOS[nome])) {
     escrever(elementos[`${nome}-${campo}-erro`], '');
     elementos[`${nome}-${campo}`].removeAttribute('aria-invalid');
   }
@@ -347,7 +353,7 @@ async function enviarFormulario() {
   else {
     if (aberto) elementos[nome].close();
     if (saiu === SAIU) return;
-    escrever(elementos.andamento, feito);
+    escrever(elementos.andamento, [feito, ...(saiu?.avisos ?? [])].join(' '));
   }
   consultar();
 }
@@ -357,11 +363,14 @@ const SAIU = Symbol('a sessão acabou, e a página vai para a entrada');
 function mostrarFalha({ nome, campos }, erro, aberto) {
   const motivo = motivoDaFalha(erro);
   if (!aberto) return escrever(elementos.erro, motivo);
-  if (!campos.includes(erro.campo)) return escrever(elementos[`${nome}-erro`], motivo);
-  const campo = elementos[`${nome}-${erro.campo}`];
-  escrever(elementos[`${nome}-${erro.campo}-erro`], motivo);
-  campo.setAttribute('aria-invalid', 'true');
-  campo.focus(); // o leitor de tela lê o erro junto, pelo `aria-describedby`
+  const conhecidos = comErro(nome, campos);
+  if (!conhecidos.includes(erro.campo)) return escrever(elementos[`${nome}-erro`], motivo);
+  for (const problema of erro.problemas ?? [{ campo: erro.campo, erro: motivo }]) {
+    if (!conhecidos.includes(problema.campo)) continue;
+    escrever(elementos[`${nome}-${problema.campo}-erro`], problema.erro);
+    elementos[`${nome}-${problema.campo}`].setAttribute('aria-invalid', 'true');
+  }
+  elementos[`${nome}-${erro.campo}`].focus(); // o leitor de tela lê o erro junto, pelo `aria-describedby`
 }
 
 function abrirProjeto(projeto) {
@@ -374,11 +383,16 @@ function abrirProjeto(projeto) {
   escrever(elementos['projeto-anthropic-dica'], novo ? '' : dicaDaChave(projeto.chaves.anthropic));
   preencherOpcoes(elementos['projeto-receita'], opcoes.receitas, projeto?.receita);
   preencherOpcoes(elementos['projeto-modelo'], opcoes.modelos, projeto?.modelo);
+  segredos.mostrar(projeto?.segredosDeTeste ?? []);
   const ler = (valores) => ({ ...valores, tetoPorSalaUsd: lerDolares(valores.tetoPorSalaUsd) });
+  const comSegredos = (dadosDoProjeto) => {
+    const mudados = segredos.ler();
+    return mudados ? { ...dadosDoProjeto, [SEGREDOS_DE_TESTE]: mudados } : dadosDoProjeto;
+  };
   if (novo) {
     return abrirFormulario('projeto', {
-      titulo: 'Cadastrar projeto', valores: { branch: 'main', receita: opcoes.receitas[0], modelo: opcoes.modelos[0] },
-      enviar: (valores) => pedir('POST', 'admin/projetos', LIMITE_MS, ler(valores)), feito: 'Projeto cadastrado.',
+      titulo: 'Cadastrar projeto', valores: { receita: opcoes.receitas[0], modelo: opcoes.modelos[0] },
+      enviar: async (valores) => pedir('POST', 'admin/projetos', LIMITE_MS, comSegredos(ler(valores))), feito: 'Projeto cadastrado.',
     });
   }
   const campos = CAMPOS.projeto.filter((campo) => campo !== 'id');
@@ -386,12 +400,12 @@ function abrirProjeto(projeto) {
   antes.tetoPorSalaUsd = String(projeto.tetoPorSalaUsd).replace('.', ',');
   abrirFormulario('projeto', {
     titulo: `Editar ${projeto.nome}`, valores: antes, campos, feito: `Projeto atualizado: ${projeto.nome}.`,
-    enviar: (valores) => alterar(`admin/projetos/${projeto.id}`, mudancas(ler(antes), ler(valores))),
+    enviar: (valores) => alterar(`admin/projetos/${projeto.id}`, comSegredos(mudancas(ler(antes), ler(valores)))),
   });
 }
 
 async function alterar(caminho, novos) {
-  if (Object.keys(novos).length > 0) await pedir('PATCH', caminho, LIMITE_MS, novos);
+  return Object.keys(novos).length > 0 ? pedir('PATCH', caminho, LIMITE_MS, novos) : undefined;
 }
 
 /** A atual entra na lista mesmo que a plataforma já não a ofereça: a edição de outro campo não pode trocá-la. */

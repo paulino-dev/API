@@ -48,7 +48,7 @@ let cookieDaBia: string;
 beforeAll(async () => {
   raiz = criarRaizDeTeste();
   mkdirSync(join(raiz, 'public'));
-  for (const nome of ['inicio.html', 'admin.html', 'admin.js', 'admin-estado.js', 'admin-conhecimento.js', 'cabecalho.js']) writeFileSync(join(raiz, 'public', nome), nome);
+  for (const nome of ['inicio.html', 'admin.html', 'admin.js', 'admin-estado.js', 'admin-conhecimento.js', 'admin-segredos.js', 'cabecalho.js']) writeFileSync(join(raiz, 'public', nome), nome);
   esquema = await criarEsquemaDeTeste();
   banco = await abrirBanco(esquema.url);
   sessoes = new Sessoes(banco);
@@ -93,7 +93,7 @@ async function subir(gerente = new GerenteFalso(), outras: Partial<DependenciasD
   const salas = new Salas({ banco, projetos, gerente, limites: { ativas: 3, total: 8 }, pastaDeDados });
   const servidor = criarServidor({
     salas, projetos, usuarios, conhecimento: new Conhecimento(banco, projetos), sessoes, usou: () => {}, porQueNaoGuardou: () => undefined, verificarProntidao: async () => 200,
-    conferirPermissao: async () => undefined,
+    conferirPermissao: async () => undefined, conferirCadastro: async () => [], tentarEnviosDeNovo: async () => {},
     lerDemonstracao: () => { throw new Error('sem demonstração'); }, pastaPublica: join(raiz, 'public'),
     chat: new Chat({ pastaDeDados, contas: new ContasFalsas(), conectar: () => { throw new Error('sem agente'); } }), ...outras,
   });
@@ -171,7 +171,7 @@ describe('acesso', () => {
 
   it('a página e o que ela carrega: o cliente recebe o mesmo 404, também com o endereço disfarçado, e o visitante vai à entrada', async () => {
     const { pedir } = await subir();
-    for (const nome of ['admin.html', 'admin.js', 'admin-estado.js', 'admin-conhecimento.js', '%61dmin.html', 'admin%2ehtml']) {
+    for (const nome of ['admin.html', 'admin.js', 'admin-estado.js', 'admin-conhecimento.js', 'admin-segredos.js', '%61dmin.html', 'admin%2ehtml']) {
       expect(semCabecalhos(await pedir('GET', `/_plataforma/${nome}`, undefined, { cookie: cookieDaBia })), nome).toEqual(NAO_ENCONTRADO);
       expect((await pedir('GET', `/_plataforma/${nome}`)).status, nome).toBe(200);
     }
@@ -198,7 +198,7 @@ describe('acesso', () => {
 
   it('corpo grande demais: 413', async () => {
     const { pedir } = await subir();
-    expect((await pedir('POST', 'usuarios', { nome: 'x'.repeat(70_000) })).status).toBe(413);
+    expect((await pedir('POST', 'usuarios', { nome: 'x'.repeat(300_000) })).status).toBe(413);
   });
 
   it('quem perde o acesso com o pedido a caminho não é mais atendido', async () => {
@@ -226,7 +226,7 @@ describe('projetos', () => {
     expect(semCabecalhos(criado)).toEqual({ status: 201, dados: { id: 'novo' } });
     const lista = await pedir('GET', 'projetos');
     expect(lista.dados.projetos.find(({ id }: { id: string }) => id === 'novo')).toEqual({
-      ...DADOS, id: 'novo', nome: '<b>Novo</b>', ativo: true, chaves: { github: '…ab12', anthropic: '…cd34' }, gastoUsd: 0, imagemBase: 'ausente',
+      ...DADOS, id: 'novo', nome: '<b>Novo</b>', ativo: true, chaves: { github: '…ab12', anthropic: '…cd34' }, segredosDeTeste: [], gastoUsd: 0, imagemBase: 'ausente',
     });
     expect(lista.dados.opcoes).toEqual({
       receitas: ['receitas/incompleta.json', 'receitas/loja.json', 'receitas/sem-dados.json'], modelos: ['claude-opus-5-6', 'claude-haiku-5-5'],
@@ -244,6 +244,64 @@ describe('projetos', () => {
     expect(dados.projetos.map((projeto: { permissaoDoGithub: string }) => projeto.permissaoDoGithub)).toEqual(['so-le', 'so-le']);
     expect((await pedir('PATCH', 'projetos/demo', { modelo: 'inventado' })).status).toBe(400);
     expect(conferirPermissao).toHaveBeenCalledTimes(2);
+  });
+
+  it('antes de salvar, confere o que mudou; o que impede volta com cada campo, e nada é salvo', async () => {
+    const problemas = [
+      { campo: 'github', erro: 'O GitHub não aceitou esta chave.', impede: true }, { campo: 'anthropic', erro: 'Recusada.', impede: true },
+      { campo: 'branch', erro: 'Não foi possível conferir a branch agora.', impede: false },
+    ] as const;
+    const conferirCadastro = vi.fn(async () => [...problemas]);
+    const conferirPermissao = vi.fn(async () => undefined);
+    const { pedir } = await subir(undefined, { conferirCadastro, conferirPermissao });
+    const recusado = { status: 400, dados: {
+      erro: 'O GitHub não aceitou esta chave.', campo: 'github',
+      problemas: [{ campo: 'github', erro: 'O GitHub não aceitou esta chave.' }, { campo: 'anthropic', erro: 'Recusada.' }],
+    } };
+    expect(semCabecalhos(await pedir('POST', 'projetos', NOVO))).toEqual(recusado);
+    expect(semCabecalhos(await pedir('PATCH', 'projetos/demo', { anthropic: 'sk-ant-outra', nome: 'Outro' }))).toEqual(recusado);
+    expect(conferirCadastro.mock.calls).toEqual([
+      [{ repositorio: DADOS.repositorio, branch: 'main', mudou: ['repositorio', 'branch', 'github', 'anthropic'] }, CHAVES],
+      [{ repositorio: DADOS.repositorio, branch: 'main', mudou: ['anthropic'] }, { anthropic: 'sk-ant-outra' }],
+    ]);
+    expect((await projetos.listar()).map(({ nome }) => nome)).toEqual(['Demonstração']);
+    expect(await projetos.chaves('demo')).toEqual(CHAVES);
+    expect(conferirPermissao).not.toHaveBeenCalled();
+  });
+
+  it('o que não pôde ser conferido não impede, e volta como aviso', async () => {
+    const erro = 'Não foi possível conferir a branch agora.';
+    const { pedir } = await subir(undefined, { conferirCadastro: async () => [{ campo: 'branch', erro, impede: false }] });
+    expect(semCabecalhos(await pedir('POST', 'projetos', NOVO))).toEqual({ status: 201, dados: { id: 'novo', avisos: [erro] } });
+    expect(semCabecalhos(await pedir('PATCH', 'projetos/demo', { branch: 'outra' }))).toEqual({ status: 200, dados: { avisos: [erro] } });
+    expect((await projetos.obter('demo'))!.branch).toBe('outra');
+  });
+
+  it('a chave no campo da outra é recusada sem nenhuma conferência, ao criar e ao editar', async () => {
+    const conferirCadastro = vi.fn(async () => []);
+    const { pedir } = await subir(undefined, { conferirCadastro });
+    const trocada = comErro(400, 'Esta é uma chave da Anthropic. Cole aqui a do GitHub.', 'github');
+    expect(semCabecalhos(await pedir('POST', 'projetos', { ...NOVO, github: CHAVES.anthropic }))).toEqual(trocada);
+    expect(semCabecalhos(await pedir('PATCH', 'projetos/demo', { github: CHAVES.anthropic }))).toEqual(trocada);
+    expect(conferirCadastro).not.toHaveBeenCalled();
+  });
+
+  it('dos segredos de teste, só os nomes voltam; 20 de 4 KB cabem no pedido, e mudá-los retoma os envios parados', async () => {
+    const tentarEnviosDeNovo = vi.fn(async () => {});
+    const { pedir } = await subir(undefined, { tentarEnviosDeNovo });
+    const segredosDeTeste = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`A${i}`, '"inventado'.repeat(409)]));
+    const criado = await pedir('POST', 'projetos', { ...NOVO, segredosDeTeste });
+    expect(criado.status).toBe(201);
+    expect(tentarEnviosDeNovo).not.toHaveBeenCalled();
+    await pedir('PATCH', 'projetos/novo', { nome: 'Outro' });
+    expect(tentarEnviosDeNovo).not.toHaveBeenCalled();
+    expect((await pedir('PATCH', 'projetos/novo', { segredosDeTeste: { A0: null, A1: '' } })).status).toBe(204);
+    expect(tentarEnviosDeNovo.mock.calls).toEqual([['novo']]);
+    const recusado = await pedir('PATCH', 'projetos/novo', { segredosDeTeste: { minusculo: 'inventado' } });
+    expect(semCabecalhos(recusado)).toEqual(comErro(400, expect.any(String), 'segredosDeTeste'));
+    const lista = await pedir('GET', 'projetos');
+    expect(lista.dados.projetos.find(({ id }: { id: string }) => id === 'novo').segredosDeTeste).toHaveLength(19);
+    expect(JSON.stringify([criado, recusado, lista])).not.toContain('inventado');
   });
 
   it('o GitHub que demora não segura quem salvou', async () => {

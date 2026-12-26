@@ -24,12 +24,13 @@ export function criarFerramentas(
   perfis: () => string[], // dos usuários de demonstração
   avisar: (aviso: Aviso) => void,
   doConhecimento: ReturnType<typeof definirFerramentasDeConhecimento>,
+  executarComando?: AmbienteDaPublicacao['executar'],
 ): McpSdkServerConfigWithInstance {
   return createSdkMcpServer({
     name: 'sala',
     alwaysLoad: true,
     timeout: LIMITE_DA_FERRAMENTA_MS,
-    tools: [...definirFerramentas(publicador, captura, perfis, avisar), ...doConhecimento],
+    tools: [...definirFerramentas(publicador, captura, perfis, avisar, executarComando), ...doConhecimento],
   });
 }
 

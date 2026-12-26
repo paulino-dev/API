@@ -8,6 +8,13 @@ it('as instruções cobrem as regras e terminam com as específicas do projeto',
   expect(texto.endsWith('REGRA DO PROJETO')).toBe(true);
 });
 
+it('dizem os nomes dos segredos de teste, para o código os ler do ambiente, só se houver algum', () => {
+  const texto = montarInstrucoes('x', [], ['CHAVE_DE_PAGAMENTO', 'SENHA_DO_PACOTE']);
+  expect(texto).toMatch(/`CHAVE_DE_PAGAMENTO`, `SENHA_DO_PACOTE`/);
+  expect(texto).toMatch(/nunca .*valor/i);
+  expect(montarInstrucoes('x')).not.toContain('Segredos de teste');
+});
+
 it('explicam o aviso de que o pedido anterior não terminou, que a pessoa não vê', () => {
   const linha = montarInstrucoes('').split('\n').find((l) => l.includes('[Aviso do sistema: '));
   expect(linha).toMatch(/confira/i);

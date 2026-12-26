@@ -1,5 +1,6 @@
 import { Acompanhamento, type PrazosDoAcompanhamento, type Relogio } from './acompanhamento.ts';
 import { CODIGO_DO_PRAZO } from './aplicacao.ts';
+import { criarFiltro, protegidos } from './segredos.ts';
 
 export interface AmbienteDaPublicacao {
   projeto: string; // /srv/projeto, de onde a aplicação roda
@@ -10,6 +11,7 @@ export interface AmbienteDaPublicacao {
     desfazerBanco: string;
     sinais: { percebida: string; aplicada: string; caiu: string }; // expressões sobre as linhas do registro
   };
+  segredos?: Record<string, string>; // os de teste, por nome: chegam só aos comandos da receita
   executar(
     comando: string,
     opcoes: { pasta: string; ambiente?: Record<string, string>; limiteMs: number },
@@ -47,12 +49,14 @@ export class Publicador {
   private readonly ambiente: AmbienteDaPublicacao;
   private readonly aplicacao: Acompanhamento;
   private readonly reiniciarQuando: RegExp;
+  private readonly limpar: (texto: string) => string;
   private fila: Promise<unknown> = Promise.resolve();
 
   constructor(ambiente: AmbienteDaPublicacao, prazos?: Partial<PrazosDoAcompanhamento>, relogio?: Relogio) {
     this.ambiente = ambiente;
     this.aplicacao = new Acompanhamento(ambiente, prazos, relogio);
     this.reiniciarQuando = new RegExp(ambiente.receita.reiniciarQuando);
+    this.limpar = criarFiltro(protegidos(ambiente.segredos ?? {}));
   }
 
   /**
@@ -67,10 +71,7 @@ export class Publicador {
       const arvore = await this.arvoreDoRascunho();
       if (arvore === (await this.arvoreDe(anterior))) return { situacao: 'sem-mudanca' };
 
-      const compilacao = await this.ambiente.executar(receita.compilar, {
-        pasta: rascunho,
-        limiteMs: LIMITE_DA_COMPILACAO_MS,
-      });
+      const compilacao = await this.executarDaReceita(receita.compilar, LIMITE_DA_COMPILACAO_MS);
       if (compilacao.codigo !== 0) return { situacao: 'nao-compila', erros: resumirErros(compilacao) };
 
       // Criado a partir da árvore compilada, o commit junta num só os que o agente tenha feito por conta própria.
@@ -129,6 +130,15 @@ export class Publicador {
     const resultado = this.fila.then(tarefa);
     this.fila = resultado.catch(() => {});
     return resultado;
+  }
+
+  /** No rascunho, com os segredos de teste, que não voltam na saída. */
+  private async executarDaReceita(
+    comando: string, limiteMs: number, ambiente: Record<string, string> = {},
+  ): Promise<{ codigo: number; saida: string }> {
+    const { rascunho, segredos } = this.ambiente;
+    const { codigo, saida } = await this.ambiente.executar(comando, { pasta: rascunho, ambiente: { ...segredos, ...ambiente }, limiteMs });
+    return { codigo, saida: this.limpar(saida) };
   }
 
   private async git(pasta: string, argumentos: string, ambiente?: Record<string, string>): Promise<string> {
@@ -246,11 +256,7 @@ export class Publicador {
       await this.descartar();
       if (comBanco) {
         mexeuNoBanco = true;
-        const { codigo, saida } = await this.ambiente.executar(receita.desfazerBanco, {
-          pasta: rascunho,
-          ambiente: { COMMIT_ANTERIOR: anterior },
-          limiteMs: LIMITE_DO_BANCO_MS,
-        });
+        const { codigo, saida } = await this.executarDaReceita(receita.desfazerBanco, LIMITE_DO_BANCO_MS, { COMMIT_ANTERIOR: anterior });
         if (codigo !== 0) throw new Error(`O banco não pôde ser desfeito.\n${ultimasLinhas(saida)}`);
       }
       await this.git(rascunho, `reset -q --hard ${anterior}`);
@@ -274,7 +280,7 @@ export class Publicador {
   ): Promise<{ registro: string; voltou: boolean }> {
     const { projeto, rascunho } = this.ambiente;
     const { saida } = await this.ambiente.executar(LER_REGISTRO, { pasta: projeto, limiteMs: LIMITE_DO_REGISTRO_MS });
-    const registro = saida.trim();
+    const registro = this.limpar(saida).trim();
     const volta = await this.voltar(anterior, comBanco);
     if (volta.voltou) {
       if (await this.aplicacao.reiniciar(commit)) return { registro, voltou: true };

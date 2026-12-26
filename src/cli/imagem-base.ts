@@ -1,3 +1,4 @@
+import { protegidos } from '../../agente/src/segredos.ts';
 import { abrirBanco } from '../banco/banco.js';
 import { executarProcesso } from '../comando.js';
 import { carregarConfiguracao } from '../config.js';
@@ -8,6 +9,7 @@ import { obterCodigo } from '../salas/codigo.js';
 import { construirImagemBase } from '../salas/imagem-base.js';
 import { ClienteIncus } from '../salas/incus.js';
 import { criarCifra } from '../seguranca/cifra.js';
+import { ocultarSegredos } from '../seguranca/ocultar.js';
 import { obterSegredo } from '../seguranca/segredo.js';
 
 const inicio = Date.now();
@@ -25,7 +27,10 @@ async function obterProjeto(id: string | undefined) {
   try {
     const projetos = new Projetos(banco, criarCifra(obterSegredo(pastaDeDados, 'chave-mestra')));
     const projeto = id === undefined ? undefined : await projetos.obter(id);
-    if (projeto) return { projeto, chaves: await projetos.chaves(projeto.id, projeto.repositorio), pastaDeDados };
+    if (projeto) {
+      const [chaves, segredos] = [await projetos.chaves(projeto.id, projeto.repositorio), await projetos.segredosDeTeste(projeto.id)];
+      return { projeto, chaves, segredos, pastaDeDados };
+    }
     const ids = (await projetos.listar()).map((cadastrado) => cadastrado.id);
     throw new Error([
       id === undefined ? 'Uso: npm run imagem-base -- <id>' : `Não há projeto com o id "${id}".`,
@@ -37,8 +42,10 @@ async function obterProjeto(id: string | undefined) {
   }
 }
 
+let aEsconder: string[] = [];
 try {
-  const { projeto, chaves, pastaDeDados } = await obterProjeto(process.argv[2]);
+  const { projeto, chaves, segredos, pastaDeDados } = await obterProjeto(process.argv[2]);
+  aEsconder = protegidos(segredos);
   await construirImagemBase(
     new ClienteIncus(executarProcesso),
     projeto.id,
@@ -46,8 +53,9 @@ try {
     () => obterCodigo(executarProcesso, projeto, chaves.github, pastaDeDados),
     (destino) => empacotarAgente(executarProcesso, destino),
     (mensagem) => console.log(`[${tempoDecorrido()}] ${mensagem}`),
+    segredos,
   );
 } catch (erro) {
-  console.error(erro instanceof Error ? erro.message : String(erro));
+  console.error(ocultarSegredos(erro instanceof Error ? erro.message : String(erro), aEsconder));
   process.exitCode = 1;
 }

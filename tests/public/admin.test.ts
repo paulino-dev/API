@@ -14,7 +14,7 @@ const ATUALIZACAO = 15_000;
 
 const PROJETO = {
   id: 'loja', nome: 'Loja', repositorio: 'https://github.com/exemplo/loja.git', branch: 'main', receita: 'receitas/loja.json', modelo: 'modelo-a',
-  tetoPorSalaUsd: 2.5, ativo: true, chaves: { github: '…ab12', anthropic: '…cd34' }, gastoUsd: 1, imagemBase: 'pronta',
+  tetoPorSalaUsd: 2.5, ativo: true, chaves: { github: '…ab12', anthropic: '…cd34' }, segredosDeTeste: ['CHAVE_A', 'CHAVE_B'], gastoUsd: 1, imagemBase: 'pronta',
 };
 const PESSOA = { id: 'p1', nome: 'Bia', email: 'bia@exemplo.com', papel: 'cliente', ativo: true, projetos: ['loja'], voce: false };
 const SALA = {
@@ -117,12 +117,12 @@ describe('projetos', () => {
   it('cadastra com os campos de quem administra, e as chaves saem da página ao fechar', async () => {
     const { elemento, clicar, enviar, mudancas, pedidos } = await abrir('projetos', {}, { 'POST admin/projetos': { status: 201, dados: { id: 'novo' } } });
     await clicar(elemento('novo-projeto'));
-    expect([elemento('projeto').open, elemento('projeto-area-do-id').hidden, elemento('projeto-branch').value]).toEqual([true, false, 'main']);
+    expect([elemento('projeto').open, elemento('projeto-area-do-id').hidden, elemento('projeto-branch').value]).toEqual([true, false, '']);
     expect(elemento('projeto-repositorio-imagem').hidden).toBe(true); // ainda não há imagem
     expect(elemento('projeto-receita').children.map(({ value }) => value)).toEqual(['receitas/loja.json', 'receitas/outra.json']);
-    await enviar('projeto', { id: 'novo', nome: 'Novo', repositorio: 'r', github: 'chave-a', anthropic: 'chave-b', receita: 'receitas/outra.json', tetoPorSalaUsd: '12,50' });
+    await enviar('projeto', { id: 'novo', nome: 'Novo', repositorio: 'r', branch: 'homologacao', github: 'chave-a', anthropic: 'chave-b', receita: 'receitas/outra.json', tetoPorSalaUsd: '12,50' });
     expect(mudancas()).toEqual([['POST admin/projetos', {
-      id: 'novo', nome: 'Novo', repositorio: 'r', branch: 'main', github: 'chave-a', anthropic: 'chave-b', receita: 'receitas/outra.json', modelo: 'modelo-a',
+      id: 'novo', nome: 'Novo', repositorio: 'r', branch: 'homologacao', github: 'chave-a', anthropic: 'chave-b', receita: 'receitas/outra.json', modelo: 'modelo-a',
       tetoPorSalaUsd: 12.5, dadosFicticios: '', demonstracao: '',
     }]]);
     expect([elemento('projeto').open, elemento('projeto-github').value, elemento('projeto-anthropic').value]).toEqual([false, '', '']);
@@ -152,6 +152,89 @@ describe('projetos', () => {
     await enviar('projeto');
     expect([elemento('projeto-github-erro').textContent, elemento('projeto-github').atributos.has('aria-invalid'), elemento('projeto-erro').textContent]).toEqual(['', false, 'Sem banco.']);
     expect(elemento('projeto-repositorio').value).toBe('outro');
+  });
+
+  it('a tela avisa de que branch e de que valores pode receber', () => {
+    const html = lerPublico('admin.html').replace(/\s+/g, ' ');
+    expect(html).toContain('Indique a branch de uma versão de teste ou homologação, nunca a de produção. A plataforma não tem como conferir isso.');
+    expect(html).toContain('Só valores de teste. Eles entram na sala, onde um cliente pode conseguir vê-los.');
+    expect(html).toMatch(/menos de 10 caracteres/);
+  });
+
+  it('vários erros aparecem de uma vez, cada um no seu campo, com o foco no primeiro', async () => {
+    const problemas = [{ campo: 'github', erro: 'Recusada.' }, { campo: 'anthropic', erro: 'Também.' }];
+    const { elemento, botao, clicar, enviar, documento } = await abrir('projetos', {}, {
+      'PATCH admin/projetos/loja': { status: 400, dados: { ...problemas[0], problemas } },
+    });
+    await clicar(botao('Editar'));
+    await enviar('projeto', { github: 'x', anthropic: 'y' });
+    expect([elemento('projeto-github-erro').textContent, elemento('projeto-anthropic-erro').textContent]).toEqual(['Recusada.', 'Também.']);
+    expect(documento.activeElement).toBe(elemento('projeto-github'));
+  });
+
+  it('o que não pôde ser conferido é dito depois de salvar', async () => {
+    const { elemento, botao, clicar, enviar } = await abrir('projetos', {}, {
+      'PATCH admin/projetos/loja': { dados: { avisos: ['Não foi possível conferir a branch agora.'] } },
+    });
+    await clicar(botao('Editar'));
+    await enviar('projeto', { branch: 'outra' });
+    expect([elemento('projeto').open, elemento('andamento').textContent]).toEqual([false, 'Projeto atualizado: Loja. Não foi possível conferir a branch agora.']);
+  });
+
+  describe('segredos de teste', () => {
+    const tudo = (no: NoFalso): NoFalso[] => [no, ...no.children.flatMap(tudo)];
+    const linhasDos = (elemento: (id: string) => NoFalso) => elemento('projeto-segredos').children;
+    const campos = (linha: NoFalso) => tudo(linha).filter(({ nome }) => nome === 'input');
+    const remover = (linha: NoFalso) => tudo(linha).find(({ nome }) => nome === 'button')!;
+
+    it('mostra só os nomes, e envia só o que mudou, entrou ou saiu', async () => {
+      const { elemento, botao, clicar, enviar, mudancas, documento } = await abrir('projetos');
+      await clicar(botao('Editar'));
+      expect(linhasDos(elemento).map((linha) => campos(linha).map(({ type, value }) => [type, value]))).toEqual([[['password', '']], [['password', '']]]);
+      expect(tudo(linhasDos(elemento)[0]!).some(({ textContent }) => textContent === 'CHAVE_A')).toBe(true);
+      await enviar('projeto');
+      expect(mudancas()).toEqual([]);
+
+      await clicar(botao('Editar'));
+      await clicar(elemento('projeto-novo-segredo'));
+      const [nome, valor] = campos(linhasDos(elemento)[2]!);
+      expect(documento.activeElement).toBe(nome);
+      [nome!.value, valor!.value] = [' CHAVE_C ', ' valor c '];
+      campos(linhasDos(elemento)[0]!)[0]!.value = 'valor a';
+      await clicar(remover(linhasDos(elemento)[1]!));
+      expect(linhasDos(elemento)).toHaveLength(2);
+      expect(documento.activeElement).toBe(elemento('projeto-novo-segredo'));
+      await enviar('projeto');
+      expect(mudancas()).toEqual([['PATCH admin/projetos/loja', { segredosDeTeste: { CHAVE_A: 'valor a', CHAVE_B: null, CHAVE_C: ' valor c ' } }]]);
+      expect(linhasDos(elemento)).toEqual([]); // os valores saem da página
+    });
+
+    it('no cadastro, vão com o resto; a linha vazia não conta', async () => {
+      const { elemento, clicar, enviar, mudancas } = await abrir('projetos');
+      await clicar(elemento('novo-projeto'));
+      expect(linhasDos(elemento)).toEqual([]);
+      for (let i = 0; i < 2; i++) await clicar(elemento('projeto-novo-segredo'));
+      const [nome, valor] = campos(linhasDos(elemento)[0]!);
+      [nome!.value, valor!.value] = ['CHAVE', 'valor'];
+      await enviar('projeto', { id: 'novo' });
+      expect(mudancas()[0]![1].segredosDeTeste).toEqual({ CHAVE: 'valor' });
+    });
+
+    it('o nome repetido é dito antes de enviar, e o erro da plataforma aparece junto deles', async () => {
+      const recusa = { status: 400, dados: { erro: 'CHAVE_A: o valor passa de 4 KB.', campo: 'segredosDeTeste' } };
+      const { elemento, botao, clicar, enviar, mudancas, documento } = await abrir('projetos', {}, { 'PATCH admin/projetos/loja': recusa });
+      await clicar(botao('Editar'));
+      await clicar(elemento('projeto-novo-segredo'));
+      const [nome, valor] = campos(linhasDos(elemento)[2]!);
+      [nome!.value, valor!.value] = ['CHAVE_A', 'x'];
+      await enviar('projeto');
+      expect([mudancas(), elemento('projeto-segredosDeTeste-erro').textContent]).toEqual([[], 'O nome CHAVE_A está repetido.']);
+      nome!.value = 'CHAVE_Z';
+      await enviar('projeto');
+      expect(elemento('projeto-segredosDeTeste-erro').textContent).toBe('CHAVE_A: o valor passa de 4 KB.');
+      expect(documento.activeElement).toBe(elemento('projeto-segredosDeTeste'));
+      expect(valor!.value).toBe('x'); // para corrigir sem digitar tudo de novo
+    });
   });
 
   it('a atualização automática não mexe no formulário nem no foco', async () => {
@@ -359,7 +442,7 @@ describe('conhecimento', () => {
     expect(produto).toContain('Loja · sala aaaaaaa1 · branch main · abcdef0');
     for (const trecho of ['Problema e solução', '.NET 10, Nginx', 'O que funcionou:\nReiniciar.', 'O que não funcionou:\nEsperar.', 'Só este projeto usa']) expect(tecnica).toContain(trecho);
     expect([botao('Usar em outros projetos', 0, 'tecnico') !== undefined, botao('Usar em outros projetos') === undefined]).toEqual([true, true]);
-    expect(lerPublico('admin-conhecimento.js') + lerPublico('admin-lista.js')).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML/);
+    expect(lerPublico('admin-conhecimento.js') + lerPublico('admin-lista.js') + lerPublico('admin-segredos.js')).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML/);
   });
 
   it('os filtros consultam de novo, e a atualização os mantém', async () => {

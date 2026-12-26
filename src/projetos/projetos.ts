@@ -1,6 +1,7 @@
 import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { join, posix, sep } from 'node:path';
 import type { Tecnologia } from '../../agente/src/protocolo.ts';
+import { protegidos } from '../../agente/src/segredos.ts';
 import type { Banco } from '../banco/banco.js';
 import { lerDemonstracao } from '../demonstracao.js';
 import type { Permissao } from '../github/acesso.js';
@@ -9,6 +10,11 @@ import { lerReceita, type Receita } from '../receita.js';
 import type { Cifra } from '../seguranca/cifra.js';
 import { eTetoValido, TETO_INVALIDO } from '../teto.js';
 import type { Usuario } from '../usuarios/usuarios.js';
+import { chaveTrocada, type ACadastrar, type ChavesInformadas } from './conferencia.js';
+import { ErroDeProjeto } from './erro.js';
+import { abrirSegredos, mudarSegredos, nomesDosSegredos, type SegredosCifrados } from './segredos-de-teste.js';
+
+export { ErroDeProjeto };
 
 export interface Projeto {
   id: string;
@@ -27,6 +33,7 @@ export interface Projeto {
 export interface ProjetoParaAdmin extends Projeto {
   chaves: { github?: string; anthropic?: string };
   permissaoDoGithub?: Permissao;      // falta até a chave ser conferida
+  segredosDeTeste: string[];          // só os nomes
 }
 
 export interface DadosDoProjeto extends Omit<Projeto, 'ativo' | 'dadosFicticios' | 'demonstracao'> {
@@ -35,13 +42,7 @@ export interface DadosDoProjeto extends Omit<Projeto, 'ativo' | 'dadosFicticios'
   demonstracao?: string | null;
   github?: string;                    // chave vazia conta como omitida: nunca apaga a que existe
   anthropic?: string;
-}
-
-/** Dados que quem cadastra precisa corrigir. A mensagem pode ir para a tela, ao lado do `campo`, quando há um. */
-export class ErroDeProjeto extends Error {
-  constructor(mensagem: string, readonly campo?: keyof DadosDoProjeto) {
-    super(mensagem);
-  }
+  segredosDeTeste?: Record<string, string | null>; // só os que mudam: vazio mantém o valor, e `null` tira o segredo
 }
 
 type Linha = Omit<Projeto, 'dadosFicticios' | 'demonstracao' | 'tetoPorSalaUsd'> & {
@@ -49,12 +50,13 @@ type Linha = Omit<Projeto, 'dadosFicticios' | 'demonstracao' | 'tetoPorSalaUsd'>
   demonstracao: string | null;
   tetoPorSalaUsd: string;             // o `pg` devolve numeric como texto
 };
-type LinhaComChaves = Linha & { github: string | null; anthropic: string | null; permissao: Permissao | null };
+type LinhaComChaves = Linha & { github: string | null; anthropic: string | null; permissao: Permissao | null; segredos: SegredosCifrados };
 
 const COLUNAS = `projetos.id, projetos.nome, projetos.repositorio, projetos.branch, projetos.receita, projetos.modelo,
   projetos.teto_por_sala_usd AS "tetoPorSalaUsd", projetos.dados_ficticios AS "dadosFicticios", projetos.demonstracao,
   projetos.ativo`;
-const COLUNAS_DAS_CHAVES = 'projetos.chave_do_github AS github, projetos.chave_da_anthropic AS anthropic, projetos.permissao_do_github AS permissao';
+const COLUNAS_DAS_CHAVES = `projetos.chave_do_github AS github, projetos.chave_da_anthropic AS anthropic,
+  projetos.permissao_do_github AS permissao, projetos.segredos_de_teste AS segredos`;
 const ORDEM = 'ORDER BY lower(projetos.nome), projetos.id';
 
 const OBRIGATORIOS = ['id', 'nome', 'repositorio', 'branch', 'receita', 'modelo', 'tetoPorSalaUsd'] as const;
@@ -75,9 +77,37 @@ export class Projetos {
   /** `raiz` é a pasta de onde partem os caminhos da receita e dos arquivos de cada projeto. */
   constructor(private readonly banco: Banco, private readonly cifra: Cifra, private readonly raiz = '.') {}
 
+  /**
+   * O que perguntar ao GitHub e à Anthropic antes de salvar, com as chaves para isso. Lança pelo que já se vê que está
+   * errado. `id`: o do projeto que vai ser alterado.
+   */
+  async aConferir(d: Partial<DadosDoProjeto>, id?: string): Promise<[ACadastrar, ChavesInformadas]> {
+    const novos = id === undefined ? this.conferirNovo(d) : this.conferir(d);
+    const atual = id === undefined ? undefined : await this.ler(id);
+    if (id !== undefined && !atual) throw naoEncontrado();
+    if (atual) exigirChaveDoNovo(novos, atual);
+    const { repositorio = atual!.repositorio, branch = atual!.branch } = novos;
+    const chaves = { github: lerChave(d.github, 'github'), anthropic: lerChave(d.anthropic, 'anthropic') };
+    const mudou: ACadastrar['mudou'] = [];
+    if (!atual || !mesmoRepositorio(repositorio, atual.repositorio)) mudou.push('repositorio');
+    if (!atual || branch !== atual.branch) mudou.push('branch');
+    if (chaves.github !== undefined) mudou.push('github');
+    if (chaves.anthropic !== undefined) mudou.push('anthropic');
+    if (mudou.includes('branch') && chaves.github === undefined && atual?.github) {
+      try {
+        chaves.github = this.cifra.decifrar(atual.github);
+      } catch {
+        // Com a chave mestra perdida, só não dá para conferir.
+      }
+    }
+    return [{ repositorio, branch, mudou }, chaves];
+  }
+
   async criar(d: DadosDoProjeto): Promise<Projeto> {
-    for (const campo of OBRIGATORIOS) if (d[campo] === undefined) throw new ErroDeProjeto('Preencha este campo.', campo);
-    const valores = { id: exigirId(d.id), ...this.conferir(d) };
+    const valores = {
+      ...this.conferirNovo(d),
+      ...(d.segredosDeTeste !== undefined && { segredos_de_teste: JSON.stringify(mudarSegredos({}, d.segredosDeTeste, this.cifra)) }),
+    };
     this.conferirComAReceita(valores.receita!, valores.dados_ficticios);
     const colunas = Object.keys(valores);
     try {
@@ -100,18 +130,18 @@ export class Projetos {
     }
     const conferidos = this.conferir(d);
     const outroAcesso = conferidos.chave_do_github !== undefined || conferidos.repositorio !== undefined;
-    const valores = { ...conferidos, ...(outroAcesso && { permissao_do_github: null }) }; // a que se sabia era do acesso anterior
-    const colunas = Object.keys(valores);
     return this.banco.transacao(async (banco) => {
       // A trava mantém a receita e os dados fícticios coerentes entre duas alterações ao mesmo tempo.
       const atual = await this.ler(id, banco, 'FOR UPDATE');
       if (!atual) throw naoEncontrado();
+      const valores = {
+        ...conferidos,
+        ...(outroAcesso && { permissao_do_github: null }), // a que se sabia era do acesso anterior
+        ...(d.segredosDeTeste !== undefined && { segredos_de_teste: JSON.stringify(mudarSegredos(atual.segredos, d.segredosDeTeste, this.cifra)) }),
+      };
+      const colunas = Object.keys(valores);
       if (colunas.length === 0) return paraProjeto(atual);
-      // A chave guardada não pode ser enviada a outro repositório, por engano ou por quem usa a sessão de outra pessoa.
-      const mudouDeRepositorio = valores.repositorio !== undefined && !mesmoRepositorio(valores.repositorio, atual.repositorio);
-      if (mudouDeRepositorio && atual.github !== null && valores.chave_do_github === undefined) {
-        throw new ErroDeProjeto('Você mudou o repositório: informe de novo a chave do GitHub.', 'github');
-      }
+      exigirChaveDoNovo(valores, atual);
       if (valores.receita !== undefined || valores.dados_ficticios) {
         const { dados_ficticios: dadosFicticios = atual.dadosFicticios } = valores;
         this.conferirComAReceita(valores.receita ?? atual.receita, dadosFicticios);
@@ -134,13 +164,14 @@ export class Projetos {
     const linhas = await this.banco.consultar<LinhaComChaves>(
       `SELECT ${COLUNAS}, ${COLUNAS_DAS_CHAVES} FROM projetos ${ORDEM}`,
     );
-    return linhas.map(({ github, anthropic, permissao, ...linha }) => ({
+    return linhas.map(({ github, anthropic, permissao, segredos, ...linha }) => ({
       ...paraProjeto(linha),
       ...(permissao !== null && { permissaoDoGithub: permissao }),
       chaves: {
         ...(github !== null && { github: this.finalDaChave(github) }),
         ...(anthropic !== null && { anthropic: this.finalDaChave(anthropic) }),
       },
+      segredosDeTeste: nomesDosSegredos(segredos),
     }));
   }
 
@@ -171,19 +202,26 @@ export class Projetos {
     return { github: this.cifra.decifrar(github), anthropic: this.cifra.decifrar(anthropic) };
   }
 
-  /** Só para enviar as salas: lidos de uma vez, a chave é a deste repositório. */
-  async acessoAoGithub(id: string): Promise<{ projeto: Projeto; chave: string }> {
+  /** Por nome, para a sala e a imagem base. Nunca em resposta, log ou argumento de processo. */
+  async segredosDeTeste(id: string): Promise<Record<string, string>> {
+    const linha = await this.ler(id);
+    if (!linha) throw naoEncontrado();
+    return abrirSegredos(id, linha.segredos, this.cifra);
+  }
+
+  /** Só para enviar as salas: lidos de uma vez, a chave é a deste repositório. `segredos`: os valores que não podem ir. */
+  async acessoAoGithub(id: string): Promise<{ projeto: Projeto; chave: string; segredos: string[] }> {
     const linha = await this.ler(id);
     if (!linha) throw naoEncontrado();
     if (linha.github === null) throw new ErroDeProjeto(`Falta cadastrar no projeto "${id}": a chave do GitHub.`);
-    return { projeto: paraProjeto(linha), chave: this.cifra.decifrar(linha.github) };
+    return { projeto: paraProjeto(linha), chave: this.cifra.decifrar(linha.github), segredos: this.protegidosDe(linha) };
   }
 
   /** O projeto e tudo dele que não pode aparecer num texto, para conferir o que vem de fora. Nunca em resposta ou log. */
   async comSegredos(id: string, banco = this.banco): Promise<{ projeto: Projeto; segredos: string[] }> {
     const linha = await this.ler(id, banco);
     if (!linha) throw naoEncontrado();
-    const segredos = [['do GitHub', linha.github], ['da Anthropic', linha.anthropic]].flatMap(([qual, cifrada]) => {
+    const chaves = [['do GitHub', linha.github], ['da Anthropic', linha.anthropic]].flatMap(([qual, cifrada]) => {
       try {
         return cifrada ? [this.cifra.decifrar(cifrada)] : [];
       } catch {
@@ -192,7 +230,11 @@ export class Projetos {
         return [];
       }
     });
-    return { projeto: paraProjeto(linha), segredos };
+    return { projeto: paraProjeto(linha), segredos: [...chaves, ...this.protegidosDe(linha)] };
+  }
+
+  private protegidosDe({ id, segredos }: LinhaComChaves): string[] {
+    return protegidos(abrirSegredos(id, segredos, this.cifra));
   }
 
   /** As do projeto. As que a receita informar tomam o lugar das guardadas. */
@@ -265,7 +307,12 @@ export class Projetos {
     return linha;
   }
 
-  /** Do que foi informado, menos o id, os valores por coluna. O que vem da tela pode ter qualquer tipo. */
+  private conferirNovo(d: Partial<DadosDoProjeto>) {
+    for (const campo of OBRIGATORIOS) if (d[campo] === undefined) throw new ErroDeProjeto('Preencha este campo.', campo);
+    return { id: exigirId(d.id), ...this.conferir(d) };
+  }
+
+  /** Do que foi informado, menos o id e os segredos de teste, os valores por coluna. O que vem da tela pode ter qualquer tipo. */
   private conferir(d: Partial<DadosDoProjeto>) {
     const github = this.cifrarChave(d.github, 'github');
     const anthropic = this.cifrarChave(d.anthropic, 'anthropic');
@@ -342,13 +389,8 @@ export class Projetos {
   }
 
   private cifrarChave(valor: unknown, campo: 'github' | 'anthropic'): string | undefined {
-    if (valor === undefined || valor === null) return undefined;
-    const chave = typeof valor === 'string' ? valor.trim() : undefined;
-    if (chave === '') return undefined;
-    if (chave === undefined || !FORMATO_DA_CHAVE.test(chave)) {
-      throw new ErroDeProjeto('A chave tem espaços ou caracteres inválidos. Copie-a de novo.', campo);
-    }
-    return this.cifra.cifrar(chave);
+    const chave = lerChave(valor, campo);
+    return chave === undefined ? undefined : this.cifra.cifrar(chave);
   }
 
   private finalDaChave(cifrada: string): string {
@@ -392,6 +434,27 @@ function paraProjeto(linha: Linha): Projeto {
 
 function naoEncontrado(): ErroDeProjeto {
   return new ErroDeProjeto('Projeto não encontrado.');
+}
+
+/** `undefined` se não foi informada. */
+function lerChave(valor: unknown, campo: 'github' | 'anthropic'): string | undefined {
+  if (valor === undefined || valor === null) return undefined;
+  const chave = typeof valor === 'string' ? valor.trim() : undefined;
+  if (chave === '') return undefined;
+  if (chave === undefined || !FORMATO_DA_CHAVE.test(chave)) {
+    throw new ErroDeProjeto('A chave tem espaços ou caracteres inválidos. Copie-a de novo.', campo);
+  }
+  const trocada = chaveTrocada(campo, chave);
+  if (trocada) throw new ErroDeProjeto(trocada, campo);
+  return chave;
+}
+
+/** A chave guardada não pode ser enviada a outro repositório, por engano ou por quem usa a sessão de outra pessoa. */
+function exigirChaveDoNovo(novos: { repositorio?: string; chave_do_github?: string }, atual: LinhaComChaves): void {
+  const mudou = novos.repositorio !== undefined && !mesmoRepositorio(novos.repositorio, atual.repositorio);
+  if (mudou && atual.github !== null && novos.chave_do_github === undefined) {
+    throw new ErroDeProjeto('Você mudou o repositório: informe de novo a chave do GitHub.', 'github');
+  }
 }
 
 function exigirTexto(valor: unknown, campo: keyof DadosDoProjeto): string {

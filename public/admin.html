@@ -56,6 +56,9 @@ dialog .formulario { display: block; }
 .campo [aria-invalid='true'] { border-color: var(--ruim); outline-color: var(--ruim); }
 .campo p:not(:empty) { margin-top: 0.25rem; font-size: 0.875rem; }
 fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.segredo { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); align-items: end; gap: 0.5rem 1rem; margin-top: 0.75rem; }
+.segredo label { overflow-wrap: anywhere; }
+#projeto-novo-segredo { margin-top: 0.75rem; }
 .opcao { display: flex; align-items: center; gap: 0.75rem; min-height: 2.75rem; overflow-wrap: anywhere; }
 .campo .opcao input { flex: none; width: 1.25rem; min-height: 1.25rem; accent-color: var(--destaque); }
 .campo .opcao label { flex: 1; min-width: 0; margin: 0; padding: 0.5rem 0; font-size: 1rem; font-weight: 400; }
@@ -168,8 +171,9 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
     </div>
     <div class="campo">
       <label for="projeto-branch">Branch das salas</label>
-      <input id="projeto-branch" autocomplete="off" autocapitalize="none" spellcheck="false" required aria-describedby="projeto-branch-erro">
+      <input id="projeto-branch" autocomplete="off" autocapitalize="none" spellcheck="false" required aria-describedby="projeto-branch-erro projeto-branch-dica">
       <p class="erro" id="projeto-branch-erro"></p>
+      <p class="suave" id="projeto-branch-dica">Indique a branch de uma versão de teste ou homologação, nunca a de produção. A plataforma não tem como conferir isso.</p>
     </div>
     <div class="campo">
       <label for="projeto-github">Chave do GitHub</label>
@@ -183,6 +187,13 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
       <p class="erro" id="projeto-anthropic-erro"></p>
       <p class="suave" id="projeto-anthropic-dica"></p>
     </div>
+    <fieldset class="campo" id="projeto-segredosDeTeste" tabindex="-1" aria-describedby="projeto-segredosDeTeste-erro projeto-segredosDeTeste-dica">
+      <legend>Segredos de teste (opcional)</legend>
+      <p class="suave" id="projeto-segredosDeTeste-dica">Só valores de teste. Eles entram na sala, onde um cliente pode conseguir vê-los. A aplicação os recebe como variáveis de ambiente, nas salas novas. Os valores com menos de 10 caracteres não são escondidos nos registros nem barrados nas alterações e anotações.</p>
+      <div id="projeto-segredos"></div>
+      <p class="erro" id="projeto-segredosDeTeste-erro"></p>
+      <button type="button" id="projeto-novo-segredo">Adicionar segredo</button>
+    </fieldset>
     <div class="campo">
       <label for="projeto-receita">Receita</label>
       <select id="projeto-receita" required aria-describedby="projeto-receita-erro"></select>

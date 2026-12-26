@@ -1,10 +1,12 @@
 import { access, chmod, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { EntregaDeConhecimento } from '../../agente/src/protocolo.ts';
+import { protegidos } from '../../agente/src/segredos.ts';
 import { conferirDadosFicticios, type Projeto } from '../projetos/projetos.js';
 import { comLimite } from '../com-limite.js';
 import { comPastaTemporaria } from '../pasta-temporaria.js';
 import type { Receita } from '../receita.js';
+import { ocultarSegredos } from '../seguranca/ocultar.js';
 import { gravarAlteracoes, gravarCommits } from './alteracoes.js';
 import {
   DEPENDENCIAS_DIFERENTES,
@@ -14,6 +16,7 @@ import {
   PREPARO_DO_ENVIO,
   UNIDADE_DO_AGENTE,
 } from './agente.js';
+import { AMBIENTE_DA_APLICACAO, enviarAmbienteDaAplicacao } from './ambiente-da-aplicacao.js';
 import type { CodigoObtido } from './codigo.js';
 import {
   configuracaoDaAplicacao,
@@ -70,6 +73,7 @@ const INTERVALO_DA_REMOCAO_MS = 1000;
 
 const ROTEIRO_NA_VM = '/srv/iniciar-aplicacao.sh';
 const UNIDADE_DA_APLICACAO = 'api-app';
+const COM_O_AMBIENTE = { comoSala: true, pasta: PASTA_DO_PROJETO, arquivoDeAmbiente: AMBIENTE_DA_APLICACAO };
 
 const RENOVAR_ENDERECO = 'for placa in /sys/class/net/en*; do networkctl renew "${placa##*/}"; done';
 
@@ -80,7 +84,8 @@ const PRAZO_DOS_DADOS_MS = 120_000;
 
 export interface ServicoDoAgente {
   empacotar: (destino: string) => Promise<void>;
-  montarAmbiente: (salaId: string, projeto: Projeto, receita: Receita) => Promise<string>; // conteúdo do EnvironmentFile, com o token
+  /** O conteúdo do EnvironmentFile, com o token e os segredos de teste. */
+  montarAmbiente: (salaId: string, projeto: Projeto, receita: Receita, segredos: Record<string, string>) => Promise<string>;
   responde: (host: string, salaId: string) => Promise<boolean>;
   conhecimento?: (projeto: Projeto, receita: Receita, commit: string) => Promise<EntregaDeConhecimento>; // o que o agente já começa sabendo
 }
@@ -89,6 +94,7 @@ export interface DependenciasDoGerente {
   incus: ClienteIncus;
   lerReceita: (projeto: Projeto) => Receita;
   obterCodigo: (projeto: Projeto) => Promise<CodigoObtido>;
+  segredosDeTeste: (projetoId: string) => Promise<Record<string, string>>; // por nome
   verificarProntidao: (endereco: Endereco, caminho: string) => Promise<number | undefined>; // status HTTP
   agente: ServicoDoAgente;
   aoObterCodigo?: (salaId: string, commit: string) => Promise<void>;
@@ -107,6 +113,7 @@ interface Montagem {
   cancelada: boolean;
   instanciaCriada: boolean;
   copia: Promise<void>;
+  segredos: Record<string, string>; // os de teste do projeto, por nome
 }
 
 class MontagemCancelada extends Error {}
@@ -145,6 +152,7 @@ export class GerenteIncus implements GerenteDeSalas {
       cancelada: false,
       instanciaCriada: false,
       copia: Promise.resolve(),
+      segredos: {},
     };
     // Sem nenhuma espera antes: quem chamou conta com a sala já estar em `consultar`.
     this.montagens.set(id, montagem);
@@ -406,6 +414,7 @@ export class GerenteIncus implements GerenteDeSalas {
   private async montar(montagem: Montagem): Promise<void> {
     try {
       const receita = await this.prepararReceita(montagem.projeto);
+      montagem.segredos = await this.d.segredosDeTeste(montagem.projeto.id);
       await this.montarVm(montagem, receita);
       await this.montarCodigo(montagem);
       await this.montarServicos(montagem, receita);
@@ -490,9 +499,10 @@ export class GerenteIncus implements GerenteDeSalas {
     await this.gravar(montagem, { etapa: 'servicos' });
     const inicio = this.agora();
     const limiteMs = this.d.prazoDoServicoMs ?? PRAZO_DO_SERVICO_MS;
+    await enviarAmbienteDaAplicacao(this.incus, nome, receita, montagem.segredos, (acao) => this.passo(montagem, acao));
     for (const comando of receita.servicos) {
       await this.passo(montagem, () =>
-        this.incus.executarComSucesso(nome, comando, { comoSala: true, pasta: PASTA_DO_PROJETO, limiteMs }),
+        this.incus.executarComSucesso(nome, comando, { ...COM_O_AMBIENTE, limiteMs }),
       );
     }
     await this.gravarTempo(montagem, 'servicos', inicio);
@@ -503,15 +513,12 @@ export class GerenteIncus implements GerenteDeSalas {
     await this.gravar(montagem, { etapa: 'aplicacao' });
     await this.passo(montagem, () => this.enviarRoteiro(nome, receita.comando));
     const inicio = this.agora();
-    const variaveis = Object.entries({ HOME: `/home/${USUARIO_DA_SALA.nome}`, ...receita.variaveis })
-      .map(([variavel, valor]) => `--setenv ${escaparParaShell(`${variavel}=${valor}`)}`)
-      .join(' ');
     // O `dotnet watch` ignora o SIGTERM e o SIGINT: cada reinício espera este prazo inteiro, até o SIGKILL.
     await this.passo(montagem, () =>
       this.incus.executarComSucesso(
         nome,
         `systemd-run --unit ${UNIDADE_DA_APLICACAO} --uid ${USUARIO_DA_SALA.nome} ` +
-          `--property TimeoutStopSec=3 ${variaveis} ` +
+          `--property TimeoutStopSec=3 --property EnvironmentFile=${AMBIENTE_DA_APLICACAO} ` +
           `/bin/bash -l ${ROTEIRO_NA_VM}`,
       ),
     );
@@ -544,13 +551,13 @@ export class GerenteIncus implements GerenteDeSalas {
         ),
       );
       await this.passo(montagem, () =>
-        this.incus.executarComSucesso(nome, comando, { comoSala: true, pasta: PASTA_DO_PROJETO, limiteMs: PRAZO_DOS_DADOS_MS }),
+        this.incus.executarComSucesso(nome, comando, { ...COM_O_AMBIENTE, limiteMs: PRAZO_DOS_DADOS_MS }),
       );
       await this.passo(montagem, () => this.incus.executarComSucesso(nome, `rm ${SCRIPT_NA_VM}`));
     } catch (erro) {
       if (montagem.cancelada) throw erro;
       // A saída do psql pode citar linhas de dados: fica no log, e a tela recebe só a frase.
-      console.error('Falha ao aplicar os dados fictícios na sala %s: %s', id, resumirFalha(erro));
+      console.error('Falha ao aplicar os dados fictícios na sala %s: %s', id, resumirSemSegredos(montagem, erro));
       throw new Error('Não foi possível aplicar os dados fictícios.');
     }
     await this.gravarTempo(montagem, 'dados', inicio);
@@ -574,7 +581,7 @@ export class GerenteIncus implements GerenteDeSalas {
       await this.gravarTempo(montagem, 'agente', inicio);
     } catch (erro) {
       if (montagem.cancelada) throw erro;
-      console.error('O agente da sala %s não iniciou: %s', id, resumirFalha(erro));
+      console.error('O agente da sala %s não iniciou: %s', id, resumirSemSegredos(montagem, erro));
     }
   }
 
@@ -586,7 +593,7 @@ export class GerenteIncus implements GerenteDeSalas {
       const pacote = join(pasta, 'agente.tar.gz');
       const ambiente = join(pasta, 'api-agente.env');
       await this.d.agente.empacotar(pacote);
-      await writeFile(ambiente, await this.d.agente.montarAmbiente(id, projeto, receita), { mode: 0o600 });
+      await writeFile(ambiente, await this.d.agente.montarAmbiente(id, projeto, receita, montagem.segredos), { mode: 0o600 });
       await this.passo(montagem, () => this.incus.enviarArquivo(nome, pacote, ENVIOS.pacote));
       await this.passo(montagem, () => this.incus.enviarArquivo(nome, ambiente, ENVIOS.ambiente));
       const { demonstracao } = projeto;
@@ -605,7 +612,8 @@ export class GerenteIncus implements GerenteDeSalas {
   }
 
   /** Sem ele, o agente trabalha do mesmo jeito. */
-  private async enviarConhecimento({ nome, projeto, sala: { id, commit } }: Montagem, receita: Receita, pasta: string): Promise<void> {
+  private async enviarConhecimento(montagem: Montagem, receita: Receita, pasta: string): Promise<void> {
+    const { nome, projeto, sala: { id, commit } } = montagem;
     const { conhecimento } = this.d.agente;
     if (!conhecimento) return;
     const prazo = this.agora() + PRAZO_DO_CONHECIMENTO_MS;
@@ -620,7 +628,7 @@ export class GerenteIncus implements GerenteDeSalas {
       await writeFile(arquivo, JSON.stringify(entrega), { mode: 0o600 });
       await noPrazo((restaMs) => this.incus.enviarArquivo(nome, arquivo, ENVIOS.conhecimento, restaMs));
     } catch (erro) {
-      console.error('Sala %s: o conhecimento do projeto não foi enviado ao agente: %s', id, resumirFalha(erro));
+      console.error('Sala %s: o conhecimento do projeto não foi enviado ao agente: %s', id, resumirSemSegredos(montagem, erro));
     }
   }
 
@@ -690,7 +698,7 @@ export class GerenteIncus implements GerenteDeSalas {
 
   private async registrarFalha(montagem: Montagem, erro: unknown): Promise<void> {
     if (montagem.cancelada) return;
-    const falha = { estado: 'falhou', motivoDaFalha: resumirFalha(erro) } as const;
+    const falha = { estado: 'falhou', motivoDaFalha: resumirSemSegredos(montagem, erro) } as const;
     // Quem abriu a sala não vê o motivo, e ao tentar de novo a apaga.
     console.error('A sala %s não pôde ser aberta: %s', montagem.sala.id, falha.motivoDaFalha);
     if (montagem.instanciaCriada) {
@@ -706,7 +714,7 @@ export class GerenteIncus implements GerenteDeSalas {
   }
 
   private marcarFalha(montagem: Montagem, erro: unknown): void {
-    montagem.sala = { ...montagem.sala, estado: 'falhou', motivoDaFalha: resumirFalha(erro) };
+    montagem.sala = { ...montagem.sala, estado: 'falhou', motivoDaFalha: resumirSemSegredos(montagem, erro) };
   }
 
   // A partir daqui, a fonte é a configuração da instância. Se cancelada, quem limpa é `destruir`.
@@ -791,11 +799,11 @@ function comEndereco({ ipv4, aplicacao, comPortao }: InstanciaDeSala, sala: Sala
   return { sala, endereco: { host: ipv4, porta: aplicacao.porta }, prontidao: aplicacao.prontidao };
 }
 
-function avisarQueNaoVoltou(id: string, erro: unknown): void {
-  console.error('A VM da sala %s deveria estar parada, e não pôde ser parada de novo: %s', id, resumirFalha(erro));
+/** Antes do resumo, que poderia deixar só um pedaço de um segredo, irreconhecível. */
+function resumirSemSegredos({ segredos }: Montagem, erro: unknown): string {
+  return resumirFalha(ocultarSegredos(erro instanceof Error ? erro.message : String(erro), protegidos(segredos)));
 }
 
-function escaparParaShell(texto: string): string {
-  if (/^[\w@%+=:,./-]+$/.test(texto)) return texto;
-  return `'${texto.replaceAll("'", "'\\''")}'`;
+function avisarQueNaoVoltou(id: string, erro: unknown): void {
+  console.error('A VM da sala %s deveria estar parada, e não pôde ser parada de novo: %s', id, resumirFalha(erro));
 }
