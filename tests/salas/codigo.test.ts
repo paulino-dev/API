@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -178,6 +178,17 @@ describe('obterCodigo', () => {
       await obterCodigo(comManutencao, projeto, TOKEN, dados);
     }
     expect(await rodar('git', '-C', cache, 'cat-file', '-t', commit)).toBe('commit');
+  });
+
+  it('a configuração pessoal do git de quem roda a plataforma não vale: nem ganchos, nem filtros, nem outro endereço', async () => {
+    const modelo = join(raiz, 'modelo');
+    mkdirSync(join(modelo, 'hooks'), { recursive: true });
+    writeFileSync(join(modelo, 'hooks/post-checkout'), `#!/bin/sh\ntouch ${raiz}/rodou\n`, { mode: 0o755 });
+    writeFileSync(join(raiz, 'gitconfig'), `[init]\n\ttemplateDir = ${modelo}\n[core]\n\thooksPath = ${modelo}/hooks\n[url "${raiz}/outro"]\n\tinsteadOf = ${origem}\n`);
+    vi.stubEnv('GIT_CONFIG_GLOBAL', join(raiz, 'gitconfig'));
+    const { arquivoTar } = await obterCodigo(executarProcesso, projeto, TOKEN, dados);
+    expect(existsSync(join(raiz, 'rodou'))).toBe(false);
+    expect(existsSync(join(await extrair(arquivoTar), 'projeto/.git/hooks/post-checkout'))).toBe(false);
   });
 
   it('segue o endereço do repositório quando ele muda na configuração', async () => {

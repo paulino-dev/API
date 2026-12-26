@@ -36,8 +36,6 @@ export function conter(executor: Executor, prazoMs: number, arquivos?: Arquivos)
   return (programa, argumentos, ambiente) =>
     executor('prlimit', [...contencao, ...desvio, programa, ...argumentos], {
       ...ambiente,
-      GIT_CONFIG_GLOBAL: '/dev/null', // a configuração pessoal poderia trazer ganchos ou outro destino
-      GIT_CONFIG_NOSYSTEM: '1',
       LC_ALL: 'C', // as falhas são reconhecidas pelo texto
     }, prazoMs);
 }

@@ -29,6 +29,8 @@ export function criarGit(executor: Executor, chave: string, configuracao: Config
     const ambiente: Record<string, string> = {
       GIT_TERMINAL_PROMPT: '0',
       GIT_ASKPASS: '',
+      GIT_CONFIG_GLOBAL: '/dev/null', // a configuração pessoal poderia trazer ganchos, filtros ou outro destino
+      GIT_CONFIG_NOSYSTEM: '1',
       GIT_CONFIG_COUNT: String(configuracoes.length),
     };
     for (const [i, [nome, valor]] of configuracoes.entries()) {
